@@ -319,7 +319,7 @@ def test_repair_claim_refuses_launch_and_removal_until_pairing_finishes(pairing:
     async def competing(app: FakeApp) -> None:
         assert _teams.receiver_status(pairing.home, "chat", None) == (False, "stopped")
         assert run(["--home", str(pairing.home), "--repo", str(pairing.repo)]) == 1
-        assert "names live process" in pairing.capsys.readouterr().err
+        assert "Pairing or removal of this Teams channel is in progress. Try again when it finishes." in pairing.capsys.readouterr().err
         assert run(["--home", str(pairing.home), "channel", "remove", "--id", "chat"]) == 1
         assert "Teams receiver for channel chat is still running" in pairing.capsys.readouterr().err
         await pairing.match(app)
@@ -339,7 +339,7 @@ def test_removal_claim_refuses_launch_without_showing_a_socket(pairing: Pairing)
     def delete(home: Path, channel: str) -> None:
         assert _teams.receiver_status(home, channel, None) == (False, "stopped")
         assert run(["--home", str(home), "--repo", str(pairing.repo)]) == 1
-        assert "names live process" in pairing.capsys.readouterr().err
+        assert "Pairing or removal of this Teams channel is in progress. Try again when it finishes." in pairing.capsys.readouterr().err
 
     pairing.monkeypatch.setattr(_teams, "delete_registered_secret", delete)
     assert run(["--home", str(pairing.home), "channel", "remove", "--id", "chat"]) == 0

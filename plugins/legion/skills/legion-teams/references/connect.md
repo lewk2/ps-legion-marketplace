@@ -16,6 +16,6 @@ For Claude, follow `Legion plugin not found; run legion setup` if the explicit c
 
 If registration still fails, compare the negotiated MCP revision with `2025-11-25`, the revision covered by Legion's stdio test. Claude's v2 MCP runtime skips channel registration at `2026-07-28`. After reopening, send a fresh personal DM while Claude is idle. A reply verifies delivery through Claude. If the worker stops, the console asks you to close and reopen the session. [Claude's MCP channel guidance](https://code.claude.com/docs/en/mcp#push-messages-with-channels)
 
-For Codex, the terminal reports socket startup and changes between ready and disconnected. If the bridge refuses or stops, check Legion's redacted diagnostics in `bridge.err` in `~/.legion/channels/teams/<id>/`.
+For Codex, the terminal reports socket startup and changes between ready and disconnected. If the bridge refuses or stops, check Legion's own diagnostics in `bridge.err` in `~/.legion/channels/teams/<id>/`.
 
 If the launcher starts console-only, follow the reason it gives and reopen after repair. The next eligible launch checks Teams again. Once delivery works, resend DMs sent while the session was offline, its socket was disconnected or policy blocked delivery.

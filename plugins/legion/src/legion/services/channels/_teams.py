@@ -358,13 +358,13 @@ def _read_claim(path: Path, home: Path) -> _ReceiverClaim | None:
         raise TeamsError(f"cannot read Teams receiver claim {path}") from None
 
 
-def _live_claim(path: Path, home: Path) -> _ReceiverClaim | None:
+def live_receiver_claim(path: Path, home: Path) -> _ReceiverClaim | None:
     record = _read_claim(path, home)
     return record if record and _bridge.process_alive(record.pid) else None
 
 
 def receiver_pid(path: Path, home: Path) -> int | None:
-    return record.pid if (record := _live_claim(path, home)) else None
+    return record.pid if (record := live_receiver_claim(path, home)) else None
 
 
 def _claim_lock(path: Path, home: Path) -> FileLock:
@@ -385,7 +385,7 @@ def claim_receiver(home: Path, channel_id: str, launch_id: str, require_owner: C
     with lock:
         if require_owner is not None:
             require_owner()
-        if _live_claim(path, home):
+        if live_receiver_claim(path, home):
             return None
         _write_claim(path, home, _ReceiverClaim(pid=os.getpid(), launch=launch_id, state=state))
     return path
@@ -424,7 +424,7 @@ def reserve_receiver(home: Path, channel_id: str) -> Iterator[Callable[[], None]
 
 def receiver_observation(home: Path, channel_id: str, launch_id: str | None, *, pid: int | None = None) -> tuple[int | None, HealthState]:
     try:
-        record = _live_claim(folder(home, channel_id) / RECEIVER_FILE, home)
+        record = live_receiver_claim(folder(home, channel_id) / RECEIVER_FILE, home)
     except TeamsError:
         return None, "stale"
     if record is None or record.state == "maintenance" or (pid is not None and record.pid != pid):

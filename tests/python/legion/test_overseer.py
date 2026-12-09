@@ -2104,12 +2104,16 @@ def test_claude_launch_uses_the_managed_teams_channel_and_resumes(
     assert console["argv"] == ["--resume", session, "--model", "fixture model", "continue as the overseer"]
     assert console["receipt"]["channel"] == ""
     assert capsys.readouterr().err == ""
-    for state in ("starting", "maintenance"):
-        claim = teams_folder / "receiver.json"
+    claim = teams_folder / "receiver.json"
+    blocked = {
+        "starting": f"{claim} names live process {os.getpid()}. Close that receiver, or delete the file if none runs.",
+        "maintenance": "Pairing or removal of this Teams channel is in progress. Try again when it finishes.",
+    }
+    for state, message in blocked.items():
         claim.write_text(json.dumps({"pid": os.getpid(), "launch": "a" * 32, "state": state}), encoding="utf-8")
         with pytest.raises(_overseer.OverseerError) as refusal:
             _overseer.run(repo, home, account="claude-a", channels=("main",))
-        assert str(refusal.value) == f"{claim} names live process {os.getpid()}. Close that receiver, or delete the file if none runs."
+        assert str(refusal.value) == message
         assert json.loads(recording_account.read_bytes()) == console
         claim.unlink()
 

@@ -267,9 +267,23 @@ def _require_token(folder: Path, state: ChannelState, home: Path) -> None:
         raise OverseerError(f"{token} is missing; {state.setup}")
 
 
-def _check_receiver(path: Path, home: Path, *, teams: bool = False) -> None:
+def _receiver_paths(folder: Path, descriptor: ChannelDescriptor, *, tool: str | None = None) -> list[Path]:
+    if descriptor.id == "teams":
+        return [folder / _teams.RECEIVER_FILE]
+    return [folder / filename for receiver_tool, filename in (descriptor.receiver_pid_files or {}).items() if tool is None or tool == receiver_tool]
+
+
+def _check_receiver(path: Path, home: Path, kind: str) -> None:
     try:
-        pid = _teams.receiver_pid(path, home) if teams else _bridge.live_pid_file(path, home)
+        if kind == "teams":
+            claim = _teams.live_receiver_claim(path, home)
+            if claim is None:
+                return
+            if claim.state == "maintenance":
+                raise OverseerError("Pairing or removal of this Teams channel is in progress. Try again when it finishes.")
+            pid = claim.pid
+        else:
+            pid = _bridge.live_pid_file(path, home)
     except (_bridge.ClaimError, _teams.TeamsError) as error:
         raise OverseerError(str(error)) from None
     if pid is not None:
@@ -291,9 +305,8 @@ def _admit_channels(settings: PersonalisationSettings, agent: Agent, launch: Lau
         if state is not None:
             folder = _home.channel_folder(state.folder, channel_id, home)
             _require_credentials_structure(home, row, state)
-            filenames = (_teams.RECEIVER_FILE,) if kind == "teams" else tuple((descriptor.receiver_pid_files or {}).values())
-            for filename in filenames:
-                _check_receiver(folder / filename, home, teams=kind == "teams")
+            for path in _receiver_paths(folder, descriptor):
+                _check_receiver(path, home, kind)
             folders[kind] = folder
     return folders
 
@@ -361,10 +374,11 @@ def stop_bridge(process: subprocess.Popen[bytes], folder: Path, home: Path, *, k
     except (OSError, subprocess.TimeoutExpired):
         if kind == "teams" and process.poll() is None:
             return
-    if kind == "teams":
-        _teams.release_receiver(folder / _teams.RECEIVER_FILE, process.pid, home, launch_id)
-    elif filename := (_channel._descriptor(kind).receiver_pid_files or {}).get("codex"):
-        _bridge.release_pid_file(folder / filename, process.pid, home)
+    for path in _receiver_paths(folder, _channel._descriptor(kind), tool="codex"):
+        if kind == "teams":
+            _teams.release_receiver(path, process.pid, home, launch_id)
+        else:
+            _bridge.release_pid_file(path, process.pid, home)
 
 
 def _wait_for_bridge(process: subprocess.Popen[bytes], launch: Launch, home: Path, stopping: Callable[[], bool], wait: Callable[[float], bool]) -> int:
@@ -448,10 +462,12 @@ def _start_receivers(launch: Launch, repo: Path, home: Path, settings: Personali
     elif launch.tool == "claude":
         kind, channel = next(iter(launch.channels.items()))
         folder = folders.get(kind)
-        filename = _teams.RECEIVER_FILE if kind == "teams" else (_channel._descriptor(kind).receiver_pid_files or {}).get("claude")
-        if folder is None or filename is None:
+        if folder is None:
             return
-        pid_file = folder / filename
+        paths = _receiver_paths(folder, _channel._descriptor(kind), tool="claude")
+        if not paths:
+            return
+        [pid_file] = paths
         telegram_target = _owned_channel(settings, channel, launch.guardian).target if kind == "telegram" else None
         if kind == "teams":
             click.echo("Teams on Claude: look for 'Channel notifications registered' in Claude's MCP log for the Legion Teams server before sending a DM", err=True)
@@ -608,8 +624,8 @@ def _pairing_paths(home: Path, state: ChannelState, channel: str) -> tuple[Path 
 
 
 def _hold_pairing(home: Path, channel: str, descriptor: ChannelDescriptor, lock: Path, claim: ExitStack) -> None:
-    for filename in (descriptor.receiver_pid_files or {}).values():
-        _check_receiver(lock.parent / filename, home)
+    for path in _receiver_paths(lock.parent, descriptor):
+        _check_receiver(path, home, descriptor.id)
     try:
         claim.enter_context(FileLock(lock, timeout=0))
     except Timeout:
