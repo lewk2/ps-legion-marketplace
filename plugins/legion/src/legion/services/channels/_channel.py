@@ -1,6 +1,5 @@
 # Channel bindings in the owner's settings and explicit readiness checks.
 
-import os
 import re
 import shutil
 from collections.abc import Callable
@@ -30,7 +29,7 @@ from legion.core._settings_models import (
 from legion.core._validate import load_descriptors
 from legion.services.accounts._accounts import get_tool
 from legion.services.accounts._launchers import nonlocal_refusal
-from legion.services.channels import _bridge, _teams
+from legion.services.channels import _teams
 from legion.services.lifecycle import _targets
 
 
@@ -89,7 +88,7 @@ def add(home: Path, channel_id: str, kind: str, target: str, guardian: str) -> s
 
 def remove(home: Path, channel_id: str, *, warn: Callable[[str], None] = print) -> str:
     path = settings_path(home)
-    if not path.is_file() and not _has_teams_pairing_state(home, channel_id):
+    if not path.is_file() and not _teams.has_pairing_state(home, channel_id):
         raise _settings_io.SettingsError(_settings_io.missing_settings_message(path))
 
     def current() -> tuple[PersonalisationSettings | None, list[Channel]]:
@@ -102,7 +101,7 @@ def remove(home: Path, channel_id: str, *, warn: Callable[[str], None] = print) 
     with ExitStack() as claim:
         with FileLock(lock), _settings_io.writer(home, require_existing=False):
             settings, rows = current()
-            if not rows and not _has_teams_pairing_state(home, channel_id):
+            if not rows and not _teams.has_pairing_state(home, channel_id):
                 if settings is None:
                     raise _settings_io.SettingsError(_settings_io.missing_settings_message(path))
                 return f"skip: channel remove {channel_id} (already done)"
@@ -113,9 +112,10 @@ def remove(home: Path, channel_id: str, *, warn: Callable[[str], None] = print) 
             if settings is not None and rows and all(row.kind != "teams" for row in rows):
                 _remove_rows(home, settings, channel_id)
                 return f"removed: channel {channel_id}"
-            _reserve_teams_removal(home, channel_id, claim)
+            require_claim = claim.enter_context(_teams.reserve_receiver(home, channel_id))
         warning = _teams.delete_registered_secret(home, channel_id)
         with FileLock(lock), _settings_io.writer(home, require_existing=False):
+            require_claim()
             settings, current_rows = current()
             if current_rows != rows:
                 raise ChannelError(f"channel {channel_id} changed; run channel remove again")
@@ -130,26 +130,6 @@ def remove(home: Path, channel_id: str, *, warn: Callable[[str], None] = print) 
 def _remove_rows(home: Path, settings: PersonalisationSettings, channel_id: str) -> None:
     kept = [channel for channel in settings.channels if channel.id != channel_id]
     _settings_io.save_locked(home, settings.model_copy(update={"channels": kept}))
-
-
-def _has_teams_pairing_state(home: Path, channel_id: str) -> bool:
-    if not re.fullmatch(NAME_PATTERN, channel_id):
-        return False
-    try:
-        return _teams.has_pairing_state(home, channel_id)
-    except _bridge.ClaimError as error:
-        raise ChannelError(str(error)) from None
-
-
-def _reserve_teams_removal(home: Path, channel_id: str, claim: ExitStack) -> None:
-    # The same claim fences admission and pairing while the vault is outside the Guardian lock.
-    try:
-        pid_file = _teams.claim_receiver(home, channel_id, "codex")
-    except (_bridge.ClaimError, _teams.TeamsError) as error:
-        raise ChannelError(str(error)) from None
-    if pid_file is None:
-        raise ChannelError(f"Teams receiver for channel {channel_id} is still running; stop it first")
-    claim.callback(_bridge.release_pid_file, pid_file, os.getpid(), home)
 
 
 # Explicit readiness checks probe the Teams vault and check Telegram's token path.

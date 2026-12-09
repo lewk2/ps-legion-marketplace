@@ -113,12 +113,11 @@ def test_teams_check_reports_plugin_in_selected_claude_config(teams_home: tuple[
     ]
 
 
-@pytest.mark.parametrize("pid_file", ["bridge.pid", "bot.pid"])
-def test_teams_removal_refuses_either_live_receiver_claim(teams_home: tuple[Path, Channel], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], pid_file: str) -> None:
+def test_teams_removal_refuses_a_live_receiver_claim(teams_home: tuple[Path, Channel], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     home, row = teams_home
     folder = write_teams_binding(home, row)
-    claim = folder / pid_file
-    claim.write_text(str(os.getpid()), encoding="ascii")
+    claim = folder / "receiver.json"
+    claim.write_text(json.dumps({"pid": os.getpid(), "launch": "a" * 32, "state": "starting"}), encoding="utf-8")
 
     def forbidden(*_args: object, **_kwargs: object) -> None:
         pytest.fail("channel removal touched the vault while a receiver held the claim")
@@ -325,10 +324,8 @@ def test_passive_status_reports_the_binding_without_probing_the_vault(teams_home
     assert "channels chat (teams) -> keeper (binding ready, dependencies installed, vault unchecked, receiver stopped, socket stopped)" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(("tool", "pid_file"), [("claude", "bot.pid"), ("codex", "bridge.pid")])
-def test_teams_status_separates_live_claim_from_socket_readiness(
-    teams_home: tuple[Path, Channel], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tool: str, pid_file: str
-) -> None:
+@pytest.mark.parametrize("tool", ["claude", "codex"])
+def test_teams_status_separates_live_claim_from_socket_readiness(teams_home: tuple[Path, Channel], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tool: str) -> None:
     home, row = teams_home
     folder = write_teams_binding(home, row)
     launch_id = "a" * 32
@@ -350,22 +347,21 @@ def test_teams_status_separates_live_claim_from_socket_readiness(
         assert f"channels chat (teams) -> keeper (binding ready, dependencies installed, vault unchecked, receiver {receiver}, socket {socket})" in capsys.readouterr().out
 
     account = f"{tool}-a"
-    claim = folder / pid_file
+    claim = folder / "receiver.json"
     with _stop_event.registered(home, account=(tool, account), launch_id=launch_id, guardian=row.guardian, repo=str(home.resolve())):
         publish_launch(receipt, tool, account, guardian=row.guardian, repo=home, channel=row.id)
-        claim.write_text(str(os.getpid()), encoding="ascii")
-        check("starting")
         health = {"pid": os.getpid(), "launch": launch_id, "state": "ready", "since": "2026-01-01T00:00:00+00:00"}
-        record = folder / "health.json"
-        record.write_text(json.dumps(health | {"pid": 0}), encoding="utf-8")
+        claim.write_text(json.dumps(health | {"state": "starting"}), encoding="utf-8")
+        check("starting")
+        claim.write_text("{", encoding="utf-8")
+        check("stale", running=False)
+        claim.write_text(json.dumps(health | {"launch": "b" * 32}), encoding="utf-8")
         check("stale")
-        record.write_text(json.dumps(health | {"launch": "b" * 32}), encoding="utf-8")
-        check("stale")
-        record.write_text(json.dumps(health), encoding="utf-8")
+        claim.write_text(json.dumps(health), encoding="utf-8")
         check("ready")
-        record.write_text(json.dumps(health | {"state": "disconnected"}), encoding="utf-8")
+        claim.write_text(json.dumps(health | {"state": "disconnected"}), encoding="utf-8")
         check("disconnected")
-        record.write_text(json.dumps(health), encoding="utf-8")
+        claim.write_text(json.dumps(health), encoding="utf-8")
         publish_launch(receipt, tool, account, guardian="wrong-guardian", repo=home, channel=row.id)
         check("stale")
         publish_launch(receipt, tool, account, guardian=row.guardian, repo=home, channel="")

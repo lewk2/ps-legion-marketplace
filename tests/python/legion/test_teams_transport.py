@@ -141,7 +141,7 @@ def test_teams_bridge_refuses_when_the_vault_is_lost_after_admission(tmp_path: P
 
 def test_teams_socket_tracks_health_and_releases_claim_on_cancel(tmp_path: Path, channel: Channel, sdk: FakeApp) -> None:
     folder = _teams.folder(tmp_path, channel.id)
-    record = folder / "health.json"
+    record = folder / "receiver.json"
 
     async def serve(app: FakeApp) -> None:
         assert _teams.receiver_status(tmp_path, channel.id, LAUNCH) == (True, "starting")
@@ -170,12 +170,12 @@ def test_teams_socket_tracks_health_and_releases_claim_on_cancel(tmp_path: Path,
     with pytest.raises(asyncio.CancelledError):
         run_receiver(tmp_path, channel, unexpected)
     assert sdk.calls[-1] == ("stop",)
-    assert not (folder / "bridge.pid").exists()
+    assert not record.exists()
     assert _teams.receiver_status(tmp_path, channel.id, LAUNCH) == (False, "stopped")
 
 
 def test_teams_socket_checks_claim_before_vault_and_again_before_delivery(tmp_path: Path, channel: Channel, sdk: FakeApp, monkeypatch: pytest.MonkeyPatch) -> None:
-    pid_file = _teams.folder(tmp_path, channel.id) / "bridge.pid"
+    pid_file = _teams.folder(tmp_path, channel.id) / "receiver.json"
     reads = []
 
     def secret(_home: Path, channel_id: str) -> str:
@@ -187,7 +187,7 @@ def test_teams_socket_checks_claim_before_vault_and_again_before_delivery(tmp_pa
     async def unexpected(_text: str) -> None:
         pytest.fail("claim was lost before delivery")
 
-    pid_file.write_text(str(os.getpid()), encoding="ascii")
+    pid_file.write_text(json.dumps({"pid": os.getpid(), "launch": "b" * 32, "state": "starting"}), encoding="utf-8")
     assert run_receiver(tmp_path, channel, unexpected) == _bridge.CONFLICT
     assert reads == []
     pid_file.unlink()
@@ -244,8 +244,7 @@ def test_teams_socket_refuses_a_terminal_disconnect(tmp_path: Path, channel: Cha
     initialization = [("initialize",)] if publish_reply else []
     assert sdk.calls == [*initialization, ("start", 3978), ("stop",)]
     folder = _teams.folder(tmp_path, channel.id)
-    assert not (folder / "bridge.pid").exists()
-    assert not (folder / "health.json").exists()
+    assert not (folder / "receiver.json").exists()
     assert capsys.readouterr().err == "Teams receiver lost socket authorization. Repair the channel with legion --pair chat --kind teams\n"
 
 
@@ -330,7 +329,7 @@ def test_teams_socket_stops_serving_when_ownership_is_lost(tmp_path: Path, chann
 
 
 def test_teams_socket_restart_starts_without_the_previous_health_record(tmp_path: Path, channel: Channel, sdk: FakeApp) -> None:
-    record = _teams.folder(tmp_path, channel.id) / "health.json"
+    record = _teams.folder(tmp_path, channel.id) / "receiver.json"
 
     async def first_run(app: FakeApp) -> None:
         app.socket_mode.status = "ready"
@@ -340,7 +339,7 @@ def test_teams_socket_restart_starts_without_the_previous_health_record(tmp_path
 
     async def restart(_app: FakeApp) -> None:
         assert _teams.receiver_status(tmp_path, channel.id, LAUNCH) == (True, "starting")
-        assert not record.exists()
+        assert "since" not in json.loads(record.read_bytes())
 
     def unexpected(_text: str) -> None:
         pytest.fail("unexpected activity")
@@ -352,26 +351,45 @@ def test_teams_socket_restart_starts_without_the_previous_health_record(tmp_path
     assert run_receiver(tmp_path, channel, unexpected) == _bridge.STOPPED
 
 
-@pytest.mark.parametrize("changed", ["claim", "record"])
-def test_teams_socket_only_cleans_up_health_it_owns(tmp_path: Path, channel: Channel, sdk: FakeApp, changed: str) -> None:
-    folder = _teams.folder(tmp_path, channel.id)
-    record = folder / "health.json"
+def test_stopped_codex_receiver_frees_the_claim_for_claude(tmp_path: Path, channel: Channel, sdk: FakeApp) -> None:
+    claim = _teams.folder(tmp_path, channel.id) / "receiver.json"
+    launches = []
+
+    async def serve(app: FakeApp) -> None:
+        app.socket_mode.status = "ready"
+        app.handlers["ready"](SimpleNamespace())
+        launches.append(json.loads(claim.read_bytes())["launch"])
+
+    sdk.serve = serve
+    received: list[str] = []
+    assert run_receiver(tmp_path, channel, received.append) == _bridge.STOPPED
+    assert not claim.exists()
+
+    other_launch = "b" * 32
+    settings = _settings_io.load(tmp_path)
+    settings.agents.append(settings.agents[0].model_copy(update={"id": "claude-a", "tool": "claude", "config_dir": str(tmp_path / "claude")}))
+    save_settings(tmp_path, settings)
+    publish_launch(launch_path(tmp_path, other_launch), "claude", "claude-a", guardian=channel.guardian, repo=tmp_path, channel=channel.id)
+    with _stop_event.registered(tmp_path, account=("claude", "claude-a"), launch_id=other_launch, guardian=channel.guardian, repo=str(tmp_path)):
+        assert asyncio.run(_teams.run(channel.id, tmp_path, other_launch, received.append, tool="claude", home=tmp_path)) == _bridge.STOPPED
+    assert launches == [LAUNCH, other_launch]
+    assert not claim.exists()
+
+
+def test_teams_socket_cleanup_preserves_a_successor_with_the_same_pid(tmp_path: Path, channel: Channel, sdk: FakeApp) -> None:
+    claim = _teams.folder(tmp_path, channel.id) / "receiver.json"
+    successor = {"launch": "b" * 32, "pid": os.getpid(), "state": "ready", "since": "2026-01-01T00:00:00+00:00"}
 
     async def serve(app: FakeApp) -> None:
         app.socket_mode.status = "ready"
         app.handlers["ready"](SimpleNamespace(geo=app.options["socket_mode"].geos[0]))
         assert _teams.receiver_status(tmp_path, channel.id, LAUNCH) == (True, "ready")
-        if changed == "claim":
-            (folder / "bridge.pid").unlink()
-        else:
-            data = json.loads(record.read_bytes())
-            data["launch"] = "b" * 32
-            record.write_text(json.dumps(data), encoding="utf-8")
+        claim.write_text(json.dumps(successor), encoding="utf-8")
 
     sdk.serve = serve
     assert run_receiver(tmp_path, channel, lambda *_: pytest.fail("unexpected activity")) == _bridge.STOPPED
-    assert record.is_file()
-    assert not (folder / "bridge.pid").exists()
+    assert _teams.receiver_status(tmp_path, channel.id, successor["launch"]) == (True, "ready")
+    assert json.loads(claim.read_bytes()) == successor
 
 
 def test_teams_socket_health_uses_the_sdk_aggregate_status(tmp_path: Path, channel: Channel, sdk: FakeApp) -> None:

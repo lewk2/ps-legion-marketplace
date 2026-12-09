@@ -31,7 +31,7 @@ from legion.core import (
     _stop_event,
 )
 from legion.core._launch_record import launch_path
-from legion.services.channels import _bridge, _inbox, _teams
+from legion.services.channels import _inbox, _teams
 
 sdk = teams_fakes.sdk
 
@@ -218,22 +218,15 @@ def test_competing_worker_initializes_empty_and_preserves_winner(winner: str, se
     home, repo = session
     row = bind_launch(home, repo, tool="claude")
     folder = _teams.folder(home, row.id)
-    tool = "claude" if winner == "claude" else "codex"
-    claim = _teams.claim_receiver(home, "chat", tool)
-    assert claim is not None
-    assert claim == folder / ("bot.pid" if tool == "claude" else "bridge.pid")
-    health = folder / "health.json"
-    state = None
-    if winner != "maintenance":
-        state = json.dumps({"launch": LAUNCH if winner == "claude" else OTHER_LAUNCH, "pid": os.getpid(), "state": "ready"}).encode("utf-8")
-        health.write_bytes(state)
+    claim = folder / "receiver.json"
+    state = json.dumps({"launch": LAUNCH if winner == "claude" else OTHER_LAUNCH, "pid": os.getpid(), "state": "maintenance" if winner == "maintenance" else "ready"}).encode("utf-8")
+    claim.write_bytes(state)
     monkeypatch.setattr(_teams, "read_secret", lambda *_: pytest.fail("competing worker accessed the vault"))
     with registration(home, repo), local_peer(monkeypatch) as peer:
         assert_empty(peer, peer.initialize())
     assert capfd.readouterr().err == "Teams receiver claim is already held\n"
-    assert claim.read_text(encoding="ascii") == str(os.getpid())
-    assert (health.read_bytes() if health.is_file() else None) == state
-    assert list(folder.glob("*.pid")) == [claim]
+    assert claim.read_bytes() == state
+    assert not list(folder.glob("*.pid"))
 
 
 class LiveSocket:
@@ -380,9 +373,8 @@ def test_idle_worker_losing_claim_or_registration_disables_reply(loss: str, sess
             await sleep(delay)
 
     monkeypatch.setattr(asyncio, "sleep", controlled_sleep)
-    claim = folder / "bot.pid"
-    health = folder / "health.json"
-    replacement = b'{"launch":"replacement","pid":1,"state":"ready"}'
+    claim = folder / "receiver.json"
+    replacement = json.dumps({"launch": OTHER_LAUNCH, "pid": os.getpid(), "state": "ready"}).encode("utf-8")
     with registration(home, repo), local_peer(monkeypatch) as peer:
         peer.initialize()
         peer.initialized()
@@ -390,25 +382,21 @@ def test_idle_worker_losing_claim_or_registration_disables_reply(loss: str, sess
         assert _teams.receiver_status(home, "chat", LAUNCH) == (True, "ready")
         assert waiting.wait(TIMEOUT)
         if loss == "claim":
-            claim.write_text("1", encoding="ascii")
+            claim.write_bytes(replacement)
         elif loss == "registration":
             (_home.run_folder(home) / f"{os.getpid()}.pid").unlink()
         elif loss == "stop":
             _stop_event.raise_stop(home)
         else:
             loop.call_soon_threadsafe(sdk.handlers["disconnected"], SimpleNamespace(terminal=True, error=ValueError("sensitive fixture")))
-        if loss == "claim":
-            health.write_bytes(replacement)
         loop.call_soon_threadsafe(clock.set)
         assert live.stopped.wait(TIMEOUT)
         assert_tool_error(peer.reply("too late"), "Teams receiver is unavailable")
     assert all(call[0] != "send" for call in sdk.calls)
     if loss == "claim":
-        assert claim.read_text(encoding="ascii") == "1"
-        assert health.read_bytes() == replacement
+        assert claim.read_bytes() == replacement
     else:
         assert not claim.exists()
-        assert not health.exists()
 
 
 @pytest.mark.integration
@@ -439,7 +427,7 @@ def test_claude_teams_stdio_round_trip(session: tuple[Path, Path], tmp_path: Pat
             assert not (fixture / "vault").exists()
             # Windows virtual environments can run the worker through a launcher with its own PID.
             worker_pid = int((fixture / "worker.pid").read_text(encoding="ascii"))
-            assert _bridge.live_pid_file(folder / "bot.pid", home) == worker_pid
+            assert _teams.receiver_pid(folder / "receiver.json", home) == worker_pid
             peer.initialized()
             expected_tools = peer.request("tools/list")["result"]["tools"]
             [reply] = expected_tools
@@ -465,8 +453,7 @@ def test_claude_teams_stdio_round_trip(session: tuple[Path, Path], tmp_path: Pat
             peer.reader.join(TIMEOUT)
 
     assert (fixture / "stopped").is_file()
-    assert not (folder / "bot.pid").exists()
-    assert not (folder / "health.json").exists()
+    assert not (folder / "receiver.json").exists()
     assert not _inbox.has_pending(repo, home)
     assert "sensitive fixture" not in diagnostics.read_text(encoding="utf-8")
     request.node.user_properties.append(("teams_stdio_initialize_seconds", elapsed))

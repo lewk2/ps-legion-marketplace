@@ -76,14 +76,12 @@ def live_pid_file(path: Path, home: Path) -> int | None:
     return pid if process_alive(pid) else None
 
 
-def release_pid_file(path: Path, pid: int, home: Path, *, before_release: Callable[[], None] | None = None) -> None:
+def release_pid_file(path: Path, pid: int, home: Path) -> None:
     lock = path.with_suffix(".lock")
     if not owner_path_safe(lock, home) or not owner_path_safe(path, home) or not path.is_file():
         return
     with suppress(OSError, UnicodeError), FileLock(lock):
         if owner_path_safe(path, home) and path.read_text(encoding="utf-8").strip() == str(pid):
-            if before_release is not None:
-                before_release()
             path.unlink()
 
 

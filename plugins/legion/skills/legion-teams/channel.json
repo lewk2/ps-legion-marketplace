@@ -17,6 +17,5 @@
       "credential": "os-vault",
       "setup": "check the Teams binding and OS vault with legion channel check --kind teams --account <id>"
     }
-  },
-  "receiverPidFiles": {"claude": "bot.pid", "codex": "bridge.pid"}
+  }
 }

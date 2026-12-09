@@ -2,7 +2,6 @@
 
 import asyncio
 import ctypes
-import json
 import logging
 import os
 import re
@@ -21,8 +20,10 @@ from importlib import import_module
 from importlib.util import find_spec
 from pathlib import Path
 from typing import Annotated, Any, Literal
+from uuid import uuid4
 
 import psutil
+from filelock import FileLock
 from pydantic import StringConstraints
 
 from legion.core import (
@@ -47,7 +48,7 @@ SEND_TIMEOUT = 10
 MISSING_EXTRA = "Teams dependencies are missing; run legion setup --teams"
 _VAULT_TIMEOUT = "Teams vault check for client secret timed out; check the OS vault and try again"
 _VAULT_ACCOUNT = "client-secret"
-_HEALTH_FILE = "health.json"
+RECEIVER_FILE = "receiver.json"
 _SERVICE_URL = "https://smba.trafficmanager.net/teams"
 _RECENT_ACTIVITIES = 1024
 _LAUNCH_REFUSAL = "Teams authorization failed for the active launch"
@@ -152,7 +153,9 @@ def remove_binding(home: Path, channel_id: str) -> None:
 
 
 def has_pairing_state(home: Path, channel_id: str) -> bool:
-    return any(_bridge.live_pid_file(path, home) is not None for path in _receiver_pid_files(home, channel_id).values()) or _binding_path(home, channel_id).exists()
+    if not re.fullmatch(NAME_PATTERN, channel_id):
+        return False
+    return _binding_path(home, channel_id).exists() or receiver_pid(folder(home, channel_id) / RECEIVER_FILE, home) is not None
 
 
 def _service(home: Path, channel_id: str) -> str:
@@ -331,82 +334,115 @@ def vault_ready(home: Path, channel: Channel) -> None:
         raise TeamsError(_VAULT_ERRORS[code], code)
 
 
-def _receiver_pid_files(home: Path, channel_id: str) -> dict[str, Path]:
-    state = folder(home, channel_id)
-    descriptor = next((item for item in load_descriptors(ChannelDescriptor, "channel.json") if item.id == "teams"), None)
-    return {tool: state / name for tool, name in (descriptor.receiver_pid_files or {}).items()} if descriptor else {}
+class _ReceiverClaim(SettingsModel):
+    pid: int
+    launch: str
+    state: Literal["starting", "maintenance", "ready", "disconnected"]
+    since: str | None = None
 
 
-# Reserve the channel across all Teams receiver types, including maintenance.
-def claim_receiver(home: Path, channel_id: str, tool: str, require_owner: Callable[[], None] | None = None) -> Path | None:
-    paths = _receiver_pid_files(home, channel_id)
-    path = paths.get(tool)
-    if path is None:
-        raise TeamsError("Teams receiver claim failed for the client tool")
+def _read_claim(path: Path, home: Path) -> _ReceiverClaim | None:
     if not _home.owner_path_safe(path, home):
-        raise _bridge.ClaimError(_home.link_refusal(path))
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return path if _bridge.claim_pid_file(path, list(paths.values()), home, require_owner) else None
-
-
-# Read the live claim and socket health without probing the vault or SDK.
-def receiver_status(home: Path, channel_id: str, launch_id: str | None, *, pid: int | None = None) -> tuple[bool, HealthState]:
+        raise TeamsError(_home.link_refusal(path))
     try:
-        claims = [claim for path in _receiver_pid_files(home, channel_id).values() if (claim := _bridge.live_pid_file(path, home)) is not None]
-    except (_bridge.ClaimError, OSError, ValueError):
-        return False, "stale"
-    if not claims or (pid is not None and pid not in claims):
-        return False, "stopped"
-    if len(claims) != 1 or launch_id is None:
-        return True, "stale"
-    try:
-        record = _read_health(folder(home, channel_id) / _HEALTH_FILE, home)
-        if record is not None and record.get("pid") == claims[0] and record.get("launch") == launch_id:
-            state = record.get("state")
-            if state == "ready":
-                return True, "ready"
-            if state == "disconnected":
-                return True, "disconnected"
+        if not stat.S_ISREG(path.stat().st_mode):
+            raise ValueError
+        with path.open("rb") as stream:
+            data = stream.read(1025)
+        if len(data) > 1024:
+            raise ValueError
+        return _ReceiverClaim.model_validate_json(data)
     except FileNotFoundError:
-        return True, "starting"
+        return None
     except (OSError, ValueError):
-        pass
-    return True, "stale"
+        raise TeamsError(f"cannot read Teams receiver claim {path}") from None
 
 
-def _read_health(path: Path, home: Path) -> dict[str, object] | None:
-    if not _home.owner_path_safe(path, home) or not stat.S_ISREG(path.stat().st_mode):
-        raise OSError
-    with path.open("rb") as stream:
-        data = stream.read(1025)
-    if len(data) > 1024:
-        raise ValueError
-    record = json.loads(data)
-    return record if isinstance(record, dict) else None
+def _live_claim(path: Path, home: Path) -> _ReceiverClaim | None:
+    record = _read_claim(path, home)
+    return record if record and _bridge.process_alive(record.pid) else None
 
 
-def release_receiver(pid_file: Path, pid: int, home: Path, launch_id: str) -> None:
-    path = pid_file.with_name(_HEALTH_FILE)
+def receiver_pid(path: Path, home: Path) -> int | None:
+    return record.pid if (record := _live_claim(path, home)) else None
 
-    def remove_health() -> None:
-        with suppress(OSError, ValueError):
-            record = _read_health(path, home)
-            if record is not None and record.get("pid") == pid and record.get("launch") == launch_id:
-                path.unlink()
 
-    _bridge.release_pid_file(pid_file, pid, home, before_release=remove_health)
+def _claim_lock(path: Path, home: Path) -> FileLock:
+    lock = path.with_suffix(".lock")
+    if not _home.owner_path_safe(lock, home):
+        raise TeamsError(_home.link_refusal(lock))
+    return FileLock(lock)
+
+
+def _write_claim(path: Path, home: Path, record: _ReceiverClaim) -> None:
+    atomic_write_bytes(path, record.model_dump_json(exclude_none=True).encode("utf-8"), keep_mode=False, verify=lambda: _home.owner_path_safe(path, home))
+
+
+def claim_receiver(home: Path, channel_id: str, launch_id: str, require_owner: Callable[[], None] | None = None, *, state: Literal["starting", "maintenance"] = "starting") -> Path | None:
+    path = folder(home, channel_id) / RECEIVER_FILE
+    lock = _claim_lock(path, home)
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with lock:
+        if require_owner is not None:
+            require_owner()
+        if _live_claim(path, home):
+            return None
+        _write_claim(path, home, _ReceiverClaim(pid=os.getpid(), launch=launch_id, state=state))
+    return path
+
+
+def _owns_claim(path: Path, pid: int, home: Path, launch_id: str) -> bool:
+    record = _read_claim(path, home)
+    return record is not None and record.pid == pid and record.launch == launch_id
+
+
+def release_receiver(path: Path, pid: int, home: Path, launch_id: str) -> None:
+    if not path.is_file():
+        return
+    with suppress(OSError, TeamsError), _claim_lock(path, home):
+        if _owns_claim(path, pid, home, launch_id):
+            path.unlink()
+
+
+@contextmanager
+def reserve_receiver(home: Path, channel_id: str) -> Iterator[Callable[[], None]]:
+    operation = uuid4().hex
+    path = claim_receiver(home, channel_id, operation, state="maintenance")
+    if path is None:
+        raise TeamsError(f"Teams receiver for channel {channel_id} is still running; stop it first")
+    pid = os.getpid()
+
+    def verify() -> None:
+        if not _owns_claim(path, pid, home, operation):
+            raise TeamsError(f"Teams receiver claim for channel {channel_id} changed; run legion again")
+
+    try:
+        yield verify
+    finally:
+        release_receiver(path, pid, home, operation)
+
+
+def receiver_observation(home: Path, channel_id: str, launch_id: str | None, *, pid: int | None = None) -> tuple[int | None, HealthState]:
+    try:
+        record = _live_claim(folder(home, channel_id) / RECEIVER_FILE, home)
+    except TeamsError:
+        return None, "stale"
+    if record is None or record.state == "maintenance" or (pid is not None and record.pid != pid):
+        return None, "stopped"
+    return record.pid, record.state if record.launch == launch_id else "stale"
+
+
+def receiver_status(home: Path, channel_id: str, launch_id: str | None, *, pid: int | None = None) -> tuple[bool, HealthState]:
+    receiver, state = receiver_observation(home, channel_id, launch_id, pid=pid)
+    return receiver is not None, state
 
 
 def _write_health(path: Path, home: Path, launch_id: str, state: Literal["ready", "disconnected"]) -> None:
-    if not _home.owner_path_safe(path, home):
-        raise OSError
-    record = {
-        "launch": launch_id,
-        "pid": os.getpid(),
-        "state": state,
-        "since": datetime.now(UTC).isoformat(timespec="milliseconds"),
-    }
-    atomic_write_bytes(path, (json.dumps(record, separators=(",", ":")) + "\n").encode("utf-8"), keep_mode=False)
+    pid = os.getpid()
+    with _claim_lock(path, home):
+        if not _owns_claim(path, pid, home, launch_id):
+            raise OSError
+        _write_claim(path, home, _ReceiverClaim(pid=pid, launch=launch_id, state=state, since=datetime.now(UTC).isoformat(timespec="milliseconds")))
 
 
 @dataclass(frozen=True)
@@ -673,7 +709,7 @@ async def run(
 ) -> int:
     root = _home.legion_home(home)
     repo = _home.resolve_directory(repo)
-    pid_file = None
+    claim = None
     stage, failed = "launch or PID claim", _bridge.REFUSED
 
     try:
@@ -685,19 +721,15 @@ async def run(
             if current != owner:
                 raise _launch_refusal("registration" if current[:2] != owner[:2] else "binding")
 
-        pid_file = claim_receiver(root, channel, tool, require_owner)
-        if pid_file is None:
+        claim = claim_receiver(root, channel, launch_id, require_owner)
+        if claim is None:
             print("Teams receiver claim is already held", file=sys.stderr)
             return _bridge.CONFLICT
 
         def require_claim() -> None:
             require_owner()
-            try:
-                if _bridge.live_pid_file(pid_file, root) == os.getpid():
-                    return
-            except _bridge.ClaimError:
-                pass
-            raise TeamsError("Teams receiver authorization failed for the PID claim")
+            if not _owns_claim(claim, os.getpid(), root, launch_id):
+                raise TeamsError("Teams receiver authorization failed for the PID claim")
 
         if on_claim is not None:
             await on_claim(require_claim)
@@ -711,13 +743,12 @@ async def run(
             finally:
                 del secret
             require_claim()
-            path = pid_file.parent / _HEALTH_FILE
             await _receive(
                 app,
                 binding,
                 on_text,
                 require_claim,
-                lambda state: _write_health(path, root, launch_id, state),
+                lambda state: _write_health(claim, root, launch_id, state),
                 channel=channel,
                 publish_reply=publish_reply,
             )
@@ -729,8 +760,8 @@ async def run(
         print(f"Teams receiver failed during {stage}", file=sys.stderr)
         return failed
     finally:
-        if pid_file is not None:
-            release_receiver(pid_file, os.getpid(), root, launch_id)
+        if claim is not None:
+            release_receiver(claim, os.getpid(), root, launch_id)
 
 
 def bridge(channel: str, repo: Path, launch_id: str, *, home: Path | None = None) -> int:

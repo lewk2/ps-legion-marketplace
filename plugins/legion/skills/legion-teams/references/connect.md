@@ -10,7 +10,7 @@ Use the same channel ID and Guardian for repair or secret rotation. Connect one 
 
 ## Check and open the channel
 
-Run `legion channel check --kind teams --account <account>` to check the dependencies, verified binding and vault. From the repository terminal, start `legion --account <account> --channel <id>` with a local Claude or Codex subscription account. To switch clients, close the session and reopen with the other account and the same channel ID. Passive `legion status` shows binding, dependencies, receiver and socket state while leaving the vault unchecked.
+Run `legion channel check --kind teams --account <account>` to check the dependencies, verified binding and vault. From the repository terminal, start `legion --account <account> --channel <id>` with a local Claude or Codex subscription account. The binding supports one receiver at a time and is reserved during pairing or removal. To switch clients, close the session and reopen with the other account and the same channel ID. Passive `legion status` shows binding, dependencies, receiver and socket state while leaving the vault unchecked.
 
 For Claude, follow `Legion plugin not found; run legion setup` if the explicit check reports it. The launcher reminds you to look for `Channel notifications registered` in Claude's MCP log for the Legion Teams server. While policy blocks delivery, replies still send, but incoming DMs are lost even if the socket shows ready. [Claude policy and skipped registration messages](install.md)
 

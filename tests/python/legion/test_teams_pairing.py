@@ -169,7 +169,7 @@ def test_pair_teams_without_a_coding_account_or_settings(pairing: Pairing) -> No
     assert VAULT_VALUE not in pairing.output
     assert not (pairing.home / HISTORY).exists()
     assert not _home.inbox_root(pairing.home).exists()
-    assert not (_teams.folder(pairing.home, row.id) / "bridge.pid").exists()
+    assert not (_teams.folder(pairing.home, row.id) / "receiver.json").exists()
     if os.name != "nt":
         assert (_teams.folder(pairing.home, row.id) / "binding.json").stat().st_mode & 0o777 == 0o600
 
@@ -287,21 +287,21 @@ def test_pairing_cancellation_and_expiry_leave_no_binding(pairing: Pairing, abor
         assert "Teams pairing cancelled." in pairing.output
     assert not pairing.vault.values
     assert not _settings_io.load(pairing.home).channels
-    assert not (_teams.folder(pairing.home, "chat") / "bridge.pid").exists()
+    assert not (_teams.folder(pairing.home, "chat") / "receiver.json").exists()
 
 
-@pytest.mark.parametrize("problem", ["awake", "codex", "claude", "second-channel", "other-owner", "direct-add"])
+@pytest.mark.parametrize("problem", ["awake", "receiver", "second-channel", "other-owner", "direct-add"])
 def test_pairing_refuses_conflicting_admission(pairing: Pairing, problem: str) -> None:
     if problem == "awake":
         with _stop_event.registered(pairing.home, account=("codex", "codex-a"), launch_id="a" * 32, guardian="keeper", repo=str(pairing.repo)):
             assert pairing.command() == 1
         assert "keeper is awake" in pairing.output
-    elif problem in ("codex", "claude"):
-        pid = _teams.claim_receiver(pairing.home, "chat", problem)
-        assert pid is not None
+    elif problem == "receiver":
+        claim = _teams.claim_receiver(pairing.home, "chat", "a" * 32)
+        assert claim is not None
         assert pairing.command() == 1
         assert "Teams receiver for channel chat is still running" in pairing.output
-        assert pid.exists()
+        assert claim.exists()
     elif problem == "direct-add":
         assert run(["--home", str(pairing.home), "channel", "add", "--kind", "teams", "--id", "chat", "--guardian", "keeper", "--target", "fixture-key"]) == 1
         assert "Pair Teams with legion --pair chat --kind teams" in pairing.capsys.readouterr().err
@@ -326,6 +326,7 @@ def test_repair_claim_refuses_launch_and_removal_until_pairing_finishes(pairing:
     patch_probe(pairing.monkeypatch, lambda *_args, **_kwargs: SimpleNamespace(returncode=0))
 
     async def competing(app: FakeApp) -> None:
+        assert _teams.receiver_status(pairing.home, "chat", None) == (False, "stopped")
         assert run(["--home", str(pairing.home), "--repo", str(pairing.repo)]) == 1
         assert "names live process" in pairing.capsys.readouterr().err
         assert run(["--home", str(pairing.home), "channel", "remove", "--id", "chat"]) == 1
@@ -337,6 +338,21 @@ def test_repair_claim_refuses_launch_and_removal_until_pairing_finishes(pairing:
     assert pairing.row == original
     assert not (pairing.home / HISTORY).exists()
     assert not (_teams.folder(pairing.home, original.id) / "pairing.lock").exists()
+
+
+def test_removal_claim_refuses_launch_without_showing_a_socket(pairing: Pairing) -> None:
+    assert pairing.command() == 0
+    pairing.codex_account()
+    patch_probe(pairing.monkeypatch, lambda *_args, **_kwargs: SimpleNamespace(returncode=0))
+
+    def delete(home: Path, channel: str) -> None:
+        assert _teams.receiver_status(home, channel, None) == (False, "stopped")
+        assert run(["--home", str(home), "--repo", str(pairing.repo)]) == 1
+        assert "names live process" in pairing.capsys.readouterr().err
+
+    pairing.monkeypatch.setattr(_teams, "delete_registered_secret", delete)
+    assert run(["--home", str(pairing.home), "channel", "remove", "--id", "chat"]) == 0
+    assert not (_teams.folder(pairing.home, "chat") / "receiver.json").exists()
 
 
 def test_new_pairing_refuses_removal_before_the_row_exists(pairing: Pairing) -> None:

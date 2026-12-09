@@ -65,20 +65,17 @@ def _read_receiver(pid_file: Path, home: Path) -> tuple[int, float] | None:
     return _receiver_identity(pid)
 
 
-# An observer of the claim needs the same file and process identity on every poll.
-# Telegram watches the original process even when its PID file disappears.
-def watch_receiver(
-    pid_file: Path,
+def _watch_receiver(
+    find: Callable[[], tuple[int, float] | None],
+    running: Callable[[tuple[int, float]], bool],
     stop: Callable[[], bool],
     *,
     wait: Callable[[float], bool],
     clock: Callable[[], float],
-    home: Path,
-    observe_claim: Callable[[int], None] | None = None,
 ) -> bool:
     deadline = clock() + RECEIVER_START_TIMEOUT
     while not stop():
-        if identity := _read_receiver(pid_file, home):
+        if identity := find():
             break
         remaining = deadline - clock()
         if remaining <= 0:
@@ -88,16 +85,15 @@ def watch_receiver(
     else:
         return False
 
-    current = identity if observe_claim is not None else _receiver_identity(identity[0])
-    while not stop():
-        if current != identity:
-            return not wait(RECEIVER_EXIT_GRACE) and not stop()
-        if observe_claim is not None:
-            observe_claim(identity[0])
+    while not stop() and running(identity):
         if wait(POLL_INTERVAL):
-            break
-        current = _read_receiver(pid_file, home) if observe_claim is not None else _receiver_identity(identity[0])
-    return False
+            return False
+    return not stop() and not wait(RECEIVER_EXIT_GRACE) and not stop()
+
+
+def watch_receiver(pid_file: Path, stop: Callable[[], bool], *, wait: Callable[[float], bool], clock: Callable[[], float], home: Path) -> bool:
+    # Telegram watches the original process even when its PID file disappears.
+    return _watch_receiver(lambda: _read_receiver(pid_file, home), lambda identity: _receiver_identity(identity[0]) == identity, stop, wait=wait, clock=clock)
 
 
 def report_teams_socket(channel: str, state: _teams.HealthState) -> None:
@@ -105,7 +101,6 @@ def report_teams_socket(channel: str, state: _teams.HealthState) -> None:
 
 
 def watch_teams_receiver(
-    pid_file: Path,
     channel: str,
     launch_id: str,
     account: str,
@@ -115,19 +110,21 @@ def watch_teams_receiver(
     clock: Callable[[], float],
     home: Path,
 ) -> None:
-    seen = False
     socket: _teams.HealthState | None = None
 
-    def observe(pid: int) -> None:
-        nonlocal seen, socket
-        seen = True
-        _, state = _teams.receiver_status(home, channel, launch_id, pid=pid)
-        if state != "stopped" and state != socket:
+    def observe(expected: tuple[int, float] | None = None) -> tuple[int, float] | None:
+        nonlocal socket
+        pid, state = _teams.receiver_observation(home, channel, launch_id)
+        current = _receiver_identity(pid) if pid is not None and state != "stale" else None
+        if current is None or (expected is not None and current != expected):
+            return None
+        if state != socket:
             report_teams_socket(channel, state)
             socket = state
+        return current
 
-    if watch_receiver(pid_file, stop, wait=wait, clock=clock, home=home, observe_claim=observe) and not stop():
-        if seen:
+    if _watch_receiver(observe, lambda identity: observe(identity) is not None, stop, wait=wait, clock=clock):
+        if socket is not None:
             click.echo(f"Teams receiver for channel {channel} stopped; close and reopen this session", err=True)
         else:
             click.echo(f"Teams channel {channel} did not start. Check Claude's MCP log for the Legion Teams server and run legion channel check --kind teams --account {account}", err=True)

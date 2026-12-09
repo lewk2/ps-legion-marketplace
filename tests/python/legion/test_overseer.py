@@ -1959,11 +1959,11 @@ def test_codex_launch_starts_and_stops_the_teams_receiver(home: Path, repo: Path
         "    while not Path(__file__).with_name(marker).exists():\n"
         "        time.sleep(0.02)\n"
         "wait_for('claim')\n"
-        "pid_file = claim_receiver(home, 'main', 'codex')\n"
+        "pid_file = claim_receiver(home, 'main', launch)\n"
         "assert pid_file is not None\n"
         "wait_for('connect')\n"
         "record = dict(launch=launch, pid=os.getpid(), state='ready', since='2026-01-01T00:00:00+00:00')\n"
-        "atomic_write_bytes(pid_file.with_name('health.json'), json.dumps(record).encode())\n"
+        "atomic_write_bytes(pid_file, json.dumps(record).encode())\n"
         "if ending == 'refusal':\n"
         "    wait_for('release')\n"
         "    release_receiver(pid_file, os.getpid(), home, launch)\n"
@@ -2005,7 +2005,7 @@ def test_codex_launch_starts_and_stops_the_teams_receiver(home: Path, repo: Path
         before_start(dict(os.environ))
         assert len(children) == 1
         child = children[0]
-        pid_path = teams_folder / "bridge.pid"
+        pid_path = teams_folder / "receiver.json"
         assert notices[starting].wait(5)
         assert child.poll() is None
         assert not pid_path.exists()
@@ -2016,7 +2016,7 @@ def test_codex_launch_starts_and_stops_the_teams_receiver(home: Path, repo: Path
         if not pid_path.exists():
             diagnostics = (teams_folder / "bridge.err").read_text(encoding="utf-8", errors="replace")
             pytest.fail(f"Teams bridge did not claim the receiver (exit code {child.poll()}). bridge.err:\n{diagnostics}")
-        assert _bridge.live_pid_file(pid_path, home) == child.pid
+        assert _teams.receiver_pid(pid_path, home) == child.pid
         assert _teams.receiver_status(home, "main", launch_id) == (True, "starting")
         (teams_folder / "connect").touch()
         assert notices[ready].wait(5)
@@ -2037,8 +2037,7 @@ def test_codex_launch_starts_and_stops_the_teams_receiver(home: Path, repo: Path
         assert len(children) == 1
         assert children[0].poll() is not None
         assert _teams.receiver_status(home, "main", launch.launch_id) == (False, "stopped")
-        assert not (teams_folder / "bridge.pid").exists()
-        assert not (teams_folder / "health.json").exists()
+        assert not (teams_folder / "receiver.json").exists()
         assert list(_stop_event.awake_launches(home)) == []
         expected = [starting, ready]
         if ending == "refusal":
@@ -2105,9 +2104,9 @@ def test_claude_launch_uses_the_managed_teams_channel_and_resumes(
     assert console["argv"] == ["--resume", session, "--model", "fixture model", "continue as the overseer"]
     assert console["receipt"]["channel"] == ""
     assert capsys.readouterr().err == ""
-    for name in ("bot.pid", "bridge.pid"):
-        claim = teams_folder / name
-        claim.write_text(str(os.getpid()), encoding="ascii")
+    for state in ("starting", "maintenance"):
+        claim = teams_folder / "receiver.json"
+        claim.write_text(json.dumps({"pid": os.getpid(), "launch": "a" * 32, "state": state}), encoding="utf-8")
         with pytest.raises(_overseer.OverseerError) as refusal:
             _overseer.run(repo, home, account="claude-a", channels=("main",))
         assert str(refusal.value) == f"{claim} names live process {os.getpid()}. Close that receiver, or delete the file if none runs."
@@ -2136,7 +2135,7 @@ def test_automatic_teams_selection_falls_back_on_foundry_and_copilot(home: Path,
         _overseer.run(repo, home, account=account, channels=("main",))
 
 
-@pytest.mark.parametrize("ending", ["claim-lost", "pid-reused", "exited", "stop", "missing"])
+@pytest.mark.parametrize("ending", ["claim-lost", "pid-reused", "exited", "stop", "superseded", "missing"])
 def test_claude_teams_watcher_reports_each_transition_once(home: Path, repo: Path, teams_folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], ending: str) -> None:
     bot_pid, bridge_pid = 10101, 10102
     alive = {bot_pid, bridge_pid}
@@ -2162,40 +2161,31 @@ def test_claude_teams_watcher_reports_each_transition_once(home: Path, repo: Pat
     now = 0.0
     step = 0
     launch_id = ""
-    claim = teams_folder / "bot.pid"
-    other_claim = teams_folder / "bridge.pid"
-    health = teams_folder / "health.json"
+    claim = teams_folder / "receiver.json"
     stopped = threading.Event()
 
     def record(state: str, *, pid: int = bot_pid, launch: str | None = None) -> None:
-        health.write_text(json.dumps({"pid": pid, "launch": launch or launch_id, "state": state, "since": "2026-01-01T00:00:00+00:00"}), encoding="utf-8")
-
-    def start() -> None:
-        other_claim.unlink()
-        health.unlink()
-        claim.write_text(str(bot_pid), encoding="ascii")
-
-    def conflict() -> None:
-        record("ready")
-        other_claim.write_text(str(bridge_pid), encoding="ascii")
+        claim.write_text(json.dumps({"pid": pid, "launch": launch or launch_id, "state": state}), encoding="utf-8")
 
     def reuse_pid() -> None:
         nonlocal birth
         birth += 1
 
-    lose_receiver = {"claim-lost": claim.unlink, "stop": claim.unlink, "pid-reused": reuse_pid, "exited": lambda: alive.remove(bot_pid)}
+    lose_receiver = {
+        "claim-lost": claim.unlink,
+        "stop": claim.unlink,
+        "pid-reused": reuse_pid,
+        "exited": lambda: alive.remove(bot_pid),
+        "superseded": lambda: record("ready", launch="b" * 32),
+    }
 
     timeline = {
-        1: start,
+        1: lambda: record("maintenance"),
+        2: lambda: record("starting"),
         3: lambda: record("ready"),
         5: lambda: record("disconnected"),
         7: lambda: record("ready"),
-        9: lambda: record("ready", launch="b" * 32),
-        10: lambda: record("ready", pid=bridge_pid),
-        11: lambda: health.write_text("{", encoding="utf-8"),
-        12: conflict,
-        13: other_claim.unlink,
-        15: lose_receiver.get(ending),
+        9: lose_receiver.get(ending),
     }
 
     def wait(seconds: float) -> bool:
@@ -2206,9 +2196,9 @@ def test_claude_teams_watcher_reports_each_transition_once(home: Path, repo: Pat
             return False
         if action := timeline.get(step):
             action()
-        if step == 16 and ending == "stop":
+        if step == 10 and ending == "stop":
             stopped.set()
-        assert step <= 16, "watcher missed exit or loss of the observed claim"
+        assert step <= 10, "watcher missed exit or loss of the observed claim"
         return stopped.is_set()
 
     monkeypatch.setattr(_overseer, "time", SimpleNamespace(monotonic=lambda: now))
@@ -2224,8 +2214,7 @@ def test_claude_teams_watcher_reports_each_transition_once(home: Path, repo: Pat
         receipt = _launch_record.read_guardian_launch(home, launch_id)
         assert receipt is not None
         assert receipt.channel == "main"
-        other_claim.write_text(str(bridge_pid), encoding="ascii")
-        record("ready", pid=bridge_pid, launch=launch_id)
+        record("ready", pid=bridge_pid, launch="b" * 32)
         before_start(dict(os.environ))
         return 0
 
@@ -2237,8 +2226,8 @@ def test_claude_teams_watcher_reports_each_transition_once(home: Path, repo: Pat
         assert now == 60
         assert messages == ["Teams channel main did not start. Check Claude's MCP log for the Legion Teams server and run legion channel check --kind teams --account claude-a"]
     else:
-        assert now == pytest.approx(15 * _receivers.POLL_INTERVAL + _receivers.RECEIVER_EXIT_GRACE)
-        expected = [f"Teams receiver for channel main: process running, socket {state}" for state in ("starting", "ready", "disconnected", "ready", "stale", "ready")]
+        assert now == pytest.approx(9 * _receivers.POLL_INTERVAL + _receivers.RECEIVER_EXIT_GRACE)
+        expected = [f"Teams receiver for channel main: process running, socket {state}" for state in ("starting", "ready", "disconnected", "ready")]
         if ending != "stop":
             expected.append("Teams receiver for channel main stopped; close and reopen this session")
         assert messages == expected
@@ -2321,7 +2310,7 @@ def test_terminal_tab_teams_admission_rechecks_state_after_probe(
                 settings.channels[0].target = "different-key"
                 save_settings(home, settings)
             else:
-                (teams_folder / "bridge.pid").write_text(str(os.getpid()), encoding="utf-8")
+                (teams_folder / "receiver.json").write_text(json.dumps({"pid": os.getpid(), "launch": "a" * 32, "state": "starting"}), encoding="utf-8")
         return subprocess.CompletedProcess(command, 0)
 
     patch_probe(monkeypatch, probe)

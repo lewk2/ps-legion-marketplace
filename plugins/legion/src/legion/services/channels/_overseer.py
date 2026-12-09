@@ -267,16 +267,12 @@ def _require_token(folder: Path, state: ChannelState, home: Path) -> None:
         raise OverseerError(f"{token} is missing; {state.setup}")
 
 
-def _check_receiver(path: Path, home: Path) -> None:
-    if not _home.owner_path_safe(path, home):
-        raise OverseerError(_home.link_refusal(path))
+def _check_receiver(path: Path, home: Path, *, teams: bool = False) -> None:
     try:
-        pid = int(path.read_text(encoding="utf-8"))
-    except (FileNotFoundError, ValueError):
-        return
-    except OSError:
-        raise OverseerError(f"cannot read {path}") from None
-    if _bridge.process_alive(pid):
+        pid = _teams.receiver_pid(path, home) if teams else _bridge.live_pid_file(path, home)
+    except (_bridge.ClaimError, _teams.TeamsError) as error:
+        raise OverseerError(str(error)) from None
+    if pid is not None:
         raise OverseerError(f"{path} names live process {pid}. Close that receiver, or delete the file if none runs.")
 
 
@@ -295,8 +291,9 @@ def _admit_channels(settings: PersonalisationSettings, agent: Agent, launch: Lau
         if state is not None:
             folder = _home.channel_folder(state.folder, channel_id, home)
             _require_credentials_structure(home, row, state)
-            for filename in (descriptor.receiver_pid_files or {}).values():
-                _check_receiver(folder / filename, home)
+            filenames = (_teams.RECEIVER_FILE,) if kind == "teams" else tuple((descriptor.receiver_pid_files or {}).values())
+            for filename in filenames:
+                _check_receiver(folder / filename, home, teams=kind == "teams")
             folders[kind] = folder
     return folders
 
@@ -364,13 +361,10 @@ def stop_bridge(process: subprocess.Popen[bytes], folder: Path, home: Path, *, k
     except (OSError, subprocess.TimeoutExpired):
         if kind == "teams" and process.poll() is None:
             return
-    filenames = _channel._descriptor(kind).receiver_pid_files or {}
-    if filename := filenames.get("codex"):
-        path = folder / filename
-        if kind == "teams":
-            _teams.release_receiver(path, process.pid, home, launch_id)
-        else:
-            _bridge.release_pid_file(path, process.pid, home)
+    if kind == "teams":
+        _teams.release_receiver(folder / _teams.RECEIVER_FILE, process.pid, home, launch_id)
+    elif filename := (_channel._descriptor(kind).receiver_pid_files or {}).get("codex"):
+        _bridge.release_pid_file(folder / filename, process.pid, home)
 
 
 def _wait_for_bridge(process: subprocess.Popen[bytes], launch: Launch, home: Path, stopping: Callable[[], bool], wait: Callable[[float], bool]) -> int:
@@ -454,7 +448,7 @@ def _start_receivers(launch: Launch, repo: Path, home: Path, settings: Personali
     elif launch.tool == "claude":
         kind, channel = next(iter(launch.channels.items()))
         folder = folders.get(kind)
-        filename = (_channel._descriptor(kind).receiver_pid_files or {}).get("claude")
+        filename = _teams.RECEIVER_FILE if kind == "teams" else (_channel._descriptor(kind).receiver_pid_files or {}).get("claude")
         if folder is None or filename is None:
             return
         pid_file = folder / filename
@@ -467,7 +461,7 @@ def _start_receivers(launch: Launch, repo: Path, home: Path, settings: Personali
 
         def watch() -> None:
             if kind == "teams":
-                _receivers.watch_teams_receiver(pid_file, channel, launch.launch_id, launch.account, stopping, wait=stop.wait, clock=time.monotonic, home=home)
+                _receivers.watch_teams_receiver(channel, launch.launch_id, launch.account, stopping, wait=stop.wait, clock=time.monotonic, home=home)
                 return
             failed = _receivers.watch_receiver(pid_file, stopping, wait=stop.wait, clock=time.monotonic, home=home)
             if failed and not stopping():
@@ -816,11 +810,8 @@ def _pair_teams(repo: Path, home: Path, channel: str, guardian: str | None, *, l
                 _check_admission(repo, home, guardian, _repository.read_guardian(repo, home), assign=assign, profile=profile)
                 existing = _check_pairing_rows(_settings_io.load_or_empty(home), channel, guardian, "teams")
                 _teams_pairing.claim_bot_identities(home, channel, claim)
-                pid_file = _teams.claim_receiver(home, channel, "codex")
-                if pid_file is None:
-                    raise OverseerError(f"Teams receiver for channel {channel} is still running; stop it first")
-                claim.callback(_bridge.release_pid_file, pid_file, os.getpid(), home)
-        except _bridge.ClaimError as error:
+                require_claim = claim.enter_context(_teams.reserve_receiver(home, channel))
+        except _teams.TeamsError as error:
             raise OverseerError(str(error)) from None
 
         def current() -> PersonalisationSettings:
@@ -828,12 +819,8 @@ def _pair_teams(repo: Path, home: Path, channel: str, guardian: str | None, *, l
             settings = _settings_io.load_or_empty(home)
             if _check_pairing_rows(settings, channel, guardian, "teams") != existing:
                 raise OverseerError(f"channel {channel} changed during pairing; run legion again")
-            try:
-                if _bridge.live_pid_file(pid_file, home) == os.getpid():
-                    return settings
-            except _bridge.ClaimError:
-                pass
-            raise OverseerError(f"Teams receiver claim for channel {channel} changed; run legion again")
+            require_claim()
+            return settings
 
         def verify() -> None:
             with FileLock(lock):
