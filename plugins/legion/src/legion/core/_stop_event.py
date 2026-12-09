@@ -156,11 +156,11 @@ def awake_guardians(home: Path) -> Iterator[tuple[str, str]]:
         yield guardian, repo
 
 
-def guardian_registration(home: Path, launch_id: str) -> tuple[psutil.Process, str, str, str] | None:
+def guardian_registration(home: Path, launch_id: str, *, account: str | None = None) -> tuple[psutil.Process, str, str, str] | None:
     if not launch_id or launch_id == "member":
         return None
     for process, lines in _live_registrations(home):
-        if len(lines) == 6 and lines[3] == launch_id:
+        if len(lines) == 6 and lines[3] == launch_id and (account is None or lines[2] == account):
             return process, lines[1], lines[4], lines[5]
     return None
 

@@ -70,18 +70,38 @@ def plugin_version(plugin_root: Path) -> str:
         raise UvToolError(str(error)) from error
 
 
-# The version of the installed legion tool, or None when uv lists none.
-def installed_version(uv: str, *, updating: bool = False) -> Optional[str]:
-    result = run_command(uv, ["tool", "list"])
+def _installed_tool(uv: str, *, extras: Literal["optional", "required"] | None = None, updating: bool = False) -> str | None:
+    # uv can report argument errors before applying --color.
+    result = run_command(uv, ["tool", "list", *(["--show-extras"] if extras else []), "--color", "never"], env={**os.environ, "NO_COLOR": "1"})
     if result.exit_code != 0:
-        if updating:
-            raise UvToolError(f"Could not list installed uv tools (exit {result.exit_code}). Check uv and retry.")
-        return None
+        if extras is None:
+            if updating:
+                raise UvToolError(f"Could not list installed uv tools (exit {result.exit_code}). Check uv and retry.")
+            return None
+        if result.exit_code == 2 and result.error.partition("\n")[0].rstrip() == "error: unexpected argument '--show-extras' found":
+            if extras == "required":
+                raise UvToolError("Teams setup needs a newer uv. Update uv with `uv self update` or your package manager, then try again.")
+            # Legion only enables Teams with a uv that can report installed extras.
+            return None
+        raise UvToolError("Could not check installed Legion extras. Use a uv version that supports `uv tool list --show-extras`.")
     for line in result.output.splitlines():
         words = line.split()
         if len(words) > 1 and words[0] == TOOL and words[1].startswith("v"):
-            return words[1].removeprefix("v")
+            return line
     return None
+
+
+# The version of the installed legion tool, or None when uv lists none.
+def installed_version(uv: str, *, updating: bool = False) -> Optional[str]:
+    line = _installed_tool(uv, updating=updating)
+    return line.split()[1].removeprefix("v") if line else None
+
+
+# Read uv's selection from its tool environment, including for callers outside the tool.
+def installed_teams(uv: str, *, require_support: bool = False) -> bool:
+    line = _installed_tool(uv, extras="required" if require_support else "optional") or ""
+    extras = line.partition(" [extras: ")[2].partition("]")[0]
+    return any(extra.strip() == "teams" for extra in extras.split(","))
 
 
 def bin_directory(uv: str) -> Optional[Path]:
@@ -101,10 +121,10 @@ def _saved_path() -> str:
 
 
 # The lock file's exact versions, written into a folder of its own, which the caller removes.
-def _write_constraints(uv: str, plugin_root: Path, *, updating: bool = False) -> Path:
+def _write_constraints(uv: str, plugin_root: Path, *, updating: bool = False, teams: bool = False) -> Path:
     folder = Path(tempfile.mkdtemp(prefix="legion-constraints-"))
     try:
-        (folder / "constraints.txt").write_text(export_constraints(plugin_root, uv), encoding="utf-8")
+        (folder / "constraints.txt").write_text(export_constraints(plugin_root, uv, teams=teams), encoding="utf-8")
     except CommandTimeoutError:
         shutil.rmtree(folder, ignore_errors=True)
         raise
@@ -275,8 +295,8 @@ def _path_result(uv: str, *, update_shell: bool) -> str | None:
     return f"Open a new terminal. If legion is still unavailable, add {folder or "uv's tool folder"} to your PATH."
 
 
-def replacement_needed(uv: str, root: Path, home: Path, receipt: str | None, *, updating: bool = False) -> bool:
-    if installed_version(uv, updating=updating) != plugin_version(root):
+def replacement_needed(version: str, existing: str | None, home: Path, receipt: str | None) -> bool:
+    if existing != version:
         return True
     if receipt is None:
         return False
@@ -305,6 +325,7 @@ def install(
     updating: bool = False,
     progress: Callable[[str], None],
     receipt: str | None = None,
+    teams: bool = False,
 ) -> Result:
     if not dry_run:
         _check_install_home(home)
@@ -316,7 +337,10 @@ def install(
     version = plugin_version(plugin_root)
     if updating:
         progress("Checking whether the Legion command needs replacement...")
-    if not replacement_needed(uv, plugin_root, home, receipt, updating=updating):
+    existing = installed_version(uv, updating=updating)
+    replacing = replacement_needed(version, existing, home, receipt)
+    enabled_teams = (teams or (existing is not None and replacing)) and installed_teams(uv, require_support=teams)
+    if not replacing and (not teams or enabled_teams):
         if update_shell and path_repair_needed(uv):
             if dry_run:
                 return Result("previewed", (display_command([uv, "tool", "update-shell"]),))
@@ -325,11 +349,12 @@ def install(
                 return Result("not on PATH", (f"legion command {version} is installed but not on PATH in this terminal. {instruction}",))
             return Result("on PATH", (f"legion command {version} is on PATH.",))
         return Result("already done", (f"skip: legion command {version} (already done)",))
-    spec = f"{plugin_root}[mcp]"
+    teams = teams or enabled_teams
+    spec = f"{plugin_root}[mcp,teams]" if teams else f"{plugin_root}[mcp]"
     if dry_run:
         shell = [display_command([uv, "tool", "update-shell"])] if update_shell else []
         return Result("previewed", (STOP_NOTICE, display_command([uv, "tool", "install", spec, "--constraints", "<exported uv.lock>", "--reinstall"]), *shell))
-    scheduled = _replace(uv, spec, home, plugin_root, version, updating, update_shell, progress, receipt)
+    scheduled = _replace(uv, spec, home, plugin_root, version, updating, update_shell, progress, receipt, teams=teams)
     if scheduled:
         return Result("scheduled", (scheduled,))
     outcome = f"legion command {version} installed"
@@ -339,7 +364,7 @@ def install(
     return Result("installed", (outcome,))
 
 
-def _replace(uv: str, spec: str, home: Path, plugin_root: Path, version: str, updating: bool, update_shell: bool, progress: Callable[[str], None], receipt: str | None) -> str | None:
+def _replace(uv: str, spec: str, home: Path, plugin_root: Path, version: str, updating: bool, update_shell: bool, progress: Callable[[str], None], receipt: str | None, *, teams: bool) -> str | None:
     detached = sys.platform == "win32" and running_from_tool(uv)
     progress("Waiting for running Legion sessions to exit...")
     stop_running(home, updating=updating)
@@ -347,7 +372,7 @@ def _replace(uv: str, spec: str, home: Path, plugin_root: Path, version: str, up
     handed_over = False
     try:
         progress(f"Preparing dependencies for Legion {version}..." if updating else f"Preparing locked dependencies for legion {version}...")
-        folder = _write_constraints(uv, plugin_root, updating=updating)
+        folder = _write_constraints(uv, plugin_root, updating=updating, teams=teams)
         command = [uv, "tool", "install", spec, "--constraints", str(folder / "constraints.txt"), "--reinstall"]
         source_file = home / SOURCE_RECEIPT
         if not owner_path_safe(source_file, home):

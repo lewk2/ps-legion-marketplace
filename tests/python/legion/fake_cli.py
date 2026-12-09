@@ -89,7 +89,7 @@ def main(tool: str, args: list[str]) -> int:
 
     state_file = folder / "fake-cli.json"
     state = json.loads(state_file.read_text(encoding="utf-8")) if state_file.exists() else {"marketplaces": {}, "plugins": []}
-    markets: dict[str, str | dict[str, str]] = state["marketplaces"]
+    markets: dict[str, str | dict[str, object]] = state["marketplaces"]
     installed: list[str] = state["plugins"]
     if verb == "list":
         assert operands == (["--json"] if marketplace or tool == "claude" else []), args
@@ -101,11 +101,8 @@ def main(tool: str, args: list[str]) -> int:
         return 0
 
     if marketplace and verb == "add":
-        [location] = operands
-        checkout = os.environ.get("FAKE_CLI_MARKETPLACE_CHECKOUT")
-        source = Path(checkout if checkout and location == "BlackGad/ps-legion-marketplace#stable" else location).resolve()
-        manifest = json.loads((source / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
-        markets[manifest["name"]] = str(source)
+        name, registration = marketplace_registration(tool, operands)
+        markets[name] = registration
     elif marketplace and verb == "remove":
         name, *flags = operands
         assert flags == (["--force"] if tool == "copilot" else []), args
@@ -116,15 +113,7 @@ def main(tool: str, args: list[str]) -> int:
         assert (tool == "codex" and not operands) or (tool != "codex" and len(operands) == 1 and operands[0] in markets), args
     elif not marketplace and verb in (("add",) if tool == "codex" else ("install", "update")):
         [plugin] = operands
-        name, market = plugin.split("@")
-        location = markets[market]
-        assert isinstance(location, str), "fake installs require a local marketplace"
-        source = Path(location)
-        manifest = json.loads((source / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
-        relative = next(row["source"] for row in manifest["plugins"] if row["name"] == name)
-        root = plugin_root(tool, folder, plugin)
-        root.mkdir(parents=True, exist_ok=True)
-        shutil.copytree(source / relative, root, dirs_exist_ok=True)
+        copy_marketplace_plugin(tool, folder, plugin, markets)
         if plugin not in installed:
             installed.append(plugin)
         if plugin in state.get("disabled", []):
@@ -137,6 +126,37 @@ def main(tool: str, args: list[str]) -> int:
         raise ValueError(f"unexpected {tool} arguments: {args}")
     state_file.write_text(json.dumps(state), encoding="utf-8")
     return 0
+
+
+def marketplace_registration(tool: str, operands: list[str]) -> tuple[str, str | dict[str, object]]:
+    location, *flags = operands
+    if flags:
+        assert tool == "codex", operands
+        flag, ref = flags
+        assert flag == "--ref", operands
+        location += f"#{ref}"
+    remote = os.environ.get("FAKE_CLI_MARKETPLACE_LOCATION", "BlackGad/ps-legion-marketplace#stable")
+    checkout = os.environ.get("FAKE_CLI_MARKETPLACE_CHECKOUT") if location == remote else None
+    source = Path(checkout or location).resolve()
+    manifest = json.loads((source / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
+    if checkout:
+        repo, _, ref = remote.partition("#")
+        return manifest["name"], {"root": str(source), "source": {"repo": repo, "ref": ref}}
+    return manifest["name"], str(source)
+
+
+def copy_marketplace_plugin(tool: str, folder: Path, plugin: str, markets: dict[str, str | dict[str, object]]) -> None:
+    name, market = plugin.split("@")
+    location = markets[market]
+    if isinstance(location, dict):
+        location = location.get("root")
+    assert isinstance(location, str), "fake installs require a marketplace fixture"
+    source = Path(location)
+    manifest = json.loads((source / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
+    relative = next(row["source"] for row in manifest["plugins"] if row["name"] == name)
+    root = plugin_root(tool, folder, plugin)
+    root.mkdir(parents=True, exist_ok=True)
+    shutil.copytree(source / relative, root, dirs_exist_ok=True)
 
 
 def fail_command(tool: str, qualified: str) -> int:

@@ -57,9 +57,11 @@ def recording_cli(folder: Path, log: Path) -> Path:
     script.write_text(
         "import json, os, sys\n"
         "from pathlib import Path\n"
-        "names = ('TELEGRAM_STATE_DIR', 'LEGION_LAUNCH_ID', 'LEGION_HOME', 'LEGION_PAIRING', 'FIXTURE_CLAUDE_DIR', 'FIXTURE_CODEX_DIR')\n"
+        "names = ('TELEGRAM_STATE_DIR', 'LEGION_LAUNCH_ID', 'LEGION_HOME', 'LEGION_PAIRING', 'FIXTURE_CLAUDE_DIR', 'FIXTURE_CODEX_DIR', 'LEGION_TEAMS_STATE_DIR')\n"
         "environment = {key: os.environ[key] for key in names if key in os.environ}\n"
         "environment['TELEGRAM_BOT_TOKEN'] = 'TELEGRAM_BOT_TOKEN' in os.environ\n"
+        "for key in ('CLIENT_ID', 'CLIENT_SECRET', 'TENANT_ID', 'TEAMS_CLIENT_SECRET'):\n"
+        "    environment[key] = key in os.environ\n"
         "receipt = Path(environment['LEGION_HOME']) / '.legion/run' / (environment['LEGION_LAUNCH_ID'] + '.launch')\n"
         f"Path({str(log)!r}).write_text(json.dumps(dict(argv=sys.argv[1:], environment=environment, receipt=json.loads(receipt.read_text()))), encoding='utf-8')\n",
         encoding="utf-8",

@@ -5,7 +5,7 @@ import sys
 from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
-UV = ["uv", "run", "--project", "plugins/legion", "--frozen", "--extra", "mcp", "--group", "dev"]
+UV = ["uv", "run", "--project", "plugins/legion", "--frozen", "--extra", "mcp", "--extra", "teams", "--group", "dev"]
 RUFF_PATHS = ["plugins/legion/src", "tests/python", "tests/integration", "tools", "tests/playground", "plugins/legion/skills"]
 
 

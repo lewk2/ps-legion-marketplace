@@ -48,6 +48,7 @@ class Plan:
 @dataclass
 class Results:
     failures: list[Failure]
+    applied: bool = False
 
     @property
     def exit_code(self) -> int:
@@ -88,6 +89,7 @@ def apply(
         say(f"Nothing changed. Run again with {flag} to apply.")
         return results
 
+    results.applied = not changes.dry_run
     rows = [("Target", "Folder", "Result")]
     summary = changes.summary
     for step in changes.steps:

@@ -8,7 +8,7 @@ Legion saves no quota from a run. At exit, Legion recognizes the terminal Codex 
 
 For the Judge, read-only reviews and reviewer follow-ups, dispatch with `request.mode` set to `review` from the frozen detached worktree with the read-only brief. The reviewer may run repository gates there and writes its report under ignored scratch. The brief governs reviewer conduct. The overseer verifies the checkout after the run using the [frozen review route](../../legion-overseer/references/reviews.md#frozen-review-route).
 
-For interactive overseer launches with explicit account/model/argument choices and selected channels, use the [launcher guide](../../legion-personalisation/references/launcher.md). Install and account login steps stay in [accounts.md](accounts.md).
+For interactive overseer launches with explicit account/model/argument choices and selected channels, use the [launcher guide](../../legion-personalisation/references/launcher.md). A Teams launch delivers verified personal messages to the repository inbox and nudges the lease-holding Codex thread. Check socket readiness on the terminal or with `legion status`. [Teams connection steps and diagnostics](../../legion-teams/references/connect.md) · [Teams replies](../../legion-teams/references/send.md) · [Install and account login](accounts.md)
 
 ## Keep the session responsive
 

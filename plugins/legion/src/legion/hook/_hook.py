@@ -15,10 +15,17 @@ from legion.core._home import (
     find_repo_root,
     resolve_directory,
     same_path,
+    settings_path,
 )
 from legion.core._knowledge_index import hub_block, knowledge_hub
-from legion.core._launch_record import LAUNCH_ID, PAIRING, read_guardian_launch
+from legion.core._launch_record import (
+    LAUNCH_ID,
+    PAIRING,
+    GuardianLaunch,
+    read_guardian_launch,
+)
 from legion.core._lease_record import LeaseUnreadableError, read_lease
+from legion.core._text import read_json
 
 MEMBER = (
     "legion: you are a legion member. Load the legion-member skill to read your task from LEGION_TASK and follow it. "
@@ -92,7 +99,7 @@ def guardian_note(repo: Path, configured_home: str | None, launch_id: str, pairi
             launch = read_guardian_launch(home, launch_id)
             if launch is not None and same_path(launch.repo, resolve_directory(repo)):
                 if launch.channel:
-                    channel = f"Connected channel: {launch.channel}."
+                    channel = connected_channel_note(home, launch)
                 elif launch.lease.tool == "claude" and re.fullmatch(r"[a-z][a-z0-9-]*", pairing):
                     channel = f"Pairing channel {pairing}: run /telegram:access, then send the bot a message. Use legion-telegram to save the verified chat."
                 else:
@@ -101,6 +108,27 @@ def guardian_note(repo: Path, configured_home: str | None, launch_id: str, pairi
         except (OSError, RuntimeError, ValueError):
             pass  # Keep the mode guidance if the home or Guardian path is unavailable.
     return NO_GUARDIAN
+
+
+def connected_channel_note(home: Path, launch: GuardianLaunch) -> str:
+    channel = launch.channel
+    note = f"Connected channel: {channel}."
+    try:
+        path = settings_path(home)
+        if path.stat().st_size > 1024 * 1024:
+            return note
+        rows = read_json(path).get("channels")
+        if not isinstance(rows, list):
+            return note
+        row = next((row for row in rows if isinstance(row, dict) and row.get("id") == channel and row.get("guardian") == launch.guardian), {})
+    except (OSError, RuntimeError, TypeError, ValueError):
+        return note
+    kind = row.get("kind")
+    if kind in ("telegram", "teams"):
+        note = f"Connected channel: {channel} ({kind.title()})."
+    if kind == "teams":
+        note += "\nUse legion-teams for replies, pairing and repair."
+    return note
 
 
 def lease_note(repo: Path) -> str:

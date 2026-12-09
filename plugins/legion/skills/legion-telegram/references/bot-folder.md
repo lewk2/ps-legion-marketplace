@@ -10,6 +10,6 @@ If a Codex bridge crashes, Legion retries it after five seconds, up to five rest
 
 `legion status` flags token files in tool-default channel folders, such as `~/.claude/channels/telegram/.env`. A session outside Legion can use that token and take messages meant for the Guardian. Move the token into the Guardian's channel folder or delete the extra file.
 
-`legion channel check --kind telegram --account <id>...` also prints `<channel>  bot folder: ready` or reports a missing token and how to set up the bot. It checks each Telegram row using the first requested account with a Telegram bot folder in the descriptor. It checks for the token file without opening it.
+`legion channel check --kind telegram --account <id>...` also prints `<channel>  bot folder: ready` or reports a missing token and how to set up the bot. It checks each Telegram row using the first requested account with a Telegram bot folder in the descriptor. It checks for the token file without opening it. A Guardian can own one channel across all kinds. Remove its current channel before pairing or adding another.
 
 Foundry sessions are console-only.

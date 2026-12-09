@@ -141,7 +141,7 @@ jobs:
         run: |
           $pwsh = (Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
           "LEGION_TEST_PWSH=$pwsh" >> $env:GITHUB_ENV
-      - run: uv run --project plugins/legion --frozen --extra mcp --group dev pytest -n 2 -m integration
+      - run: uv run --project plugins/legion --frozen --extra mcp --extra teams --group dev pytest -n 2 -m integration
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:

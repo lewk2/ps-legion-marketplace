@@ -13,6 +13,7 @@ CAPS = {
     "legion-repository/SKILL.md": 35,
     "legion-repository/references/setup.md": 20,
     "legion-telegram/references/connect.md": 10,
+    "legion-teams/SKILL.md": 20,
     "legion-personalisation/SKILL.md": 40,
     "legion-voice/SKILL.md": 25,
 }
@@ -75,6 +76,16 @@ FLOWS = [
             "legion-telegram/references/install.md",
         ),
     ),
+    (
+        "teams",
+        75,
+        (
+            "legion-teams/SKILL.md",
+            "legion-teams/references/install.md",
+            "legion-teams/references/connect.md",
+            "legion-teams/references/send.md",
+        ),
+    ),
     ("status", 20, ()),
 ]
 OWNED = (
@@ -92,6 +103,7 @@ OWNED = (
     "legion-repository/references/setup.md",
     "legion-telegram/references/connect.md",
     "legion-telegram/references/install.md",
+    "legion-teams/references/install.md",
     "legion-overseer/references/communication.md",
 )
 

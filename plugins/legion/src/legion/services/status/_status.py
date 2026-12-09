@@ -6,7 +6,12 @@ from legion.core._settings_io import missing_settings_message
 from legion.core._validate import OLD_CHANNEL_ROWS
 
 if TYPE_CHECKING:
-    from legion.services.status import AccountStatus, RepositoryStatus, StatusReport
+    from legion.services.status import (
+        AccountStatus,
+        ChannelStatus,
+        RepositoryStatus,
+        StatusReport,
+    )
     from legion.services.strategy import StrategySummary
 
 
@@ -34,6 +39,15 @@ def _account_lines(agent: AccountStatus) -> list[str]:
     return [f"  {agent.id}  {agent.tool}  local  {agent.config_dir}  legion {agent.legion_version or 'missing'}"]
 
 
+def _channel_line(channel: ChannelStatus) -> str:
+    line = f"channels {channel.id} ({channel.kind}) -> {channel.guardian}"
+    if channel.teams is not None:
+        teams = channel.teams
+        receiver = "running" if teams.receiver_running else "stopped"
+        line += f" (binding {teams.binding}, dependencies {teams.extra}, vault {teams.vault}, receiver {receiver}, socket {teams.socket})"
+    return line
+
+
 def status_lines(report: StatusReport) -> list[str]:
     settings = report.settings
     if settings.state == "ok":
@@ -49,7 +63,7 @@ def status_lines(report: StatusReport) -> list[str]:
         lines = [f"legion settings {problem}: {settings.path}; run legion setup"]
     if report.outlanders:
         lines.extend(["outlanders", *(f"  {row.tool}  {row.config_dir}  legion {row.legion_version or 'missing'}" for row in report.outlanders)])
-    lines.extend(f"channels {channel.id} ({channel.kind}) -> {channel.guardian}" for channel in report.channels)
+    lines.extend(_channel_line(channel) for channel in report.channels)
     lines.append("guardians" if report.guardians else "guardians: none")
     for guardian in report.guardians:
         state = f"awake in {guardian.awake_in}" if guardian.awake_in else "asleep"

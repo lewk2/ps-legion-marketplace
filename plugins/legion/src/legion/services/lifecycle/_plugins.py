@@ -254,8 +254,7 @@ def installation_steps(
         ready = registered = False
 
     if ready and enabled and updating:
-        remote = _marketplace_origin(entry, folder, item, marketplace)
-        if local and not remote and before and _targets.plugin_digest(local / "plugins/legion") == _targets.plugin_digest(before[1]):
+        if local and before and _marketplace_origin(entry, folder, item, marketplace) is None and _targets.plugin_digest(local / "plugins/legion") == _targets.plugin_digest(before[1]):
             return Installation(before, [])
         return Installation(before, [args for args in (plugin.marketplace_update, plugin.update) if args])
     if ready and enabled:

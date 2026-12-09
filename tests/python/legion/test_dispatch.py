@@ -35,6 +35,7 @@ from legion.services.dispatch import (
     DispatchError,
     Receipt,
     Request,
+    _admit,
     _attachments,
     _exchange,
     _journal,
@@ -1417,7 +1418,9 @@ def remote_dispatch(dispatch: DispatchBench, tmp_path: Path, monkeypatch: pytest
 
 
 @pytest.mark.parametrize(("os_name", "root", "sep"), [("windows", r"C:\worker folder\remote", "\\"), ("linux", "/worker folder/remote", "/")])
-def test_remote_admission_records_the_plan_and_repeats_without_ssh(dispatch: DispatchBench, remote_dispatch: Workers, os_name: str, root: str, sep: str) -> None:
+def test_remote_admission_records_the_plan_and_repeats_without_ssh(dispatch: DispatchBench, remote_dispatch: Workers, monkeypatch: pytest.MonkeyPatch, os_name: str, root: str, sep: str) -> None:
+    # Count the admission probes without a detached runner making its own SSH calls.
+    monkeypatch.setattr(_admit, "spawn_detached", lambda *_args, **_kwargs: None)
     hello = {"protocol": EXCHANGE_PROTOCOL, "os": os_name, "root": root, "identity": "a" * 32}
     account = {"state": "ok", "tool": "codex"}
     remote_dispatch.add("build-box", legion=f"import json, sys\nprint(json.dumps({hello!r} if sys.argv[2] == 'hello' else {account!r}))\n")

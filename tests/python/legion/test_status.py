@@ -118,6 +118,7 @@ def test_status_reports_container_login_without_inspecting_host_plugins_or_chann
     channels = _validate.load_descriptors(ChannelDescriptor, "channel.json")
     telegram = next(channel for channel in channels if channel.id == "telegram")
     state = (telegram.state or {})["claude"]
+    assert state.token_file is not None
     write(folder / state.folder / state.token_file, "fixture")
     write(
         home / ".legion/configuration/personalisation.json",

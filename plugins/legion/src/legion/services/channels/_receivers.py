@@ -23,6 +23,7 @@ def supervise_bridge(
     registration_live: Callable[[], bool],
     stop: Callable[[], bool],
     *,
+    kind: str,
     wait: Callable[[float], bool],
     clock: Callable[[], float],
 ) -> None:
@@ -36,7 +37,7 @@ def supervise_bridge(
         if not registration_live() or stop():
             return
         if len(restarts) == MAX_RESTARTS:
-            print(f"telegram: the bridge stopped {len(restarts) + 1} times in 10 minutes; close and reopen this session", file=sys.stderr)
+            print(f"{kind}: the bridge stopped {len(restarts) + 1} times in 10 minutes; close and reopen this session", file=sys.stderr)
             return
         restarts.append(now)
 

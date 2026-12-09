@@ -838,7 +838,22 @@ async def main():
 asyncio.run(main())
 """
         mcp = upgrade.run(
-            [str(upgrade.uv), "run", "--project", str(self.checkout / "plugins/legion"), "--frozen", "--extra", "mcp", "--quiet", "python", "-c", client, str(upgrade.legion_executable())],
+            [
+                str(upgrade.uv),
+                "run",
+                "--project",
+                str(self.checkout / "plugins/legion"),
+                "--frozen",
+                "--extra",
+                "mcp",
+                "--extra",
+                "teams",
+                "--quiet",
+                "python",
+                "-c",
+                client,
+                str(upgrade.legion_executable()),
+            ],
             env={**upgrade.env, "UV_PROJECT_ENVIRONMENT": str(upgrade.work / "mcp-client-env")},
         )
         require(json.loads(mcp) == status, "MCP status differs from CLI status")

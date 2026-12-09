@@ -50,11 +50,13 @@ def gate_tools(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> GateTools:
 def test_gate_runs_static_checks_then_unit_tests(gate_tools: GateTools, capsys: pytest.CaptureFixture[str]) -> None:
     run_gate, calls, environments, pwsh = gate_tools
     assert run_gate() == 0
-    assert [command[9] for command in calls] == ["ruff", "ruff", "pyright", "pytest"]
-    assert calls[0][10] == "check"
-    assert calls[1][10:12] == ["format", "--check"]
-    assert calls[2][10:] == ["--project", "pyproject.toml"]
-    assert calls[3][10:] == ["-m", "not integration"]
+    prefix = ["uv", "run", "--project", "plugins/legion", "--frozen", "--extra", "mcp", "--extra", "teams", "--group", "dev"]
+    assert all(command[: len(prefix)] == prefix for command in calls)
+    lint, formatting, types, tests = [command[len(prefix) :] for command in calls]
+    assert lint[:2] == ["ruff", "check"]
+    assert formatting[:3] == ["ruff", "format", "--check"]
+    assert types == ["pyright", "--project", "pyproject.toml"]
+    assert tests == ["pytest", "-m", "not integration"]
     assert all(env["UV_PROJECT_ENVIRONMENT"] == str(REPO / ".legion/temp/python/env-gate") for env in environments)
     assert all(env["LEGION_TEST_PWSH"] == pwsh for env in environments)
     assert capsys.readouterr().out.splitlines() == [
@@ -278,7 +280,7 @@ def test_integration_process_matrix_and_gate() -> None:
     assert "persist-credentials: false" in process
     assert "LEGION_TEST_PWSH=$pwsh" in process
     assert "python-version: ${{ env.PYTHON_VERSION }}" in process
-    assert "run: uv run --project plugins/legion --frozen --extra mcp --group dev pytest -n 2 -m integration" in process
+    assert "run: uv run --project plugins/legion --frozen --extra mcp --extra teams --group dev pytest -n 2 -m integration" in process
     assert "name: process-${{ runner.os }}" in process
     assert "path: .legion/temp/python/junit.xml" in process
     report = jobs["report-process"]

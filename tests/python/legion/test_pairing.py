@@ -104,6 +104,13 @@ def assert_unprepared(home: Path, repo: Path, record: Path) -> None:
     assert list((home / ".legion/guardians").iterdir()) == [(home / PROFILE).parent]
 
 
+def test_launcher_help_describes_both_pairing_flows(capsys: pytest.CaptureFixture[str]) -> None:
+    assert run(["--pair", "chat", "--help"]) == 0
+    help_text = " ".join(capsys.readouterr().out.split())
+    assert "telegram (default, opens Claude)" in help_text
+    assert "teams (pairs or repairs in the console)" in help_text
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize(
     ("case", "error"),
@@ -113,6 +120,7 @@ def assert_unprepared(home: Path, repo: Path, record: Path) -> None:
         ("no-channel", "--pair cannot be combined with --channel or --no-channel"),
         ("existing", "channel bot already exists"),
         ("owns-kind", "first already owns telegram channel other"),
+        ("owns-teams", "first already owns teams channel other"),
         ("linked-parent", "contains a link"),
         ("unattended", "pairing requires an interactive terminal"),
         ("codex-tool", "pairing requires a Claude account"),
@@ -138,7 +146,7 @@ def test_pair_refuses_before_any_mutation(
         args += ["--channel", "other"]
     elif case == "no-channel":
         args += ["--no-channel"]
-    elif case in ("existing", "owns-kind", "foundry", "no-claude", "container", "explicit-container"):
+    elif case in ("existing", "owns-kind", "owns-teams", "foundry", "no-claude", "container", "explicit-container"):
         data = json.loads((home / SETTINGS).read_text(encoding="utf-8"))
         if case == "foundry":
             del data["agents"][0]["command"]
@@ -152,7 +160,7 @@ def test_pair_refuses_before_any_mutation(
             if case == "explicit-container":
                 args += ["--account", "claude-a"]
         else:
-            data["channels"] = [{"id": "bot" if case == "existing" else "other", "kind": "telegram", "target": "123", "guardian": "first"}]
+            data["channels"] = [{"id": "bot" if case == "existing" else "other", "kind": "teams" if case == "owns-teams" else "telegram", "target": "123", "guardian": "first"}]
         (home / SETTINGS).write_text(json.dumps(data), encoding="utf-8")
     elif case == "linked-parent":
         link = (home / FOLDER).parent
@@ -464,3 +472,20 @@ def test_fast_start_offers_console_only_or_the_same_pairing_entry(
     child = json.loads(record.read_bytes())
     assert child["receipt"]["channel"] == ""
     assert "LEGION_PAIRING" not in child["environment"]
+
+
+@pytest.mark.integration
+def test_fast_start_skips_pairing_for_a_guardian_with_teams(session: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    home, _repo, record = session
+    path = home / SETTINGS
+    data = json.loads(path.read_bytes())
+    data["channels"] = [{"id": "chat", "kind": "teams", "target": "fixture-key", "guardian": "first"}]
+    path.write_text(json.dumps(data), encoding="utf-8")
+    input_text(monkeypatch, "1\ny\n")
+    assert run(["--home", str(home), "--account", "claude-a"]) == 0
+    output = capsys.readouterr()
+    assert "Pair a Telegram channel" not in output.out
+    assert "Teams channel chat needs a local Codex account; starting console only" in output.err
+    child = json.loads(record.read_bytes())
+    assert child["receipt"]["channel"] == ""
+    assert (home / HISTORY).exists()

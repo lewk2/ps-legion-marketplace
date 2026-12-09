@@ -19,7 +19,7 @@ Route channel operations through `skills/legion-<kind>/SKILL.md`; stop if missin
 | `provider.deployments[].name` | Foundry picker and adapters use wire deployment IDs. |
 | `provider.deployments[].model` | The model-mapping adapter maps model IDs. |
 | `provider.deployments[].alias` | The alias adapter maps supported aliases. |
-| `channels[].id/kind/target/guardian` | Selects a kind and verified destination owned by a Guardian. Each Guardian can own one channel per kind. |
+| `channels[].id/kind/target/guardian` | Selects a kind and verified destination owned by a Guardian. Each Guardian can own one channel across all kinds. |
 
 Never save secrets. The validator enforces the required fields, unique lowercase ids, channel bindings, the default deployment and the HTTPS host; fix what it reports. Validate every edit with the bundled schema. Check the output and exit code.
 

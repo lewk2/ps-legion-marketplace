@@ -15,17 +15,22 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
+from unittest.mock import Mock
 
 import psutil
 import pytest
 from cli_runner import run
+from filelock import FileLock
 from launcher_fakes import recording_cli, write_executable
 from settings_fakes import save_settings
+from teams_fakes import patch_probe, write_teams_binding
 
 from legion.services.channels import (
+    _bridge,
     _channel,
     _overseer,
     _receivers,
+    _teams,
     _telegram,
 )
 from legion.services.accounts import _launch
@@ -1420,7 +1425,7 @@ def test_repeated_explicit_channel_does_not_repeat_arguments(home: Path, repo: P
 
 
 @pytest.mark.integration
-def test_bare_launch_connects_the_guardians_channel_of_each_supported_kind(home: Path, repo: Path, launched: list, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+def test_bare_launch_uses_the_guardians_channel_descriptor(home: Path, repo: Path, launched: list, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     plugin = tmp_path / "plugin"
     skills = plugin / "skills"
     shutil.copytree(_validate.PLUGIN_ROOT / "skills", skills)
@@ -1435,13 +1440,15 @@ def test_bare_launch_connects_the_guardians_channel_of_each_supported_kind(home:
     monkeypatch.setattr(_validate, "PLUGIN_ROOT", plugin)
     settings = _settings_io.load(home)
     settings.agents.append(settings.agents[0].model_copy(update={"id": "fourth-a", "tool": "fourth"}))
-    settings.channels.append(settings.channels[0].model_copy(update={"id": "extra", "kind": "fixture"}))
+    settings.channels = [settings.channels[0].model_copy(update={"id": "extra", "kind": "fixture"})]
     save_settings(home, settings)
     assert _overseer.run(repo, home, account="fourth-a", arguments=("--account", "account value", "", "2026-11-19")) == 0
     assert launched[-1][1].arguments == ["--account", "account value", "", "2026-11-19", "--interactive", "space value", "continue as the overseer"]
-    assert _overseer.run(repo, home, account="claude-a", channels=("main", "extra", "extra")) == 0
+    with pytest.raises(_overseer.OverseerError, match="choose one --channel"):
+        _overseer.run(repo, home, account="claude-a", channels=("main", "extra"))
+    assert _overseer.run(repo, home, account="claude-a", channels=("extra", "extra")) == 0
     args = launched[-1][1].arguments
-    assert args[2:] == ["--channels", "plugin:telegram@claude-plugins-official", *literals, "--", "continue as the overseer"]
+    assert args[2:] == [*literals, "--", "continue as the overseer"]
     _overseer.save_last(repo, home, _overseer.LastLaunch(account="claude-a", guardian="previous"))
     lease = _lease.lease_path(repo)
     lease.parent.mkdir(parents=True)
@@ -1844,7 +1851,7 @@ def test_bridge_stops_only_owned_process_and_clears_only_its_pid(home: Path, pid
             raise stop_error
 
     process = SimpleNamespace(pid=123, kill=kill, wait=wait)
-    _overseer.stop_bridge(cast(subprocess.Popen[bytes], process), home, home)
+    _overseer.stop_bridge(cast(subprocess.Popen[bytes], process), home, home, kind="telegram", launch_id="a" * 32)
     assert events == (["kill"] if isinstance(stop_error, PermissionError) else ["kill", "wait"])
     assert pid_file.exists() == (pid != process.pid)
 
@@ -1899,3 +1906,222 @@ def test_python_module_bridge_needs_no_uv(home: Path, repo: Path) -> None:
     assert result.returncode == 5
     assert "does not own channel 'main'" in result.stderr
     assert not (home / ".legion/channels").exists()
+
+
+@pytest.fixture
+def teams_folder(home: Path) -> Path:
+    settings = _settings_io.load(home)
+    row = settings.channels[0].model_copy(update={"kind": "teams", "target": "fixture-key"})
+    settings.channels = [row]
+    save_settings(home, settings)
+    return write_teams_binding(home, row)
+
+
+def test_teams_bridge_waits_for_a_slow_claim(home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    launch = _overseer.Launch(account="codex-a", home=str(home), arguments=[], guardian="keeper", channels={"teams": "main"})
+    health = iter([(False, "stopped"), (False, "stopped"), (False, "stopped"), (True, "starting"), (True, "ready"), (False, "stopped")])
+    polls = iter([None, None, None, None, None, None, _bridge.REFUSED])
+    process = cast(subprocess.Popen[bytes], SimpleNamespace(pid=123, poll=lambda: next(polls)))
+    monkeypatch.setattr(_teams, "receiver_status", lambda *_args, **_kwargs: next(health))
+
+    assert _overseer._wait_for_bridge(process, launch, home, lambda: False, lambda _seconds: False) == _bridge.REFUSED
+    assert capsys.readouterr().err.splitlines() == [
+        "Teams receiver for channel main: process running, socket starting",
+        "Teams receiver for channel main: process running, socket ready",
+        "Teams receiver for channel main: process running, socket stopped",
+        (
+            "Teams receiver for channel main: process stopped after refusing this launch. See bridge.err in the channel folder. "
+            "If Teams rejected the bot credentials, close the Guardian session and repair the channel with legion --pair main --kind teams"
+        ),
+    ]
+
+
+@pytest.mark.integration
+def test_codex_launch_starts_and_stops_the_teams_receiver(home: Path, repo: Path, teams_folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    patch_probe(monkeypatch, lambda *_args, **_kwargs: SimpleNamespace(returncode=0))
+    script = teams_folder / "fake_bridge.py"
+    script.write_text(
+        "import json, os, sys, time\nfrom pathlib import Path\n"
+        "from legion.core._atomic_write import atomic_write_bytes\n"
+        "from legion.services.channels._teams import claim_receiver\n"
+        "home, launch = sys.argv[1:]\n"
+        "pid_file = claim_receiver(Path(home), 'main', 'codex')\n"
+        "assert pid_file is not None\n"
+        "while not pid_file.with_name('connect').exists():\n"
+        "    time.sleep(0.02)\n"
+        "record = dict(launch=launch, pid=os.getpid(), state='ready', since='2026-01-01T00:00:00+00:00')\n"
+        "atomic_write_bytes(pid_file.with_name('health.json'), json.dumps(record).encode())\n"
+        "time.sleep(60)\n",
+        encoding="utf-8",
+    )
+    start_process = subprocess.Popen
+    children = []
+    socket_starting = threading.Event()
+    socket_ready = threading.Event()
+    echo = _overseer.click.echo
+
+    def spawn(words: list[str], **options: Any) -> Any:
+        if words[1:3] != ["-m", "legion.cli"] or "bridge" not in words:
+            return start_process(words, **options)
+        launch_id = options["env"]["LEGION_LAUNCH_ID"]
+        assert words[5:] == ["teams", "bridge", "--channel", "main", "--repo", str(repo), "--launch", launch_id]
+        assert options["cwd"] == repo
+        receipt = _launch_record.read_guardian_launch(home, launch_id)
+        assert receipt is not None
+        assert receipt.channel == "main"
+        child = start_process([words[0], str(script), str(home), launch_id], **options)
+        children.append(child)
+        return child
+
+    def console(message: object = None, **options: Any) -> None:
+        echo(message, **options)
+        if message == "Teams receiver for channel main: process running, socket starting":
+            socket_starting.set()
+        if message == "Teams receiver for channel main: process running, socket ready":
+            socket_ready.set()
+
+    def account(*_args: object, before_start: Any, launch_id: str, **_kwargs: Any) -> int:
+        before_start({})
+        assert len(children) == 1
+        pid_path = teams_folder / "bridge.pid"
+        deadline = time.monotonic() + 5
+        while not pid_path.exists():
+            assert time.monotonic() < deadline
+            assert children[0].poll() is None
+            time.sleep(0.02)
+        assert _bridge.live_pid_file(pid_path, home) == children[0].pid
+        assert _teams.receiver_status(home, "main", launch_id) == (True, "starting")
+        assert socket_starting.wait(5)
+        (teams_folder / "connect").touch()
+        assert socket_ready.wait(5)
+        assert _teams.receiver_status(home, "main", launch_id) == (True, "ready")
+        return 0
+
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    monkeypatch.setattr(_overseer, "run_account", account)
+    monkeypatch.setattr(_overseer.click, "echo", console)
+    try:
+        assert _overseer.run(repo, home, tool="codex") == 0
+        launch = saved_launch(repo, home)
+        assert len(children) == 1
+        assert children[0].poll() is not None
+        assert _teams.receiver_status(home, "main", launch.launch_id) == (False, "stopped")
+        assert not (teams_folder / "bridge.pid").exists()
+        assert not (teams_folder / "health.json").exists()
+        assert list(_stop_event.awake_launches(home)) == []
+        assert capsys.readouterr().err.splitlines() == [
+            "Teams receiver for channel main: process running, socket starting",
+            "Teams receiver for channel main: process running, socket ready",
+        ]
+    finally:
+        for child in children:
+            if child.poll() is None:
+                child.kill()
+            child.wait(timeout=5)
+
+
+@pytest.mark.usefixtures("teams_folder")
+def test_claude_launch_explains_teams_is_unavailable_and_starts_console_only(home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    terminal_calls = capture_terminal(monkeypatch)
+    calls = fake_account(monkeypatch, code=0)
+    patch_probe(monkeypatch, lambda *_args, **_kwargs: pytest.fail("Claude launch probed the Teams vault"))
+    assert _overseer.run(repo, home, tool="claude") == 0
+    assert not terminal_calls
+    [(account, _arguments, _home_folder, _cwd, _environment, channels)] = calls
+    assert account == "claude-a"
+    assert channels == {}
+    assert capsys.readouterr().err.splitlines() == ["Teams channel main needs a local Codex account; starting console only"]
+
+
+@pytest.fixture
+def inactive_teams_bridge(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
+    start_process = subprocess.Popen
+    commands = []
+
+    def spawn(words: list[str], **options: Any) -> Any:
+        if words[1:3] == ["-m", "legion.cli"] and words[5:7] == ["teams", "bridge"]:
+            commands.append(words)
+            return start_process([words[0], "-c", "pass"], **options)
+        return start_process(words, **options)
+
+    monkeypatch.setattr(subprocess, "Popen", spawn)
+    return commands
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("teams_folder")
+def test_teams_launch_falls_back_and_retries_while_preserving_generic_environment_variables(
+    home: Path, repo: Path, recording_account: Path, inactive_teams_bridge: list[list[str]], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    scripted_input(monkeypatch, "")
+    monkeypatch.setenv("LEGION_TEAMS_STATE_DIR", str(home / "decoy"))
+    inherited = ("CLIENT_ID", "CLIENT_SECRET", "TENANT_ID", "TEAMS_CLIENT_SECRET")
+    for name in inherited:
+        monkeypatch.setenv(name, "fixture-value")
+    results = iter([_teams.CheckCode.UNAVAILABLE_VAULT, _teams.CheckCode.READY])
+
+    def probe(command: list[str], **_options: Any) -> subprocess.CompletedProcess:
+        with FileLock(_home.guardians_lock(home), timeout=0):
+            return subprocess.CompletedProcess(command, next(results))
+
+    patch_probe(monkeypatch, probe)
+    assert _overseer.run(repo, home, account="codex-a", channels=("main",)) == 0
+    assert "unlock or restore access to the OS vault; starting console only" in capsys.readouterr().err
+    fallback = json.loads(recording_account.read_bytes())
+    assert fallback["receipt"]["channel"] == ""
+    assert "LEGION_TEAMS_STATE_DIR" not in fallback["environment"]
+    assert all(fallback["environment"][name] for name in inherited)
+    assert saved_launch(repo, home).channels == ["main"]
+    assert not inactive_teams_bridge
+    assert _overseer.run(repo, home) == 0
+    assert len(inactive_teams_bridge) == 1
+    connected = json.loads(recording_account.read_bytes())
+    assert connected["receipt"]["channel"] == "main"
+    assert "LEGION_TEAMS_STATE_DIR" not in connected["environment"]
+    assert all(connected["environment"][name] for name in inherited)
+
+    def normalized_args(record: dict[str, Any]) -> list[str]:
+        return [word.replace(record["environment"]["LEGION_LAUNCH_ID"], "<launch>") for word in record["argv"]]
+
+    assert normalized_args(fallback) == normalized_args(connected)
+    assert _overseer.run(repo, home, no_channel=True) == 0
+    assert len(inactive_teams_bridge) == 1
+    assert saved_launch(repo, home).channels == []
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("change", ["target", "receiver"])
+def test_terminal_tab_teams_admission_rechecks_state_after_probe(
+    home: Path, repo: Path, recording_account: Path, teams_folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], change: str
+) -> None:
+    capture = Mock(return_value=0)
+    with monkeypatch.context() as parent:
+        parent.setattr(_overseer, "start_launch", capture)
+        patch_probe(parent, lambda *_args, **_kwargs: SimpleNamespace(returncode=0))
+        assert _overseer.run(repo, home, account="codex-a") == 0
+    launch = capture.call_args.args[1]
+    # Child receives ordinary JSON, so no in-process readiness from its parent is reused.
+    child = _overseer.Launch.model_validate_json(launch.model_dump_json())
+
+    def probe(command: list[str], **_options: Any) -> subprocess.CompletedProcess:
+        with FileLock(_home.guardians_lock(home), timeout=0):
+            if change == "target":
+                settings = _settings_io.load(home)
+                settings.channels[0].target = "different-key"
+                save_settings(home, settings)
+            else:
+                (teams_folder / "bridge.pid").write_text(str(os.getpid()), encoding="utf-8")
+        return subprocess.CompletedProcess(command, 0)
+
+    patch_probe(monkeypatch, probe)
+    payload = base64.urlsafe_b64encode(child.model_dump_json().encode()).decode()
+    with monkeypatch.context() as entry:
+        entry.setattr(sys, "argv", [_overseer.__name__, str(repo), payload])
+        entry.delitem(sys.modules, _overseer.__name__)
+        with pytest.raises(SystemExit) as result:
+            runpy.run_module(_overseer.__name__, run_name="__main__")
+    assert result.value.code == 1
+    reason = "does not match settings" if change == "target" else "names live process"
+    assert reason in capsys.readouterr().err
+    assert not recording_account.exists()
+    assert not _launch_record.launch_path(home, child.launch_id).exists()

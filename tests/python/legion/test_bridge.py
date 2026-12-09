@@ -285,3 +285,20 @@ def test_pid_file_is_claimed_exclusively(tmp_path: Path, bot_folder: Path) -> No
 
     assert _bridge.run("main", tmp_path, LAUNCH_ID, post=post, home=tmp_path) == 0
     assert not path.exists()
+
+
+def test_receiver_claim_is_neutral_and_checks_all_receiver_paths(tmp_path: Path) -> None:
+    bridge = tmp_path / "bridge.pid"
+    bot = tmp_path / "bot.pid"
+    bot.write_text(str(os.getpid()), encoding="ascii")
+    assert not _bridge.claim_pid_file(bridge, [bridge, bot], tmp_path)
+    assert not bridge.exists()
+    bot.write_bytes(b"\xff")
+    with pytest.raises(_bridge.ClaimError, match="cannot read") as caught:
+        _bridge.claim_pid_file(bridge, [bridge, bot], tmp_path)
+    assert "telegram" not in str(caught.value).lower()
+    bot.unlink()
+    assert _bridge.claim_pid_file(bridge, [bridge, bot], tmp_path)
+    assert not _bridge.claim_pid_file(bot, [bridge, bot], tmp_path)
+    _bridge.release_pid_file(bridge, os.getpid(), tmp_path)
+    assert not bridge.exists()

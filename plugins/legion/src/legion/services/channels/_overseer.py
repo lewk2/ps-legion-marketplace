@@ -18,12 +18,19 @@ from typing import Optional
 
 import click
 from filelock import FileLock, Timeout
-from pydantic import BaseModel, Field, TypeAdapter
+from pydantic import (
+    BaseModel,
+    Field,
+    PrivateAttr,
+    TypeAdapter,
+)
 
 from legion.services.channels import (
     _bridge,
     _channel,
     _receivers,
+    _teams,
+    _teams_pairing,
     _telegram,
 )
 from legion.services.repository import _lease, _repository
@@ -86,9 +93,10 @@ class Launch(BaseModel):
     profile: str | None = None
     saved: LastLaunch | None = None
     environment: dict[str, str] = Field(default_factory=dict)
-    channels: dict[str, str] = Field(default_factory=dict)
+    channels: dict[str, str] = Field(default_factory=dict, max_length=1)
     pairing: tuple[str, str] | None = None
     launch_id: str = Field(default_factory=lambda: uuid.uuid4().hex, pattern=r"^[0-9a-f]{32}$")
+    _vault_checked: bool = PrivateAttr(default=False)
 
 
 _HISTORY = TypeAdapter(dict[str, LastLaunch])
@@ -175,6 +183,13 @@ def _default_channel(settings: PersonalisationSettings, agent: Agent, guardian: 
     return tuple(channel.id for channel in settings.channels if channel.guardian == guardian and agent.tool in _channel._descriptor(channel.kind).launch)
 
 
+def _unsupported_teams(settings: PersonalisationSettings, agent: Agent, guardian: str) -> str | None:
+    row = next((channel for channel in settings.channels if channel.guardian == guardian and channel.kind == "teams"), None)
+    if row is not None and (agent.provider is not None or agent.tool not in _channel._descriptor("teams").launch):
+        return f"Teams channel {row.id} needs a local Codex account"
+    return None
+
+
 def _session(saved_session: str, agent: Agent, home: Path) -> tuple[str, bool]:
     if agent.tool in ("codex", "copilot") and CONVERSATION_ID.fullmatch(saved_session):
         return saved_session, True
@@ -234,6 +249,8 @@ def _launch(
 
 
 def _token_path(folder: Path, state: ChannelState, home: Path) -> Path:
+    if state.token_file is None:
+        raise OverseerError("the channel descriptor requires a token file for this operation")
     token = folder / state.token_file
     if not _home.owner_path_safe(token, home):
         raise OverseerError(_home.link_refusal(token))
@@ -264,7 +281,8 @@ def _admit_channels(settings: PersonalisationSettings, agent: Agent, launch: Lau
         raise OverseerError(CHANNEL_CHANGED)
     folders: dict[str, Path] = {}
     for kind, channel_id in launch.channels.items():
-        if not any(row.id == channel_id and row.kind == kind and row.guardian == launch.guardian for row in settings.channels):
+        row = next((row for row in settings.channels if row.id == channel_id and row.kind == kind and row.guardian == launch.guardian), None)
+        if row is None:
             raise OverseerError(CHANNEL_CHANGED)
         descriptor = _channel._descriptor(kind)
         if agent.tool not in descriptor.launch:
@@ -272,11 +290,36 @@ def _admit_channels(settings: PersonalisationSettings, agent: Agent, launch: Lau
         state = (descriptor.state or {}).get(agent.tool)
         if state is not None:
             folder = _home.channel_folder(state.folder, channel_id, home)
-            _require_token(folder, state, home)
+            _require_credentials_structure(home, row, state)
             for filename in (descriptor.receiver_pid_files or {}).values():
                 _check_receiver(folder / filename, home)
             folders[kind] = folder
     return folders
+
+
+def _require_credentials_structure(home: Path, row: Channel, state: ChannelState) -> None:
+    if state.credential == "os-vault":
+        _teams.read_binding(home, row)
+    else:
+        _require_token(_home.channel_folder(state.folder, row.id, home), state, home)
+
+
+def _check_launch_vault(launch: Launch, *, console_fallback: bool = False) -> None:
+    if launch._vault_checked or (channel_id := launch.channels.get("teams")) is None:
+        return
+    home = Path(launch.home)
+    row = _owned_channel(_settings_io.load(home), channel_id, launch.guardian)
+    if row.kind != "teams":
+        raise OverseerError(CHANNEL_CHANGED)
+    try:
+        _teams.vault_ready(home, row)
+    except _teams.TeamsError as error:
+        if not console_fallback:
+            raise
+        click.echo(f"{error}; starting console only", err=True)
+        launch.channels.clear()
+    else:
+        launch._vault_checked = True
 
 
 def _environment(launch: Launch) -> dict[str, str]:
@@ -285,17 +328,19 @@ def _environment(launch: Launch) -> dict[str, str]:
 
 
 def start_bridge(launch: Launch, repo: Path, home: Path, folders: dict[str, Path], environment: dict[str, str]) -> Optional[subprocess.Popen[bytes]]:
-    folder = folders.get("telegram")
-    if launch.tool != "codex" or folder is None:
+    if launch.tool != "codex" or not launch.channels:
         return None
-    channel = launch.channels["telegram"]
+    kind, channel = next(iter(launch.channels.items()))
+    folder = folders.get(kind)
+    if kind not in ("telegram", "teams") or folder is None:
+        return None
     python = sys.executable
     child_env = environment | {LAUNCH_ID: launch.launch_id}
     if sys.platform == "win32" and sys.prefix != sys.base_prefix:
         # Use CPython's virtual-environment lookup without the Windows redirector process.
         python = getattr(sys, "_base_executable", sys.executable)
         child_env["__PYVENV_LAUNCHER__"] = sys.executable
-    command = [python, "-m", "legion.cli", "--home", str(home), "telegram", "bridge", "--channel", channel, "--repo", str(repo), "--launch", launch.launch_id]
+    command = [python, "-m", "legion.cli", "--home", str(home), kind, "bridge", "--channel", channel, "--repo", str(repo), "--launch", launch.launch_id]
     output_path, error_path = folder / "bridge.log", folder / "bridge.err"
     for path in (output_path, error_path):
         if not _home.owner_path_safe(path, home):
@@ -307,16 +352,46 @@ def start_bridge(launch: Launch, repo: Path, home: Path, folders: dict[str, Path
         return subprocess.Popen(command, cwd=repo, env=child_env, stdin=subprocess.DEVNULL, stdout=output, stderr=error)
 
 
-def stop_bridge(process: subprocess.Popen[bytes], folder: Path, home: Path) -> None:
+def stop_bridge(process: subprocess.Popen[bytes], folder: Path, home: Path, *, kind: str, launch_id: str) -> None:
     # The direct interpreter owns the PID claim. Kill only the process this launch started.
     try:
         process.kill()
         process.wait(timeout=5)
     except (OSError, subprocess.TimeoutExpired):
-        pass
-    filenames = _channel._descriptor("telegram").receiver_pid_files or {}
+        if kind == "teams" and process.poll() is None:
+            return
+    filenames = _channel._descriptor(kind).receiver_pid_files or {}
     if filename := filenames.get("codex"):
-        _bridge.release_pid_file(folder / filename, process.pid, home)
+        path = folder / filename
+        if kind == "teams":
+            _teams.release_receiver(path, process.pid, home, launch_id)
+        else:
+            _bridge.release_pid_file(path, process.pid, home)
+
+
+def _wait_for_bridge(process: subprocess.Popen[bytes], launch: Launch, home: Path, stopping: Callable[[], bool], wait: Callable[[float], bool]) -> int:
+    channel = launch.channels.get("teams")
+    socket: _teams.HealthState | None = None
+    claim_seen = False
+    while not stopping():
+        if (code := process.poll()) is not None:
+            if channel is not None:
+                reason = "stopped after refusing this launch" if code == _bridge.REFUSED else "stopped"
+                details = "See bridge.err in the channel folder."
+                if code == _bridge.REFUSED:
+                    details += f" If Teams rejected the bot credentials, close the Guardian session and repair the channel with legion --pair {channel} --kind teams"
+                click.echo(f"Teams receiver for channel {channel}: process {reason}. {details}", err=True)
+            return code
+        if channel is not None:
+            claimed, state = _teams.receiver_status(home, channel, launch.launch_id, pid=process.pid)
+            claim_seen = claim_seen or claimed
+            if state == "stopped" and not claim_seen:
+                state = "starting"
+            if state != socket:
+                click.echo(f"Teams receiver for channel {channel}: process running, socket {state}", err=True)
+                socket = state
+        wait(_receivers.POLL_INTERVAL)
+    return _bridge.STOPPED
 
 
 def _bridge_worker(launch: Launch, repo: Path, home: Path, folders: dict[str, Path], environment: dict[str, str], stop: threading.Event, cleanup: ExitStack) -> Callable[[], None] | None:
@@ -327,11 +402,12 @@ def _bridge_worker(launch: Launch, repo: Path, home: Path, folders: dict[str, Pa
     pending = start_bridge(launch, repo, home, folders, environment)
     if pending is None:
         return None
-    folder = folders["telegram"]
+    kind = next(iter(launch.channels))
+    folder = folders[kind]
 
     def clean_pending() -> None:
         if pending is not None:
-            stop_bridge(pending, folder, home)
+            stop_bridge(pending, folder, home, kind=kind, launch_id=launch.launch_id)
 
     def run_bridge() -> int:
         nonlocal pending
@@ -340,18 +416,14 @@ def _bridge_worker(launch: Launch, repo: Path, home: Path, folders: dict[str, Pa
             try:
                 process = start_bridge(launch, repo, home, folders, environment)
             except (OSError, OverseerError) as error:
-                click.echo(f"telegram: {' '.join(str(error).split())}", err=True)
+                click.echo(f"{kind}: {' '.join(str(error).split())}", err=True)
                 return _bridge.REFUSED
             if process is None:
                 return _bridge.REFUSED
         try:
-            while not stopping():
-                if (code := process.poll()) is not None:
-                    return code
-                stop.wait(_receivers.POLL_INTERVAL)
-            return _bridge.STOPPED
+            return _wait_for_bridge(process, launch, home, stopping, stop.wait)
         finally:
-            stop_bridge(process, folder, home)
+            stop_bridge(process, folder, home, kind=kind, launch_id=launch.launch_id)
 
     def registration_live() -> bool:
         return _stop_event.guardian_registration(home, launch.launch_id) == registration
@@ -360,7 +432,7 @@ def _bridge_worker(launch: Launch, repo: Path, home: Path, folders: dict[str, Pa
         return stop.is_set() or _stop_event.stop_raised(home, pid=os.getpid())
 
     def supervise() -> None:
-        _receivers.supervise_bridge(run_bridge, registration_live, stopping, wait=stop.wait, clock=time.monotonic)
+        _receivers.supervise_bridge(run_bridge, registration_live, stopping, kind=kind, wait=stop.wait, clock=time.monotonic)
 
     cleanup.callback(clean_pending)
     return supervise
@@ -382,7 +454,7 @@ def _start_receivers(launch: Launch, repo: Path, home: Path, settings: Personali
         if folder is None or filename is None:
             return
         pid_file = folder / filename
-        binding = _owned_channel(settings, channel, launch.guardian)
+        telegram_target = _owned_channel(settings, channel, launch.guardian).target if kind == "telegram" else None
 
         def stopping() -> bool:
             return stop.is_set() or _stop_event.stop_raised(home, pid=os.getpid())
@@ -391,10 +463,10 @@ def _start_receivers(launch: Launch, repo: Path, home: Path, settings: Personali
             failed = _receivers.watch_receiver(pid_file, stopping, wait=stop.wait, clock=time.monotonic, home=home)
             if failed and not stopping():
                 click.echo(f"{kind} receiver for channel {channel} stopped; close and reopen this session", err=True)
-                if kind == "telegram":
+                if telegram_target is not None:
                     _telegram.send(
                         channel,
-                        binding.target,
+                        telegram_target,
                         "Telegram stopped listening for this session; close and reopen it to hear you again.",
                         "plain",
                         None,
@@ -465,6 +537,18 @@ def _check_admission(repo: Path, home: Path, guardian: str | None, assigned: str
     return guardian
 
 
+def _choose_guardian(repo: Path, home: Path, guardian: str | None) -> tuple[str, bool, str | None, bool]:
+    assigned = _repository.read_guardian(repo, home)
+    assign = guardian is not None
+    profile = None
+    fast_start = guardian is None and assigned is None and interactive()
+    if fast_start:
+        guardian, profile = _ask_guardian(home)
+        assign = True
+    guardian = _check_admission(repo, home, guardian, assigned, assign=assign, profile=profile)
+    return guardian, assign, profile, fast_start
+
+
 @contextmanager
 def _claim_repository(repo: Path, home: Path, guardian: str, *, assign: bool, profile: str | None) -> Iterator[str]:
     _repository.check_guardian_untracked(repo)
@@ -481,18 +565,22 @@ def _claim_repository(repo: Path, home: Path, guardian: str, *, assign: bool, pr
 
 def _pairing_descriptor(kind: str) -> tuple[ChannelDescriptor, ChannelState]:
     descriptor = _channel._descriptor(kind)
-    state = (descriptor.state or {}).get("claude")
+    state = (descriptor.state or {}).get("codex" if kind == "teams" else "claude")
     if state is None:
         raise OverseerError(f"{kind} does not support pairing")
     return descriptor, state
 
 
-def _check_pairing_rows(settings: PersonalisationSettings, kind: str, channel: str, guardian: str | None) -> None:
-    if any(row.id == channel for row in settings.channels):
+def _check_pairing_rows(settings: PersonalisationSettings, channel: str, guardian: str | None, kind: str = "telegram") -> Channel | None:
+    existing = next((row for row in settings.channels if row.id == channel), None)
+    if existing is not None:
+        if kind == existing.kind == "teams" and guardian in (None, existing.guardian):
+            return existing
         raise OverseerError(f"channel {channel} already exists")
     for row in settings.channels:
-        if row.kind == kind and row.guardian == guardian:
-            raise OverseerError(f"{guardian} already owns {kind} channel {row.id}")
+        if row.guardian == guardian:
+            raise OverseerError(f"{guardian} already owns {row.kind} channel {row.id}; remove it first")
+    return None
 
 
 def _check_pairing_agent(agent: Agent) -> None:
@@ -502,33 +590,39 @@ def _check_pairing_agent(agent: Agent) -> None:
         raise OverseerError("pairing requires a Claude subscription account")
 
 
-def _pairing_paths(home: Path, state: ChannelState, channel: str) -> tuple[Path, Path]:
+def _pairing_paths(home: Path, state: ChannelState, channel: str) -> tuple[Path | None, Path]:
     folder = _home.channel_folder(state.folder, channel, home)
-    token = _token_path(folder, state, home)
+    token = _token_path(folder, state, home) if state.token_file is not None else None
     lock = folder / "pairing.lock"
     if not _home.owner_path_safe(lock, home):
         raise OverseerError(_home.link_refusal(lock))
     for parent in (folder.parent, folder):
         if parent.exists() and not parent.is_dir():
             raise OverseerError(f"{parent} must be a directory")
-    if token.exists() and not token.is_file():
+    if token is not None and token.exists() and not token.is_file():
         raise OverseerError(f"{token} must be a file")
     return token, lock
 
 
-def _admit_pairing(settings: PersonalisationSettings, agent: Agent, home: Path, guardian: str, kind: str, channel: str, registration: ExitStack) -> tuple[Path, bool]:
-    _check_pairing_agent(agent)
-    _check_pairing_rows(settings, kind, channel, guardian)
-    descriptor, state = _pairing_descriptor(kind)
-    token, lock = _pairing_paths(home, state, channel)
-    if not token.is_file():
-        return token, False
+def _hold_pairing(home: Path, channel: str, descriptor: ChannelDescriptor, lock: Path, claim: ExitStack) -> None:
     for filename in (descriptor.receiver_pid_files or {}).values():
-        _check_receiver(token.parent / filename, home)
+        _check_receiver(lock.parent / filename, home)
     try:
-        registration.enter_context(FileLock(lock, timeout=0))
+        claim.enter_context(FileLock(lock, timeout=0))
     except Timeout:
         raise OverseerError(f"channel {channel} is being paired in another session") from None
+
+
+def _admit_pairing(settings: PersonalisationSettings, agent: Agent, home: Path, guardian: str, kind: str, channel: str, registration: ExitStack) -> tuple[Path, bool]:
+    _check_pairing_agent(agent)
+    _check_pairing_rows(settings, channel, guardian)
+    descriptor, state = _pairing_descriptor(kind)
+    token, lock = _pairing_paths(home, state, channel)
+    if token is None:
+        raise OverseerError(f"{kind} does not support Claude pairing")
+    if not token.is_file():
+        return token, False
+    _hold_pairing(home, channel, descriptor, lock, registration)
     return token, True
 
 
@@ -563,11 +657,12 @@ def _launch_command(repo: Path, serialized: str) -> list[str]:
 
 
 def start_launch(repo: Path, launch: Launch, *, in_place: bool = False, pairing_command: str = "this again") -> int:
+    _check_launch_vault(launch)
     if WINDOWS and not in_place:
         # Terminal rejoins arguments without escaping embedded quotes. Carry the JSON as one word.
         serialized = launch.model_dump_json()
         if _run.terminal_accepts([str(repo), sys.executable, serialized]) and (terminal := shutil.which("wt")):
-            return subprocess.run([terminal, "new-tab", "-d", str(repo), *_launch_command(repo, serialized)], check=False).returncode
+            return subprocess.run([terminal, "new-tab", "-d", str(repo), *_launch_command(repo, serialized)], env=_teams.command_environment(), check=False).returncode
     home = Path(launch.home)
     lock = _home.guardians_lock(home)
     with ExitStack() as registration:
@@ -648,14 +743,23 @@ def _prepare_repository(repo: Path) -> None:
     _validate_project(project)
 
 
+def _project_needs_setup(repo: Path) -> bool:
+    project = repo / _repository.PROJECT_FILE
+    if not project.exists():
+        return True
+    _validate_project(project)
+    return False
+
+
 def _pairing_state(settings: PersonalisationSettings, pair: str, kind: str, home: Path) -> None:
     if not re.fullmatch(NAME_PATTERN, pair):
         raise OverseerError(f"id '{pair}' must match ^{NAME_PATTERN}$")
     _, state = _pairing_descriptor(kind)
     if not interactive():
         raise OverseerError("pairing requires an interactive terminal")
-    _check_pairing_rows(settings, kind, pair, None)
-    _pairing_paths(home, state, pair)
+    _check_pairing_rows(settings, pair, None, kind)
+    if kind != "teams":
+        _pairing_paths(home, state, pair)
 
 
 def _check_pairing_account(settings: PersonalisationSettings, account: str | None, tool: str | None, pairing_agents: list[Agent]) -> None:
@@ -684,6 +788,58 @@ def _start_pairing(repo: Path, home: Path, launch: Launch, *, needs_setup: bool,
     if code and not _stop_event.stop_raised(home):
         click.echo(f"the launch failed with exit code {code}", err=True)
     return code
+
+
+def _pair_teams(repo: Path, home: Path, channel: str, guardian: str | None, *, launch_options: bool) -> int:
+    _pairing_state(_settings_io.load_or_empty(home), channel, "teams", home)
+    if launch_options:
+        raise OverseerError("Teams pairing uses the local console; omit --account, --tool and --argument")
+    needs_setup = _project_needs_setup(repo)
+    guardian, assign, profile, _ = _choose_guardian(repo, home, guardian)
+    if needs_setup and not _confirm_repository_setup():
+        return 0
+    lock = _home.guardians_lock(home)
+    with ExitStack() as claim:
+        try:
+            with FileLock(lock):
+                _repository.check_guardian_untracked(repo)
+                _check_admission(repo, home, guardian, _repository.read_guardian(repo, home), assign=assign, profile=profile)
+                existing = _check_pairing_rows(_settings_io.load_or_empty(home), channel, guardian, "teams")
+                _teams_pairing.claim_bot_identities(home, channel, claim)
+                pid_file = _teams.claim_receiver(home, channel, "codex")
+                if pid_file is None:
+                    raise OverseerError(f"Teams receiver for channel {channel} is still running; stop it first")
+                claim.callback(_bridge.release_pid_file, pid_file, os.getpid(), home)
+        except _bridge.ClaimError as error:
+            raise OverseerError(str(error)) from None
+
+        def current() -> PersonalisationSettings:
+            _check_admission(repo, home, guardian, _repository.read_guardian(repo, home), assign=assign, profile=profile)
+            settings = _settings_io.load_or_empty(home)
+            if _check_pairing_rows(settings, channel, guardian, "teams") != existing:
+                raise OverseerError(f"channel {channel} changed during pairing; run legion again")
+            try:
+                if _bridge.live_pid_file(pid_file, home) == os.getpid():
+                    return settings
+            except _bridge.ClaimError:
+                pass
+            raise OverseerError(f"Teams receiver claim for channel {channel} changed; run legion again")
+
+        def verify() -> None:
+            with FileLock(lock):
+                current()
+
+        def publish(binding: _teams.TeamsBinding) -> None:
+            with FileLock(lock), _settings_io.writer(home, require_existing=False):
+                settings = current()
+                with _claim_repository(repo, home, guardian, assign=assign, profile=profile):
+                    if needs_setup:
+                        _prepare_repository(repo)
+                if existing is None:
+                    settings.channels.append(Channel(id=channel, kind="teams", guardian=guardian, target=binding.key))
+                    _settings_io.save_locked(home, settings)
+
+        return _teams_pairing.pair(home, channel, existing, verify, publish)
 
 
 def _report_launch_result(code: int, home: Path, repo: Path, launch: Launch, connection: str) -> None:
@@ -715,30 +871,24 @@ def run(
         raise OverseerError("--kind requires --pair")
     if channels and no_channel:
         raise OverseerError("choose --channel or --no-channel, not both")
+    if len(set(channels)) > 1:
+        raise OverseerError("choose one --channel")
     try:
         repo = _repository.code_root(repo)
     except _repository.RepositoryError:
         raise OverseerError("not a git repository; run legion inside one") from None
+    pairing_kind = "telegram" if kind is None else kind
+    if pair is not None and pairing_kind == "teams":
+        return _pair_teams(repo, home, pair, guardian, launch_options=any((account, tool, arguments)))
     if not _home.settings_path(home).is_file():
         raise OverseerError("No accounts yet. Add one: legion account add claude")
     settings = _settings_io.load(home)
-    pairing_kind = "telegram" if kind is None else kind
     pairing_agents = [agent for agent in settings.agents if agent.tool == "claude" and agent.provider is None and resolve_worker(settings, agent.worker).kind == "local"]
     if pair is not None:
         _pairing_state(settings, pair, pairing_kind, home)
         _check_pairing_account(settings, account, tool, pairing_agents)
-    project = repo / _repository.PROJECT_FILE
-    needs_setup = not project.exists()
-    if not needs_setup:
-        _validate_project(project)
-    assigned = _repository.read_guardian(repo, home)
-    assign = guardian is not None
-    profile = None
-    fast_start = guardian is None and assigned is None and interactive()
-    if fast_start:
-        guardian, profile = _ask_guardian(home)
-        assign = True
-    guardian = _check_admission(repo, home, guardian, assigned, assign=assign, profile=profile)
+    needs_setup = _project_needs_setup(repo)
+    guardian, assign, profile, fast_start = _choose_guardian(repo, home, guardian)
     pairing_command = "this again"
     if (
         fast_start
@@ -746,14 +896,14 @@ def run(
         and not (pick or channels or no_channel)
         and tool in (None, "claude")
         and any(account is None or agent.id == account for agent in pairing_agents)
-        and not any(row.guardian == guardian and row.kind == pairing_kind for row in settings.channels)
+        and not any(row.guardian == guardian for row in settings.channels)
     ):
         pair = _ask_pairing(settings, home)
         no_channel = pair is None
         if pair is not None:
             pairing_command = f"legion --pair {pair}"
     if pair is not None:
-        _check_pairing_rows(settings, pairing_kind, pair, guardian)
+        _check_pairing_rows(settings, pair, guardian)
         eligible = settings.model_copy(update={"agents": pairing_agents})
         selected = _select(eligible, account, "claude", (), None, guardian)
         session, _ = _session("", selected, home)
@@ -767,6 +917,7 @@ def run(
     if needs_setup and not _confirm_repository_setup():
         return 0
     launch.setup_project = needs_setup
+    _check_launch_vault(launch, console_fallback=True)
     connection = ", ".join(f"channel {channel}" for channel in launch.channels.values()) or "console only"
     click.echo(f"{'resuming' if resume else 'starting'} overseer: {launch.account}, {connection}")
     code = start_launch(repo, launch, in_place=not account)
@@ -803,7 +954,12 @@ def _select_launch(
         arguments = tuple(last.arguments)
         saved_session = last.session
     if not no_channel:
-        channels = tuple(dict.fromkeys((*channels, *_default_channel(settings, selected, guardian))))
+        channels = channels or _default_channel(settings, selected, guardian)
+        if not channels and (reason := _unsupported_teams(settings, selected, guardian)) is not None:
+            click.echo(f"{reason}; starting console only", err=True)
+        elif not channels and bare and last is not None and selected.id == saved_account and last.channels:
+            click.echo(f"channel {last.channels[0]} is no longer available to {guardian}; starting console only", err=True)
+        channels = tuple(dict.fromkeys(channels))
     session, resume = _session(saved_session, selected, home)
     launch = _launch(settings, selected, channels, arguments, session, resume, home, guardian=guardian)
     launch.saved = LastLaunch(

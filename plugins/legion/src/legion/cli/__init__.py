@@ -118,8 +118,8 @@ def _launch_command(verb: str) -> click.Command:
     @click.option("--account")
     @click.option("--guardian", help="Choose an existing Guardian for the repository.")
     @click.option("--tool")
-    @click.option("--channel", "channels", multiple=True)
-    @click.option("--no-channel", is_flag=True)
+    @click.option("--channel", "channels", multiple=True, help="Use this Guardian's channel.")
+    @click.option("--no-channel", is_flag=True, help="Launch in the console only.")
     @click.option("--repo", type=click.Path(path_type=Path))
     @click.option("--argument", "arguments", multiple=True, help="A literal tool argument; repeat for each word (use --argument=--flag for flags).")
     @click.pass_context
@@ -140,8 +140,8 @@ def _launch_command(verb: str) -> click.Command:
         )
 
     if not verb:
-        click.option("--pair", help="Pair a new channel from an interactive Claude session.")(launch)
-        click.option("--kind", help="Channel kind for --pair (default: telegram).")(launch)
+        click.option("--pair", help="Pair a channel in a terminal with its Guardian stopped.")(launch)
+        click.option("--kind", help="Pairing kind: telegram (default, opens Claude) or teams (pairs or repairs in the console).")(launch)
     return launch
 
 
@@ -237,6 +237,7 @@ def _run_lifecycle(
     ref: str = "release",
     dry_run: bool = False,
     knowledge: bool | None = None,
+    teams: bool = False,
 ) -> None:
     from legion.core._run import bound_commands
     from legion.services.lifecycle import _lifecycle
@@ -253,7 +254,7 @@ def _run_lifecycle(
                 context.exit(_lifecycle.uninstall(home, purge=intent == "purge", dry_run=dry_run, yes=yes))
             run_folder = _home.run_folder(home)
             setup_without_run_folder = intent == "setup" and not run_folder.is_dir()
-            if intent == "setup":
+            if intent == "setup" and not teams:
                 _lifecycle.first_run(home)
             changes = _lifecycle.plan(
                 home,
@@ -263,9 +264,13 @@ def _run_lifecycle(
                 ref=ref,
                 dry_run=dry_run,
                 knowledge=knowledge,
+                teams=teams,
             )
-            code = apply(changes, yes=yes, errors=_lifecycle.ERRORS).exit_code
-            if setup_without_run_folder and not dry_run and code == 0 and run_folder.is_dir():
+            result = apply(changes, yes=yes, errors=_lifecycle.ERRORS)
+            code = result.exit_code
+            finish_teams_setup = teams and result.applied and (yes or any(step.needs_yes for step in changes.steps))
+            finish_plain_setup = not teams and setup_without_run_folder and not dry_run and run_folder.is_dir()
+            if code == 0 and (finish_teams_setup or finish_plain_setup):
                 _lifecycle.first_run(home, setup_completed=True)
     except _lifecycle.ERRORS as error:
         message = " ".join(str(error).split())
@@ -481,8 +486,9 @@ def inbox_send(home: Optional[Path], target: Path, sender: Optional[str], text: 
     from legion.services.channels import _inbox
 
     sender = sender or str(Path.cwd().resolve())
-    if sender.strip().lower() == "telegram":
-        raise click.UsageError("--from telegram is reserved for the Telegram bridge")
+    kind = sender.strip().lower()
+    if kind in ("telegram", "teams"):
+        raise click.UsageError(f"--from {kind} is reserved for the {kind.title()} bridge")
     if not target.is_dir():
         raise click.UsageError(f"--to {target} is not an existing folder")
     _inbox.send(target, sender, text, home)
@@ -552,6 +558,66 @@ def telegram_bridge(context: click.Context, channel: str, repo: Path, launch_id:
     from legion.services.channels import _bridge
 
     context.exit(_bridge.run(channel, repo, launch_id, home=context.obj))
+
+
+@main.group(help="Send messages through a connected Teams channel")
+def teams() -> None:
+    pass
+
+
+@teams.command("check", help="Internal vault readiness probe")
+@click.option("--channel", required=True)
+@click.pass_context
+def teams_check(context: click.Context, channel: str) -> None:
+    from legion.core._settings_io import SettingsError
+    from legion.services.channels import _teams
+
+    try:
+        _teams.check_credential(_home.legion_home(context.obj), channel)
+    except _teams.TeamsError as error:
+        click.echo(str(error), err=True)
+        context.exit(error.code)
+    except (SettingsError, OSError, ValueError):
+        click.echo("Teams binding could not be checked; run legion validate", err=True)
+        context.exit(_teams.CheckCode.INVALID_BINDING)
+    click.echo("Teams binding and vault: ready")
+
+
+@teams.command("bridge", help="Internal Codex receiver for verified Teams messages")
+@click.option("--channel", required=True)
+@click.option("--repo", required=True, type=click.Path(path_type=Path))
+@click.option("--launch", "launch_id", required=True)
+@click.pass_context
+def teams_bridge(context: click.Context, channel: str, repo: Path, launch_id: str) -> None:
+    from legion.services.channels import _teams
+
+    context.exit(_teams.bridge(channel, repo, launch_id, home=context.obj))
+
+
+@teams.command("send", help="Send a message to the verified Teams chat from its active Codex Guardian. Reads UTF-8 text from standard input.")
+@click.option("--channel", required=True, help="The connected Teams channel ID.")
+@click.pass_context
+def teams_send(context: click.Context, channel: str) -> None:
+    from legion.core import _run
+    from legion.core._launch_record import LAUNCH_ID
+    from legion.services.channels import _teams
+
+    if sys.stdin.isatty():
+        raise click.UsageError("Pipe the message text to legion teams send on standard input.")
+    launch_id = os.environ.get(LAUNCH_ID, "")
+    if not launch_id or _run.is_member(os.environ):
+        raise click.ClickException("Teams send requires an active Codex Guardian")
+    launch = (_home.find_repo_root(Path.cwd()), launch_id)
+    try:
+        text = sys.stdin.buffer.read().decode("utf-8")
+    except (OSError, ValueError):
+        click.echo("Teams send could not read UTF-8 message text", err=True)
+        context.exit(1)
+    click.echo("Sending to the verified Teams chat...", err=True)
+    code = _teams.send(channel, text, home=context.meta["session_home"], launch=launch)
+    if code == 0:
+        click.echo("Teams confirmed delivery.")
+    context.exit(code)
 
 
 @main.group(help="Take, check or release this repository's overseer lease")
@@ -691,10 +757,10 @@ def channel_add(context: click.Context, channel_id: str, kind: str, target: str,
 def channel_remove(context: click.Context, channel_id: str) -> None:
     from legion.services.channels import _channel
 
-    _report_channel(context, lambda: [_channel.remove(_home.legion_home(context.obj), channel_id)])
+    _report_channel(context, lambda: [_channel.remove(_home.legion_home(context.obj), channel_id, warn=click.echo)])
 
 
-@channel.command("check", help="Show what a channel needs for each account, without starting any CLI")
+@channel.command("check", help="Show what a channel needs for each account without starting a coding client")
 @_channel_kind_option
 @_channel_accounts_option
 @click.pass_context
@@ -741,9 +807,10 @@ def account_models(context: click.Context, account_id: str, deployments: tuple[s
 @main.command("setup", help="Finish Legion setup")
 @click.option("--yes", is_flag=True, help="Confirm the Legion setup plan.")
 @click.option("--knowledge/--no-knowledge", default=None, help="Include the llm-wiki choice in the setup plan.")
+@click.option("--teams", is_flag=True, help="Include the optional Teams dependencies in the setup plan.")
 @click.pass_context
-def setup(context: click.Context, yes: bool, knowledge: Optional[bool]) -> None:
-    _run_lifecycle(context, "setup", yes, knowledge=knowledge)
+def setup(context: click.Context, yes: bool, knowledge: Optional[bool], teams: bool) -> None:
+    _run_lifecycle(context, "setup", yes, knowledge=knowledge, teams=teams)
 
 
 @main.group(help="Manage SSH connections for accounts")

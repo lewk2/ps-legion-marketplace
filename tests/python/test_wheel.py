@@ -23,7 +23,8 @@ def wheel_uv() -> list[str]:
 
 @pytest.mark.integration
 @pytest.mark.wheel
-def test_wheel_runs_without_its_plugin_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wheel_uv: list[str]) -> None:
+@pytest.mark.parametrize("teams", [False, True], ids=["base", "teams"])
+def test_wheel_runs_without_its_plugin_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wheel_uv: list[str], teams: bool) -> None:
     version = json.loads((PLUGIN / "plugin.json").read_text(encoding="utf-8"))["version"]
     monkeypatch.setenv("PYTHONPATH", str(REPO / "tests/python/socket_fence"))
     monkeypatch.setenv("UV_LINK_MODE", "copy")
@@ -52,7 +53,8 @@ def test_wheel_runs_without_its_plugin_tree(tmp_path: Path, monkeypatch: pytest.
 
         # Populate dependencies from the same lock in a fresh environment, then install the built wheel.
         monkeypatch.setenv("UV_PROJECT_ENVIRONMENT", str(venv))
-        subprocess.run([*wheel_uv, "sync", "--frozen", "--no-default-groups", "--extra", "mcp", "--no-install-project", "--python", sys.executable], cwd=source, check=True, timeout=120)
+        extras = ["--extra", "teams"] if teams else []
+        subprocess.run([*wheel_uv, "sync", "--frozen", "--no-default-groups", "--extra", "mcp", *extras, "--no-install-project", "--python", sys.executable], cwd=source, check=True, timeout=120)
         subprocess.run([*wheel_uv, "pip", "install", "--no-deps", "--python", str(python), str(wheel)], cwd=tmp_path, check=True, timeout=120)
 
     assert not source.exists()
@@ -61,6 +63,7 @@ def test_wheel_runs_without_its_plugin_tree(tmp_path: Path, monkeypatch: pytest.
 
     probe = """
 from importlib.metadata import version
+from importlib.util import find_spec
 from pathlib import Path
 import sys
 import legion
@@ -87,5 +90,12 @@ assert (PLUGIN_ROOT / "hooks/session_start.py").is_file()
 assert (PLUGIN_ROOT / "hooks/hooks.json").is_file()
 _check_templates()
 import mcp.server
+teams = sys.argv[2] == "True"
+assert (find_spec("keyring") is not None) == teams
+assert (find_spec("microsoft_teams") is not None) == teams
+if teams:
+    import keyring
+    import microsoft_teams.api
+    import microsoft_teams.apps
 """
-    subprocess.run([str(python), "-c", probe, version], cwd=tmp_path, check=True, timeout=30)
+    subprocess.run([str(python), "-c", probe, version, str(teams)], cwd=tmp_path, check=True, timeout=30)

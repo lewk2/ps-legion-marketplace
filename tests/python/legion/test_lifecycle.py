@@ -18,6 +18,7 @@ from contextlib import redirect_stderr, redirect_stdout, suppress
 from dataclasses import dataclass
 from functools import partialmethod
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 from typing import Any
 
@@ -161,7 +162,7 @@ def lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Lifecycle:
     home.mkdir()
     for name in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(name, str(home))
-    for name in (*CONFIG.values(), "FAKE_CLI_FAIL", "FAKE_CLI_FAIL_FOLDER", "FAKE_UV_FAIL", "LEGION_BOOTSTRAP_POWERSHELL"):
+    for name in (*CONFIG.values(), "FAKE_CLI_FAIL", "FAKE_CLI_FAIL_FOLDER", "FAKE_UV_FAIL", "FAKE_UV_EXTRAS_LISTING", "LEGION_BOOTSTRAP_POWERSHELL"):
         monkeypatch.delenv(name, raising=False)
     bin_dir = tmp_path.resolve() / "bin with spaces"
     write_shim(bin_dir, "uv", Path(__file__).with_name("fake_uv.py"))
@@ -171,7 +172,7 @@ def lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Lifecycle:
     monkeypatch.setenv("UV_TOOL_BIN_DIR", str(bin_dir))
     monkeypatch.setenv("PYTHONIOENCODING", "utf-8")
     source = tmp_path.resolve() / "checkout with spaces"
-    for relative in (".claude-plugin/marketplace.json", "plugins/legion/tools.json", "plugins/legion/plugin.json"):
+    for relative in (".claude-plugin/marketplace.json", "plugins/legion/tools.json", "plugins/legion/plugin.json", "plugins/legion/pyproject.toml"):
         target = source / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(REPO / relative, target)
@@ -199,7 +200,7 @@ def recorded_tool_commands(monkeypatch: pytest.MonkeyPatch) -> None:
             if cwd is not None:
                 invocation.chdir(cwd)
             if env is not None:
-                for name in CONFIG.values():
+                for name in (*CONFIG.values(), "NO_COLOR"):
                     if name in env:
                         invocation.setenv(name, env[name])
             if tool == "uv":
@@ -643,6 +644,187 @@ def test_install_previews_uv_and_changes_nothing(lifecycle: Lifecycle) -> None:
     assert not lifecycle.uv.exists()
 
 
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_base_install_and_setup_without_teams_imports(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setitem(sys.modules, "keyring", None)
+    monkeypatch.setitem(sys.modules, "microsoft_teams", None)
+    lifecycle.install()
+    lifecycle.invoke("setup", "--yes")
+    (install,) = [command for command in calls(lifecycle.uv.with_suffix(".log")) if command[:2] == ["tool", "install"]]
+    assert install[2].endswith("[mcp]")
+
+
+@pytest.mark.parametrize("extras_listing", ["current", "unsupported"])
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_base_update_does_not_read_uv_receipt(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, extras_listing: str) -> None:
+    monkeypatch.setenv("FAKE_UV_EXTRAS_LISTING", extras_listing)
+    monkeypatch.setenv("CLICOLOR_FORCE", "1")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+    lifecycle.install()
+    receipt = Path(os.environ["UV_TOOL_DIR"]) / "legion/uv-receipt.toml"
+    receipt.write_text("synthetic receipt format\n", encoding="utf-8")
+    lifecycle.publish_update()
+
+    lifecycle.invoke("update", "--source", str(lifecycle.source), "--yes")
+
+    commands = calls(lifecycle.uv.with_suffix(".log"))
+    assert ["tool", "list", "--show-extras", "--color", "never"] in commands
+    assert [command for command in commands if command[:2] == ["tool", "install"]][-1][2].endswith("[mcp]")
+    assert read_json(lifecycle.uv)["version"] == UPDATED
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_update_refuses_other_extras_listing_failures(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+    lifecycle.install()
+    lifecycle.publish_update()
+    before = lifecycle.uv.read_bytes()
+    monkeypatch.setenv("FAKE_UV_EXTRAS_LISTING", "failed")
+
+    result = lifecycle.invoke("update", "--source", str(lifecycle.source), "--yes", code=1)
+
+    assert "Could not check installed Legion extras." in result.output
+    assert lifecycle.uv.read_bytes() == before
+
+
+@pytest.mark.parametrize("mode", ["fresh", "same-version"])
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_setup_teams_refuses_older_uv_without_changes(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+    if mode == "same-version":
+        lifecycle.install()
+    log = lifecycle.uv.with_suffix(".log")
+    prior_calls = len(calls(log)) if log.exists() else 0
+    before_tool = lifecycle.uv.read_bytes() if lifecycle.uv.exists() else None
+    before_home = {path: None if path.is_dir() else path.read_bytes() for path in lifecycle.home.rglob("*")}
+    monkeypatch.setenv("FAKE_UV_EXTRAS_LISTING", "unsupported")
+    monkeypatch.setenv("CLICOLOR_FORCE", "1")
+    monkeypatch.delenv("NO_COLOR", raising=False)
+
+    for approval in ((), ("--yes",)):
+        result = lifecycle.invoke("setup", "--teams", *approval, code=1)
+        assert "uv self update" in result.stderr
+        assert "package manager" in result.stderr
+        assert {path: None if path.is_dir() else path.read_bytes() for path in lifecycle.home.rglob("*")} == before_home
+        assert (lifecycle.uv.read_bytes() if lifecycle.uv.exists() else None) == before_tool
+    commands = calls(log)[prior_calls:]
+    assert ["tool", "list", "--show-extras", "--color", "never"] in commands
+    assert all(command[:2] == ["tool", "list"] for command in commands)
+
+
+@pytest.mark.parametrize("mode", ["fresh", "same-version"])
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_setup_teams_previews_applies_and_skips_on_repeat(lifecycle: Lifecycle, mode: str) -> None:
+    already_installed = mode != "fresh"
+    if already_installed:
+        lifecycle.install()
+    log = lifecycle.uv.with_suffix(".log")
+    before = lifecycle.uv.read_bytes() if already_installed else None
+
+    def installs() -> list[list[str]]:
+        return [command for command in calls(log) if command[:2] == ["tool", "install"]]
+
+    preview = lifecycle.invoke("setup", "--teams").output
+    assert "Teams" in preview
+    assert "Nothing changed. Run again with --yes to apply." in preview.splitlines()
+    assert not lifecycle.settings.exists()
+    assert (lifecycle.uv.read_bytes() if lifecycle.uv.exists() else None) == before
+    assert len(installs()) == int(already_installed)
+
+    lifecycle.invoke("setup", "--teams", "--yes")
+    assert len(installs()) == int(already_installed) + 1
+    assert installs()[-1][2].endswith("[mcp,teams]")
+    assert ["export", "--frozen", "--no-default-groups", "--extra", "mcp", "--extra", "teams", "--no-emit-project", "--no-hashes"] in calls(log)
+
+    result = lifecycle.invoke("setup", "--teams", "--yes")
+    assert "already done" in result.output
+    assert len(installs()) == int(already_installed) + 1
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_packaged_setup_teams_uses_the_default_folders_marketplace_copy(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+    lifecycle.enable("claude")
+    monkeypatch.setenv("FAKE_CLI_MARKETPLACE_CHECKOUT", str(lifecycle.source))
+    lifecycle.invoke("install", "--yes")
+    bundle = lifecycle.home.parent / "wheel-data"
+    bundle.mkdir()
+    shutil.copyfile(lifecycle.source / "plugins/legion/plugin.json", bundle / "plugin.json")
+    monkeypatch.setattr(_lifecycle, "PLUGIN_ROOT", bundle)
+    shutil.rmtree(lifecycle.source)
+    assert not lifecycle.settings.exists()
+
+    lifecycle.invoke("setup", "--teams", "--yes")
+
+    state = read_json(lifecycle.uv)
+    assert state["extras"] == ["mcp", "teams"]
+    assert Path(state["source"]) == plugin_root("claude", lifecycle.outlander("claude"))
+
+
+@pytest.mark.parametrize("approval", ["interactive", "flag"])
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_setup_teams_runs_the_home_version_check_on_approval(lifecycle: Lifecycle, approval: str) -> None:
+    lifecycle.install()
+    stamp = lifecycle.home / ".legion/version"
+    stamp.write_text("0.0.1\n", encoding="utf-8")
+
+    lifecycle.invoke("setup", "--teams", answer="n\n")
+    assert stamp.read_text(encoding="utf-8") == "0.0.1\n"
+
+    if approval == "interactive":
+        lifecycle.invoke("setup", "--teams", answer="y\n")
+    else:
+        lifecycle.invoke("setup", "--teams", "--yes")
+    assert stamp.read_text(encoding="utf-8").strip() == lifecycle.version
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_update_retains_teams_without_fetching_the_remote_project(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+    lifecycle.enable("claude")
+    lifecycle.add("claude")
+    lifecycle.install()
+    lifecycle.invoke("setup", "--teams", "--yes")
+    lifecycle.publish_update()
+    source = "example/fork"
+    monkeypatch.setenv("FAKE_CLI_MARKETPLACE_CHECKOUT", str(lifecycle.source))
+    monkeypatch.setenv("FAKE_CLI_MARKETPLACE_LOCATION", f"{source}#stable")
+    monkeypatch.setenv("FORCE_COLOR", "1")
+    monkeypatch.setitem(sys.modules, "keyring", None)
+    monkeypatch.setitem(sys.modules, "microsoft_teams", None)
+
+    def get_bytes(url: str, _timeout: float) -> bytes:
+        assert url == f"https://raw.githubusercontent.com/{source}/stable/plugins/legion/tools.json"
+        return (lifecycle.source / "plugins/legion/tools.json").read_bytes()
+
+    monkeypatch.setattr(_catalog, "get_bytes", get_bytes)
+
+    lifecycle.invoke("update", "--source", source, "--yes")
+
+    for folder in (lifecycle.account("claude"), lifecycle.outlander("claude")):
+        lifecycle.assert_plugin("claude", folder, UPDATED)
+    state = read_json(lifecycle.uv)
+    assert state["version"] == UPDATED
+    assert state["extras"] == ["mcp", "teams"]
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_detached_replacement_passes_installed_teams_to_uv(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+    lifecycle.install()
+    lifecycle.invoke("setup", "--teams", "--yes")
+    lifecycle.publish_update()
+    tool = Path(os.environ["UV_TOOL_DIR"]) / "legion"
+    monkeypatch.setattr(_uv_tool, "sys", SimpleNamespace(platform="win32", prefix=str(tool)))
+    start = Mock()
+    monkeypatch.setattr(_uv_tool._handover, "start", start)
+
+    output = lifecycle.invoke("update", "--source", str(lifecycle.source), "--yes").output
+
+    assert "replacement scheduled" in output
+    command, cleanup = start.call_args.args
+    assert command[1:4] == ["tool", "install", f"{lifecycle.source / 'plugins/legion'}[mcp,teams]"]
+    pins = Path(command[5])
+    assert "keyring==25.7.0" in pins.read_text(encoding="utf-8")
+    assert pins.parent in cleanup
+    assert read_json(lifecycle.uv)["version"] == lifecycle.version
+
+
 def test_invalid_marketplace_source_is_redacted(lifecycle: Lifecycle) -> None:
     source = "https://example.invalid/repo?access_token=synthetic-unique-marker"
     result = lifecycle.invoke("install", "--dry-run", "--source", source, code=1)
@@ -671,13 +853,12 @@ def test_install_refuses_a_linked_legion_folder(lifecycle: Lifecycle) -> None:
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows schedules replacement from the installed uv environment")
 @pytest.mark.integration
-def test_update_from_the_installed_tool_waits_until_it_exits(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_update_from_the_installed_tool_waits_until_it_exits(lifecycle: Lifecycle) -> None:
     lifecycle.install()
+    lifecycle.invoke("setup", "--teams", "--yes")
     lifecycle.publish_update()
-    tools = lifecycle.home / "uv tools"
-    monkeypatch.setenv("UV_TOOL_DIR", str(tools))
-    installed = tools / "legion"
-    shutil.copytree(sys.prefix, installed)
+    installed = Path(os.environ["UV_TOOL_DIR"]) / "legion"
+    shutil.copytree(sys.prefix, installed, dirs_exist_ok=True)
     python = installed / Path(sys.executable).relative_to(sys.prefix)
     args = ["--home", str(lifecycle.home), "update", "--source", str(lifecycle.source), "--yes"]
     child = subprocess.run([str(python), __file__, json.dumps(args), ""], capture_output=True, text=True, encoding="utf-8", check=True, timeout=30)
@@ -691,6 +872,8 @@ def test_update_from_the_installed_tool_waits_until_it_exits(lifecycle: Lifecycl
         assert time.monotonic() < deadline, (lifecycle.home / ".legion/temp/uv-tool.log").read_text(encoding="utf-8")
         time.sleep(0.05)
     assert read_json(lifecycle.uv)["version"] == UPDATED
+    commands = calls(lifecycle.uv.with_suffix(".log"))
+    assert [command for command in commands if command[:2] == ["tool", "install"]][-1][2].endswith("[mcp,teams]")
 
 
 @pytest.mark.integration
@@ -713,7 +896,7 @@ def test_fresh_install_with_clis(lifecycle: Lifecycle) -> None:
     )
     for tool in CONFIG:
         lifecycle.assert_plugin(tool, lifecycle.outlander(tool), lifecycle.version)
-    assert read_json(lifecycle.uv) == {"version": lifecycle.version, "source": str(lifecycle.source / "plugins/legion")}
+    assert read_json(lifecycle.uv) == {"version": lifecycle.version, "source": str(lifecycle.source / "plugins/legion"), "extras": ["mcp"]}
     assert not lifecycle.settings.exists()
 
 
@@ -861,7 +1044,7 @@ def test_uv_uses_registered_claude_copy_when_a_newer_cache_remains(lifecycle: Li
     assert f"claude  {folder}  legion {lifecycle.version}" in lifecycle.invoke("status").output
     lifecycle.uv.unlink()
     lifecycle.invoke("install", "--yes")
-    assert read_json(lifecycle.uv) == {"version": lifecycle.version, "source": str(active)}
+    assert read_json(lifecycle.uv) == {"version": lifecycle.version, "source": str(active), "extras": ["mcp"]}
 
 
 @pytest.mark.integration
@@ -993,7 +1176,7 @@ def test_declined_install_leaves_home_untouched(lifecycle: Lifecycle, answer: st
     ordered(capsys.readouterr().out, "Install plan:", "Install legion for claude in", QUESTION, "\nNothing changed. Run again with --yes to apply.\n")
     assert list(lifecycle.home.iterdir()) == before
     assert not lifecycle.uv.exists()
-    assert all(args in (["tool", "list"], ["tool", "dir", "--bin"]) for args in calls(lifecycle.uv.with_suffix(".log")))
+    assert all(args in (["tool", "list", "--color", "never"], ["tool", "dir", "--bin"]) for args in calls(lifecycle.uv.with_suffix(".log")))
 
 
 @pytest.mark.integration

@@ -405,12 +405,13 @@ def test_read_skips_bad_files_with_one_warning_each(inbox_home: Path, repo: Path
     assert capsys.readouterr().out == "inbox: empty\n"
 
 
-def test_send_refuses_missing_folder_and_telegram_sender(inbox_home: Path, repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    for arguments in (["--to", str(tmp_path / "nowhere"), "--from", "repo-a"], ["--to", str(repo), "--from", "Telegram"]):
+def test_send_refuses_missing_folder_and_reserved_senders(inbox_home: Path, repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    for arguments in (["--to", str(tmp_path / "nowhere"), "--from", "repo-a"], ["--to", str(repo), "--from", "Telegram"], ["--to", str(repo), "--from", " Teams "]):
         assert run(["inbox", "send", *arguments, "--text", "hello"]) == 2
     error = capsys.readouterr().err
     assert "is not an existing folder" in error
     assert "reserved for the Telegram bridge" in error
+    assert "reserved for the Teams bridge" in error
     assert not (inbox_home / "inbox").exists()
 
 

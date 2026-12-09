@@ -94,13 +94,16 @@ def test_add_refusals_print_one_line_and_change_nothing(home: Path, capsys: pyte
     assert settings_path(home).read_bytes() == before
 
 
-def test_add_refuses_a_second_row_of_the_kind_for_the_guardian(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert legion(home, *add_words()) == 0
-    capsys.readouterr()
-    before = settings_path(home).read_bytes()
+@pytest.mark.parametrize("first_kind", ["telegram", "teams"])
+def test_add_refuses_a_second_channel_across_kinds(home: Path, capsys: pytest.CaptureFixture[str], first_kind: str) -> None:
+    path = settings_path(home)
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    settings["channels"] = [{"id": "first", "kind": first_kind, "target": "123", "guardian": "keeper"}]
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    before = path.read_bytes()
     assert legion(home, *add_words(channel_id="second")) == 1
-    assert capsys.readouterr().err.splitlines() == ["channel 'second': Guardian keeper already owns telegram channel 'my-telegram'"]
-    assert settings_path(home).read_bytes() == before
+    assert capsys.readouterr().err.splitlines() == [f"channel 'second': Guardian keeper already owns {first_kind} channel 'first'; remove it first"]
+    assert path.read_bytes() == before
 
 
 @pytest.mark.parametrize("linked", [False, True])

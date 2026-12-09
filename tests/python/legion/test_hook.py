@@ -281,6 +281,18 @@ assert not banned.intersection(sys.modules), banned.intersection(sys.modules)
     assert result.returncode == 0, result.stderr
 
 
+@pytest.mark.parametrize(("kind", "owner", "expected"), [("telegram", "keeper", "chat (Telegram)"), ("teams", "keeper", "chat (Teams)"), ("teams", "other", "chat")])
+def test_hook_names_the_kind_of_the_receipt_channel(repo: Path, tmp_path: Path, kind: str, owner: str, expected: str) -> None:
+    home = tmp_path / "home"
+    launch_id = channel_receipt(home, repo, "keeper", "chat")
+    settings = home / ".legion/configuration/personalisation.json"
+    settings.parent.mkdir(parents=True)
+    settings.write_text(json.dumps({"channels": [{"id": "chat", "kind": kind, "guardian": owner}]}), encoding="utf-8")
+    text = mode_text(repo, {"LEGION_HOME": str(home), "LEGION_LAUNCH_ID": launch_id})
+    assert f"Connected channel: {expected}." in text
+    assert ("Use legion-teams for replies, pairing and repair." in text) == (kind == "teams" and owner == "keeper")
+
+
 @pytest.mark.integration
 def test_nothing_to_say_prints_nothing_or_an_empty_object(tmp_path: Path) -> None:
     assert run_hook(stdin="", cwd=tmp_path).stdout == ""

@@ -53,7 +53,7 @@ Versions and the changelog are made by the release workflow. Task branches and p
 
 Unit tests and pytest cases marked `integration` use the fixture tools in `tests/` and replace download functions. They run without network access or real `az`, `claude`, `codex`, `copilot` or winget. The installed-client suite (`tests/integration/run.py`) and the opt-in playground deliberately use outside tools.
 
-Python uses uv only (Python >=3.12.4). The root `pyproject.toml` holds the tool settings, including standard-mode Pyright. Run the gate from the repository root for lint, formatting checks, type checks and unit tests. Extra arguments can narrow the unit selection by path, node ID or `-k` expression.
+Python uses uv only (Python >=3.12.4). The root `pyproject.toml` holds the tool settings, including standard-mode Pyright. Run the gate from the repository root for lint, formatting checks, type checks and unit tests with the frozen `mcp` and `teams` extras. Extra arguments can narrow the unit selection by path, node ID or `-k` expression.
 
 ```powershell
 uv run --no-project python tools/check.py
@@ -62,7 +62,7 @@ uv run --no-project python tools/check.py
 Run the process tests marked `integration` from the repository root with the same project environment. Set `LEGION_TEST_PWSH` to the absolute path to `pwsh`. On Windows the process tests also parse `install.ps1` with Windows PowerShell 5.1.
 
 ```powershell
-uv run --project plugins/legion --frozen --extra mcp --group dev pytest -m integration
+uv run --project plugins/legion --frozen --extra mcp --extra teams --group dev pytest -m integration
 ```
 
 Parallel worktrees each need their own `UV_PROJECT_ENVIRONMENT` (for example `.legion/temp/python/env-<lane>`): a shared environment's editable install can point at another worktree.

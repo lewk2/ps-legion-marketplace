@@ -136,6 +136,8 @@ def _token_from_file(env_file: Path) -> str | None:
 def read_token(channel: str, home: Optional[Path] = None) -> str:
     root = legion_home(home)
     state, folder = _bot_state_folder(channel, root)
+    if state.token_file is None:
+        raise TelegramError("Telegram requires a token file in its channel descriptor")
     path = folder / state.token_file
     if not owner_path_safe(path, root):
         raise TelegramError(link_refusal(path))
