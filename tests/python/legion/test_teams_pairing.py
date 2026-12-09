@@ -193,15 +193,6 @@ def test_pairing_displays_the_code_to_send_in_teams(pairing: Pairing, caplog: py
     assert not _home.inbox_root(pairing.home).exists()
 
 
-def test_public_teams_sdk_helpers_create_an_app_and_quiet_sdk_logs(pairing: Pairing) -> None:
-    logger = logging.getLogger("microsoft_teams.apps")
-    was_disabled = logger.disabled
-    with _teams.quiet_sdk():
-        assert logger.disabled
-        assert _teams.new_app(CLIENT, TENANT, VAULT_VALUE) is pairing.app
-    assert logger.disabled == was_disabled
-
-
 @pytest.mark.parametrize(
     ("inputs", "error", "prompt_count"),
     [
@@ -378,7 +369,10 @@ def test_repair_ignores_sdk_details_and_can_rotate_the_secret(pairing: Pairing, 
         raise ValueError(replacement)
 
     pairing.app.serve = auth_error
+    previous_level = logging.Logger.manager.disable
     assert pairing.command(inputs=(CLIENT, TENANT, replacement)) == 1
+    assert logging.Logger.manager.disable == previous_level
+    assert "Authenticating the Teams bot" in pairing.output
     assert "socket authentication" in pairing.output
     assert "bot client ID, tenant ID and client secret" in pairing.output
     assert replacement not in pairing.output + caplog.text

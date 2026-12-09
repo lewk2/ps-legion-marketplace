@@ -1,7 +1,6 @@
 # Claude's stdio adapter. Launch authorization and socket ownership stay in the transport.
 
 import asyncio
-import logging
 import os
 import re
 import sys
@@ -160,12 +159,10 @@ async def _serve(home: Path, candidate: GuardianLaunch | None, protocol: TextIO)
 def main(home: Path | None = None) -> int:
     root = _home.legion_home(home)
     candidate = _candidate(root)
-    level = logging.Logger.manager.disable
     # Preserve the pipe before redirecting fd-level writers. Drop Python stdout
     # prints and library logs since their content can include credentials.
-    with os.fdopen(os.dup(1), "w", encoding="utf-8", newline="\n") as protocol, open(os.devnull, "w", encoding="utf-8") as discard, redirect_stdout(discard):
+    with os.fdopen(os.dup(1), "w", encoding="utf-8", newline="\n") as protocol, open(os.devnull, "w", encoding="utf-8") as discard, redirect_stdout(discard), _teams.quiet_sdk():
         os.dup2(2, 1)
-        logging.disable(logging.CRITICAL)
         try:
             asyncio.run(_serve(root, candidate, protocol))
         except KeyboardInterrupt:
@@ -180,6 +177,5 @@ def main(home: Path | None = None) -> int:
             print("Teams channel failed during MCP stdio", file=sys.stderr)
             return 1
         finally:
-            logging.disable(level)
             os.dup2(protocol.fileno(), 1)
     return 0

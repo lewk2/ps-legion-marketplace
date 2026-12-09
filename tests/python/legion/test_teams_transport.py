@@ -472,11 +472,19 @@ def test_teams_send_times_out_during_the_vault_check(tmp_path: Path, channel: Ch
 def test_teams_sdk_transport_silences_logs_with_root_at_info(tmp_path: Path, channel: Channel, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, operation: str) -> None:
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
     sdk = import_module("microsoft_teams.apps")
-    # Simulate the first import, when the SDK's HTTP client logger is absent from the initial snapshot.
-    monkeypatch.delitem(logging.Logger.manager.loggerDict, "microsoft_teams.common.http.client")
     monkeypatch.setattr(_teams, "read_secret", lambda *_: VAULT_VALUE)
     namespaces = ("microsoft_teams", "microsoft_teams.apps.fixture", "httpx", "httpx2")
     attempts = []
+    import_logger = "microsoft_teams.import_fixture"
+    monkeypatch.delitem(logging.Logger.manager.loggerDict, import_logger, raising=False)
+
+    def load(name: str) -> Any:
+        if name == "microsoft_teams.apps":
+            assert import_logger not in logging.Logger.manager.loggerDict
+            logger = logging.getLogger(import_logger)
+            logger.setLevel(logging.INFO)
+            logger.info("fixture SDK import")
+        return import_module(name)
 
     def log_transport() -> None:
         attempts.append(operation)
@@ -492,13 +500,18 @@ def test_teams_sdk_transport_silences_logs_with_root_at_info(tmp_path: Path, cha
 
     monkeypatch.setattr(sdk.App, "send", send)
     monkeypatch.setattr(sdk.SocketModeAdapter, "start", start)
+    monkeypatch.setattr(_teams, "import_module", load)
     with caplog.at_level(logging.INFO):
+        logging.disable(logging.DEBUG)
         if operation == "send":
             with _stop_event.registered(tmp_path, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=channel.guardian, repo=str(tmp_path)):
                 assert _teams.send(channel.id, "reply", home=tmp_path, launch=(tmp_path, LAUNCH)) == 0
         else:
             assert run_receiver(tmp_path, channel, lambda *_: pytest.fail("unexpected activity")) == _bridge.STOPPED
+        assert logging.Logger.manager.disable == logging.DEBUG
+        logging.getLogger("legion.fixture").info("Legion output after Teams SDK")
     assert attempts == [operation]
+    assert "Legion output after Teams SDK" in caplog.messages
     assert not [record for record in caplog.records if record.name.split(".")[0] in namespaces]
 
 

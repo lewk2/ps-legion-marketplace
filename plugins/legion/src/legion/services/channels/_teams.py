@@ -503,22 +503,13 @@ def _launch_binding(home: Path, channel_id: str, repo: Path, launch_id: str, too
 
 @contextmanager
 def quiet_sdk() -> Iterator[None]:
-    # Their exception and HTTP logs can include credentials, conversation IDs or URLs.
-    names = ("microsoft_teams", "httpx", "httpx2", "httpcore", "httpcore2", "websockets", "msal", "urllib3")
-    prefixes = tuple(f"{name}." for name in names)
-    children = [name for name in list(logging.Logger.manager.loggerDict) if name.startswith(prefixes)]
-    loggers = [logging.getLogger(name) for name in (*names, *children)]
-    previous = [(logger.level, logger.disabled) for logger in loggers]
+    # Suppress library logs from import through shutdown. They can contain credentials.
+    previous = logging.Logger.manager.disable
+    logging.disable(max(previous, logging.CRITICAL))
     try:
-        for logger in loggers:
-            # The SDK's HTTP client resets httpx2's level when it constructs a client.
-            logger.disabled = True
-            logger.setLevel(logging.CRITICAL + 1)
         yield
     finally:
-        for logger, (level, disabled) in zip(loggers, previous, strict=True):
-            logger.setLevel(level)
-            logger.disabled = disabled
+        logging.disable(previous)
 
 
 def new_app(client_id: str, tenant_id: str, secret: str) -> Any:
