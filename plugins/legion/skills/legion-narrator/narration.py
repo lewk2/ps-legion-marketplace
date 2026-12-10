@@ -48,6 +48,10 @@ class IsolationError(ValueError):
     """The client did not establish an isolated session."""
 
 
+class NarrationError(ValueError):
+    """A narration failure with a message safe to show in the terminal."""
+
+
 def prompt(events: list[Event], handoff: dict) -> bytes:
     instructions = (Path(__file__).with_name("references") / "prompt.md").read_bytes().strip()
     body = bytearray(instructions)
@@ -66,29 +70,60 @@ def prompt(events: list[Event], handoff: dict) -> bytes:
 def unique_fields(pairs: list[tuple]) -> dict:
     obj = dict(pairs)
     if len(obj) != len(pairs):
-        raise ValueError("Duplicate JSON field")
+        raise NarrationError("duplicate JSON field")
     return obj
 
 
 def validate_reply(raw: str) -> dict:
+    fence = re.fullmatch(r"```(?:json)?\r?\n(.*?)\r?\n```", raw.strip(), re.DOTALL)
+    if fence:
+        raw = fence[1]
     obj = json.loads(raw, object_pairs_hook=unique_fields)
     if not isinstance(obj, dict) or obj.keys() != {"whatHappened"}:
-        raise ValueError("Unexpected narration fields")
+        raise NarrationError("unexpected narration fields")
     value = obj["whatHappened"]
     if value is not None:
         if not isinstance(value, str) or len(value) > 240:
-            raise ValueError("Invalid narration text")
+            raise NarrationError("invalid narration text")
         value.encode("utf-8")  # Reject unpaired surrogate escapes before publication.
     return obj
 
 
-def report_client_error(event: dict) -> None:
-    if event.get("is_error") is True and isinstance(event.get("result"), str):
-        message = " ".join(event["result"].split())
-        print("Narration failed:", "[redacted]" if CREDENTIAL.search(message) else message[:1024], flush=True)
+def client_error_detail(result: str, evidence: bytes) -> str:
+    message = " ".join(result.split())
+    if not message:
+        return "unsuccessful narration result"
+    if CREDENTIAL.search(message) or not message.isprintable():
+        return "[redacted]"
+    detail = message[:120]
+    # Check short evidence values as well as excerpts copied from longer lines.
+    prompt_text = evidence.decode()
+    for line in prompt_text.splitlines():
+        _, _, value = line.partition(": ")
+        if value and value in detail:
+            return "[redacted]"
+    submitted = " ".join(prompt_text.split())
+    excerpt_length = min(12, len(detail))
+    if any(detail[i : i + excerpt_length] in submitted for i in range(len(detail) - excerpt_length + 1)):
+        return "[redacted]"
+    return detail
 
 
-def stream_reply(output: bytes) -> dict:
+def result_text(event: dict, initialized: bool, evidence: bytes) -> str:
+    result = event.get("result")
+    if event.get("is_error") is True and isinstance(result, str):
+        detail = client_error_detail(result, evidence)
+        if not initialized:
+            raise IsolationError(detail)
+        raise NarrationError(detail)
+    if not initialized:
+        raise IsolationError
+    if event.get("subtype") != "success" or event.get("is_error") is not False or not isinstance(result, str):
+        raise NarrationError("unsuccessful narration result")
+    return result
+
+
+def stream_reply(output: bytes, evidence: bytes) -> dict:
     initialized = False
     result = None
     for line in output.splitlines():
@@ -110,16 +145,13 @@ def stream_reply(output: bytes) -> dict:
             if any(block.get("type") == "tool_use" for block in event["message"]["content"]):
                 raise IsolationError
         elif event.get("type") == "result":
-            report_client_error(event)
-            if not initialized:
-                raise IsolationError
-            if result is not None or event.get("subtype") != "success" or event.get("is_error") is not False or not isinstance(event.get("result"), str):
-                raise ValueError("Unsuccessful narration result")
-            result = event["result"]
+            if result is not None:
+                raise NarrationError("duplicate narration result")
+            result = result_text(event, initialized, evidence)
     if not initialized:
         raise IsolationError
     if result is None:
-        raise ValueError("Missing narration result")
+        raise NarrationError("missing narration result")
     return validate_reply(result)
 
 
@@ -131,6 +163,6 @@ def narrate(repo: Path, login: Path, batch: list[Event], handoff: dict) -> dict:
         if Path(cwd).resolve().is_relative_to(repo):
             raise IsolationError
         response = subprocess.run(COMMAND, cwd=cwd, env=env, input=evidence, capture_output=True, timeout=45, check=False)  # noqa: S603
-    reply = stream_reply(response.stdout)
+    reply = stream_reply(response.stdout, evidence)
     response.check_returncode()
     return reply

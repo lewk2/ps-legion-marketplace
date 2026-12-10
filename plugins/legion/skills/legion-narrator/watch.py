@@ -101,6 +101,7 @@ class Watcher:
         self.folder.mkdir(parents=True, exist_ok=True)
         self.state = empty_state(self.repo)
         self.seen_runs: set[str] = set()
+        self.reported_failures: set[str] = set()
         self.pending: list[sources.Event] = []
         self.next_call = 0.0
         self.jobs: dict[str, Future] = {}
@@ -246,14 +247,28 @@ class Watcher:
         self.obsolete.discard("narrator")
         try:
             reply = job.result()
-        except (narration.IsolationError, FileNotFoundError):
+        except (narration.IsolationError, FileNotFoundError) as error:
             self.account = self.login = None
             self.pending.clear()
             s["sourceHealth"]["narrator"] = health("unavailable", s["narratedAt"])
-            print("Claude isolation could not be verified. Using metrics only until restart.", flush=True)
+            diagnostic = "Claude isolation could not be verified. Using metrics only until restart."
+            if isinstance(error, narration.IsolationError) and error.args:
+                diagnostic = f"Narration failed: {error}. {diagnostic}"
+            print(diagnostic, flush=True)
             return
-        except READ_ERRORS:
+        except READ_ERRORS as error:
             s["sourceHealth"]["narrator"] = health("stale" if s["narratedAt"] else "unavailable", s["narratedAt"])
+            if isinstance(error, narration.NarrationError):
+                reason = str(error)
+            elif isinstance(error, json.JSONDecodeError):
+                reason = "the reply was not valid JSON"
+            elif isinstance(error, (subprocess.TimeoutExpired, TimeoutError)):
+                reason = "timed out"
+            else:
+                reason = f"could not read the narration result ({type(error).__name__})"
+            if reason not in self.reported_failures:
+                self.reported_failures.add(reason)
+                print(f"Narration failed: {reason}", flush=True)
             return
         if obsolete or self.pending:
             return

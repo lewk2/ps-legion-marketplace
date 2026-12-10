@@ -3,6 +3,7 @@ import subprocess
 import threading
 from collections.abc import Callable
 from pathlib import Path
+from types import ModuleType
 from typing import Any
 
 import pytest
@@ -198,6 +199,19 @@ def test_reply_after_newer_batch_is_discarded(tmp_path: Path, start_watcher: Cal
     assert read(tmp_path)["narratedThrough"] == read(tmp_path)["lastEvent"]["key"]
 
 
+@pytest.mark.parametrize("opening", ["```", "```json"])
+def test_fenced_reply(watch: ModuleType, opening: str) -> None:
+    raw = f"  \r\n{opening}\r\n{json.dumps(PROSE)}\r\n```\n  "
+    assert watch.narration.validate_reply(raw) == PROSE
+
+
+@pytest.mark.parametrize("template", ["Here it is:\n{}", "{}\nDone.", "{}\n{}"])
+def test_fence_with_extra_text_is_rejected(watch: ModuleType, template: str) -> None:
+    block = f"```json\n{json.dumps(PROSE)}\n```"
+    with pytest.raises(ValueError):
+        watch.narration.validate_reply(template.format(block, block))
+
+
 @pytest.mark.parametrize(
     "reply",
     [
@@ -308,17 +322,43 @@ def test_watcher_refuses_provider_cwd_inside_repository(tmp_path: Path, start_wa
     assert not client.inputs
 
 
-def test_client_error_prints_once(tmp_path: Path, start_watcher: Callable, client: Client, capsys: pytest.CaptureFixture) -> None:
-    client.is_error = True
-    client.reply = "Not logged in · Please run /login"
+def test_distinct_narration_failures_print_once(tmp_path: Path, start_watcher: Callable, client: Client, capsys: pytest.CaptureFixture) -> None:
+    login_error = "Not logged in · Please run /login"
+    replies = [login_error, "private malformed reply", None, login_error, None, "another malformed reply"]
     watcher = start_watcher()
     settle(watcher, 0)
-    client.commit(handoff("Judge"))
+    for i, reply in enumerate(replies):
+        client.is_error = reply == login_error
+        client.reply = reply
+        client.commit(handoff("Judge" if i % 2 == 0 else "Reflect"))
+        settle(watcher, 5 + 60 * i)
+        settle(watcher, 20 + 60 * i)
+    assert len(client.inputs) == len(replies)
+    assert read(tmp_path)["sourceHealth"]["narrator"]["state"] == "unavailable"
+    assert capsys.readouterr().out.splitlines() == [
+        f"Narration failed: {login_error}",
+        "Narration failed: the reply was not valid JSON",
+        "Narration failed: timed out",
+    ]
+
+
+@pytest.mark.parametrize(
+    ("detail", "expected"),
+    [
+        ("Not logged in\n" + "x" * 150, "Not logged in " + "x" * 106),
+        ("x" * 125 + " token=test-marker", "[redacted]"),
+        ("Rejected input: internal review detail", "[redacted]"),
+    ],
+)
+def test_client_diagnostic_is_bounded_and_safe(start_watcher: Callable, client: Client, capsys: pytest.CaptureFixture, detail: str, expected: str) -> None:
+    client.is_error = True
+    client.reply = detail
+    watcher = start_watcher()
+    settle(watcher, 0)
+    client.commit(handoff("Judge", activity="internal review detail"))
     settle(watcher, 5)
     settle(watcher, 20)
-    settle(watcher, 80)
-    assert read(tmp_path)["sourceHealth"]["narrator"]["state"] == "unavailable"
-    assert capsys.readouterr().out.splitlines() == ["Narration failed: Not logged in · Please run /login"]
+    assert capsys.readouterr().out.splitlines() == [f"Narration failed: {expected}"]
 
 
 @pytest.mark.parametrize("rebuild", ["restart", "divergent"])
