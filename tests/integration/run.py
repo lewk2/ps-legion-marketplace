@@ -340,8 +340,6 @@ class Runner:
         self.env = os.environ.copy()
         for name in ("LEGION_ROLE", "LEGION_TASK", "UV_INSTALL_DIR", "XDG_BIN_HOME"):
             self.env.pop(name, None)
-        temp = self.work / "temp"
-        temp.mkdir(exist_ok=True)
         self.env.update(
             {
                 "HOME": str(home),
@@ -353,9 +351,6 @@ class Runner:
                 "UV_TOOL_BIN_DIR": str(self.uv.parent),
                 "UV_CACHE_DIR": str(self.home / "uv-cache"),
                 "UV_PYTHON_DOWNLOADS": "never",
-                "TMP": str(temp),
-                "TEMP": str(temp),
-                "TMPDIR": str(temp),
             }
         )
         self.client_path = client_path if client_path is not None else self.env["PATH"]

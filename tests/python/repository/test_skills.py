@@ -43,7 +43,8 @@ def test_strategy_handoff_has_one_position_source(tmp_path: Path) -> None:
     assert "Milestone stage: <milestone-id> | <stage>" in handoff
     assert "- <work reference> | <settled outcome> | commit <sha>" in handoff
     takeover = read("legion-overseer/references/takeover.md")
-    assert "handoff-template.md" in takeover
+    assert handoff == read("legion-overseer/references/handoff-template.md")
+    assert "](handoff-template.md)" in takeover
     assert "roadmap.md#report-status" in takeover
     roadmap = read("legion-overseer/references/roadmap.md")
     assert "item statuses" in roadmap.lower()
@@ -77,7 +78,8 @@ def test_published_report_prompts_require_summary(prompt: str, outcomes: tuple[s
     assert "one or two factual lines" in report
     assert "final-answer fallback" in report
     lead = read(f"legion-overseer/references/prompts/{prompt}.md").splitlines()[0]
-    assert "report-format.md" in lead
+    assert "legion-member report format" in lead
+    assert "report-format.md" not in lead
     assert "## Summary" in lead
     assert all(outcome in lead.lower() for outcome in outcomes)
 

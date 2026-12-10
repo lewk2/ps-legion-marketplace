@@ -86,13 +86,14 @@ def worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Pa
     script.write_text(MEMBER, encoding="utf-8")
     if sys.platform == "win32":
         windows_executable(binary / "codex.exe", [sys.executable, str(script)])
-        expected = {name: str(tmp_path / name.lower()) for name in ("TEMP", "TMP", "APPDATA", "LOCALAPPDATA")}
+        expected = {name: str(tmp_path / name.lower()) for name in ("APPDATA", "LOCALAPPDATA")}
         for path in expected.values():
             Path(path).mkdir()
         expected.update(PATHEXT=".COM;.EXE;.BAT;.CMD", COMSPEC=str(Path(os.environ["SYSTEMROOT"]) / "System32" / "cmd.exe"))
-        (tmp_path / "member-env.json").write_text(json.dumps(expected), encoding="utf-8")
         for name, value in expected.items():
             monkeypatch.setenv(name, value)
+        temp = {name: os.environ.get(name) for name in ("TEMP", "TMP")}
+        (tmp_path / "member-env.json").write_text(json.dumps({**expected, **temp}), encoding="utf-8")
     else:
         executable = binary / "codex"
         executable.write_text(f'#!/bin/sh\nexec {shlex.join([sys.executable, str(script)])} "$@"\n', encoding="utf-8")

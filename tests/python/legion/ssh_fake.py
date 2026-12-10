@@ -46,21 +46,21 @@ REJECTED = 2
 FAILURE_LOG = "failure.txt"
 
 
-def sshd_environment(home: Path, bin: Path) -> dict[str, str]:
+def sshd_environment(home: Path, bin: Path, system_temp: str) -> dict[str, str]:
     # The environment of a login shell on the worker: nothing from the caller.
     extra = bin.parent / "path.txt"
     paths = [str(bin), *(extra.read_text(encoding="utf-8").splitlines() if extra.exists() else [])]
     if sys.platform == "win32":
         system = os.environ["SYSTEMROOT"]
-        return {"PATH": os.pathsep.join([*paths, rf"{system}\System32", system]), "USERPROFILE": str(home), "SYSTEMROOT": system, "TEMP": str(home), "TMP": str(home)}
-    return {"PATH": os.pathsep.join([*paths, "/usr/bin", "/bin"]), "HOME": str(home), "TMPDIR": str(home)}
+        return {"PATH": os.pathsep.join([*paths, rf"{system}\System32", system]), "USERPROFILE": str(home), "SYSTEMROOT": system, "TEMP": system_temp, "TMP": system_temp}
+    return {"PATH": os.pathsep.join([*paths, "/usr/bin", "/bin"]), "HOME": str(home), "TMPDIR": system_temp}
 
 
-def run_line(words: list[str], home: Path, bin: Path, *, drop_reply: bool) -> int:
+def run_line(words: list[str], home: Path, env: dict[str, str], *, drop_reply: bool) -> int:
     line = " ".join(words)
     shell = ["cmd", "/c", line] if sys.platform == "win32" else ["/bin/sh", "-c", line]
     # Inherit the pipes so the child can answer a probe before the host closes its input.
-    return subprocess.run(shell, stdout=subprocess.DEVNULL if drop_reply else None, env=sshd_environment(home, bin), cwd=home, check=False).returncode
+    return subprocess.run(shell, stdout=subprocess.DEVNULL if drop_reply else None, env=env, cwd=home, check=False).returncode
 
 
 def windows_executable(target: Path, command: list[str]) -> None:
@@ -134,8 +134,9 @@ def main(state: Path, args: list[str]) -> int:
         sys.stderr.write(extra.read_text(encoding="utf-8"))
         sys.stderr.flush()
     home = state / "workers" / alias / "home"
+    env = sshd_environment(home, home.parent / "bin", (state / "system-temp").read_text(encoding="utf-8"))
     drop_reply = (state / f"drop-reply-{verb}").exists()
-    code = run_line(words, home, state / "workers" / alias / "bin", drop_reply=drop_reply)
+    code = run_line(words, home, env, drop_reply=drop_reply)
     if drop_reply:
         return 255
     if verb == "result" and (extra_size := state / "extra-result-bytes").exists():
@@ -154,6 +155,8 @@ class Workers:
         self.failure_log = self.state / FAILURE_LOG
         self.bin = folder / "ssh-bin"
         (self.state / "config").mkdir(parents=True)
+        # Legion's SSH environment omits temp variables, so save the host temp path for the fake login.
+        (self.state / "system-temp").write_text(tempfile.gettempdir(), encoding="utf-8")
         self.bin.mkdir()
         command = [sys.executable, str(Path(__file__)), str(self.state)]
         if sys.platform == "win32":

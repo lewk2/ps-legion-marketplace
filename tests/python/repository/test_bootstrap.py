@@ -146,7 +146,7 @@ class Result:
 @pytest.fixture
 def scratch(fence: Fence) -> Scratch:
     # The runner's linked temp path, so every OS exercises linked ancestors.
-    return Scratch(fence.temp / "bootstrap")
+    return Scratch(fence.home / "bootstrap")
 
 
 def uv_words(result: Result) -> list[str]:
@@ -557,7 +557,7 @@ class Shell:
 
 @pytest.fixture
 def shell(fence: Fence) -> Shell:
-    return Shell(fence.temp / "shell-bootstrap")
+    return Shell(fence.home / "shell-bootstrap")
 
 
 def same(first: str | Path, second: str | Path) -> bool:

@@ -22,10 +22,10 @@ if sys.platform == "win32":
 
 
 def test_resolved_containment_follows_links_and_respects_directory_boundaries(fence: Fence) -> None:
-    scratch = fence.temp / "paths"
+    scratch = fence.home / "paths"
     scratch.mkdir()
     physical = resolve_directory(scratch)
-    root = resolve_directory(fence.temp)
+    root = resolve_directory(fence.home)
     assert is_under(physical, root)
     assert same_path(resolve_directory(scratch), physical)
     assert is_under(resolve_directory(scratch), physical, allow_equal=True)

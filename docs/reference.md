@@ -735,7 +735,7 @@ Private keeps these files in the inner `.legion/.git`, with an outer ignore loca
 | Overseer handoff | `<repo>/.legion/state/handoff.md` |
 | Strategy and receipts | `<repo>/.legion/state/goals/`, `backlog/`, `history/` |
 
-Setup seeds the handoff with LF endings. The [handoff template](../plugins/legion/skills/legion-repository/references/handoff-template.md) records branch and base, milestone stage, current activity, running workers, next action, decisions and settled outcomes.
+Setup seeds the handoff with LF endings. The [handoff template](../plugins/legion/skills/legion-overseer/references/handoff-template.md) records branch and base, milestone stage, current activity, running workers, next action, decisions and settled outcomes.
 
 Each strategy item is a JSON file. Goals, milestones and backlog items have editable Markdown companions. Sibling order is in `order.json`. Closed work leaves a receipt in strategy history (`history/goals-<year>.md`, `history/backlog-<year>.md`). See [strategy commands and tools](#strategy-commands-and-tools) to find it.
 
