@@ -613,20 +613,34 @@ def route(path: str, page: Path, data: Path) -> tuple[Path, str] | None:
     return None
 
 
-def configured_port(repo: Path) -> int:
+@dataclass
+class Config:
+    port: int = 8765
+    account: str | None = None
+    diagnostic: str | None = None
+
+
+def read_config(repo: Path) -> Config:
     path = repo / ".legion/temp/narrator/config.json"
-    refuse_links(repo, path)
+    port = 8765
     try:
+        refuse_links(repo, path)
         config = json.loads(path.read_text(encoding="utf-8"))
-        port = config.get("port", 8765)
-        if type(port) is not int or not 0 <= port <= 65535:
+        candidate = config.get("port", port)
+        if type(candidate) is not int or not 0 <= candidate <= 65535:
             raise ValueError("Invalid port")
+        port = candidate
+        provider = config.get("provider", "claude" if "account" in config or "model" in config else "none")
+        if provider == "none":
+            return Config(port)
+        account = config.get("account", "claude1")
+        if provider != "claude" or config.get("model", "haiku") != "haiku" or not isinstance(account, str) or not account.strip():
+            raise ValueError("Invalid provider selection")
+        return Config(port, account)
     except FileNotFoundError:
-        return 8765
-    except (ValueError, AttributeError):
-        print("Invalid Narrator configuration. Using metrics only on port 8765.", flush=True)
-        return 8765
-    return port
+        return Config()
+    except (ValueError, AttributeError, OSError, RecursionError):
+        return Config(port, diagnostic="Invalid Narrator configuration. Using metrics only.")
 
 
 def serve(repo: Path) -> None:
@@ -659,10 +673,12 @@ def serve(repo: Path) -> None:
         def log_message(self, format: str, *args: object) -> None:
             pass  # Periodic browser refreshes should leave the operator's console quiet.
 
-    with ThreadingHTTPServer(("127.0.0.1", configured_port(repo)), Handler) as server, ThreadPoolExecutor(max_workers=6) as pool:
-        watcher = Watcher(repo, pool)
+    config = read_config(repo)
+    with ThreadingHTTPServer(("127.0.0.1", config.port), Handler) as server, ThreadPoolExecutor(max_workers=7) as pool:
+        watcher = Watcher(repo, pool, config)
         server.timeout = 0.25
-        print(f"Watching {repo.name} · metrics only · http://127.0.0.1:{server.server_port}/", flush=True)
+        mode = "narration requested" if config.account else "metrics only"
+        print(f"Watching {repo.name} · {mode} · http://127.0.0.1:{server.server_port}/", flush=True)
         try:
             while True:
                 watcher.step(time())

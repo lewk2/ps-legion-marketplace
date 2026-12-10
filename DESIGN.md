@@ -74,6 +74,8 @@ Narrator reads `state/` from the inner Git repository in Private mode and `.legi
 
 The watcher owns the private `.legion/temp/narrator/state.json` checkpoint in the host repository. It atomically saves the Git cursor, healthy observations and their times, event keys, recent activity, pending evidence, last call start and validated prose with its attribution. On restart it re-queues pending evidence and starts with no call in flight. An unreadable checkpoint or unreachable cursor triggers a silent rebuild from reachable commits and a visible replay gap. [Published snapshot](AI.md#narrator-snapshot)
 
+Narration batches new semantic evidence after 15 quiet seconds and spaces call starts at least 60 seconds apart. One worker sends up to 8 KiB of redacted evidence and instructions. The watcher applies completed source reads before considering a reply, discards prose superseded by newer evidence and publishes validated text with its batch attribution. [Provider isolation](plugins/legion/skills/legion-narrator/references/run.md)
+
 ### Takeover brief
 
 After an explicit lease take, the overseer reads one brief through the CLI or MCP. The collector verifies the repository-matched launch receipt and strict lease state before reading context and rechecks the lease before returning. MCP sends the request's Codex thread to the isolated CLI child and clears any inherited thread when the request has none.

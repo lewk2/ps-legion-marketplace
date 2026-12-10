@@ -1,6 +1,7 @@
 """Poll independent sources and publish the host's restartable metrics snapshot."""
 
 import json
+import math
 import subprocess
 from collections.abc import Callable
 from concurrent.futures import Executor, Future
@@ -9,10 +10,11 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Any
 
+import narration
 import watch
 
 INTERVAL = {"git": 5, "status": 5, "goals": 60, "backlog": 60, "github": 60, "usage": 300}
-READ_ERRORS = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, IndexError, OverflowError, AttributeError)
+READ_ERRORS = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, IndexError, OverflowError, AttributeError, RecursionError)
 RECENT_LIMIT = 50
 
 
@@ -64,6 +66,9 @@ def check_observations(state: dict) -> None:
     # These collections are consumed before a fresh observation can replace them.
     if state["cursor"] is not None and not isinstance(state["cursor"], str):
         raise TypeError("Invalid checkpoint cursor")
+    last_call = state["lastCall"]
+    if last_call is not None and (type(last_call) not in (int, float) or not math.isfinite(last_call)):
+        raise ValueError("Invalid checkpoint call time")
     for name in ("runs", "accounts"):
         if state[name] is not None:
             watch.rows(list(state[name].values()))
@@ -110,7 +115,7 @@ def load_state(repo: Path, path: Path) -> tuple[dict, bool]:
 
 
 class Watcher:
-    def __init__(self, repo: Path, pool: Executor) -> None:
+    def __init__(self, repo: Path, pool: Executor, config: watch.Config | None = None) -> None:
         self.repo = repo.resolve()
         self.pool = pool
         self.folder = self.repo / ".legion/temp/narrator"
@@ -123,6 +128,15 @@ class Watcher:
         self.obsolete: set[str] = set()
         self.due = dict.fromkeys(INTERVAL, 0.0)
         self.next_publish = 0.0
+        config = config or watch.read_config(self.repo)
+        self.account = config.account
+        self.login: Path | None = None
+        self.pending_key: str | None = None
+        self.ready_at = 0.0
+        self.through: str | None = None
+        self.state["sourceHealth"]["narrator"] = health("unavailable" if self.account or config.diagnostic else "idle", self.state["narratedAt"])
+        if config.diagnostic:
+            print(config.diagnostic, flush=True)
 
     def refresh(self, name: str) -> None:
         self.due[name] = 0
@@ -150,6 +164,13 @@ class Watcher:
 
     def apply_git(self, result: watch.Replay, time: str) -> None:
         s = self.state
+        old_work = dict(s["handoff"])
+        new_work = dict(result.handoff)
+        if self.login and (result.gap or any(old_work.get(k) != new_work.get(k) for k in ("stage", "activity", "nextAction", "openDecision"))):
+            if "narrator" in self.jobs:
+                self.obsolete.add("narrator")
+            if s["narratedAt"]:
+                s["sourceHealth"]["narrator"] = health("stale", s["narratedAt"])
         if result.gap:
             # Drop facts from the abandoned history. Pending dispatch observations survive.
             reachable = {e["key"] for e in result.events}
@@ -175,9 +196,32 @@ class Watcher:
         if s["accounts"] is None or list(result.accounts) != list(s["accounts"]):
             self.replace_targets("usage", list(result.accounts))
             s["usage"] = [u for u in s["usage"] if u["account"] in result.accounts]
+        if self.account:
+            self.select_login(result.accounts)
         s.update(identity=result.identity, accounts=result.accounts, runs=result.runs, reports=result.reports)
         s["counts"].update(activeRuns=result.active, finishedOpen=result.finished_open)
         self.record("status", result.events, result.events)
+
+    def select_login(self, accounts: dict) -> None:
+        row = accounts.get(self.account, {})
+        login = None
+        if row.get("tool") == "claude" and row.get("placement") == "local" and row.get("config_dir"):
+            try:
+                candidate = Path(row["config_dir"]).expanduser()
+                if candidate.is_absolute() and candidate.is_dir():
+                    login = candidate
+            except (OSError, RuntimeError):
+                pass
+        if login != self.login and "narrator" in self.jobs:
+            self.obsolete.add("narrator")
+        if login != self.login or (login is None and self.state["sourceHealth"]["status"]["state"] != "current"):
+            last = self.state["narratedAt"]
+            state = "stale" if last else "idle"
+            if login is None:
+                state = "unavailable"
+                print("Narrator needs a local Claude account with an available login directory. Using metrics only.", flush=True)
+            self.state["sourceHealth"]["narrator"] = health(state, last)
+        self.login = login
 
     def apply_usage(self, readings: list[dict]) -> None:
         previous = {u["account"]: u for u in self.state["usage"]}
@@ -225,6 +269,58 @@ class Watcher:
             self.jobs[name] = self.pool.submit(watch.bounded_read, budget, reader, self.repo, *args, **kwargs)
             self.due[name] = now + INTERVAL[name]
 
+    def finish_narration(self, job: Future, now: float) -> None:
+        s = self.state
+        obsolete = "narrator" in self.obsolete
+        self.obsolete.discard("narrator")
+        try:
+            reply = job.result()
+        except (narration.IsolationError, FileNotFoundError):
+            self.account = self.login = None
+            s["sourceHealth"]["narrator"] = health("unavailable", s["narratedAt"])
+            print("Claude isolation could not be verified. Using metrics only until restart.", flush=True)
+            return
+        except READ_ERRORS:
+            s["sourceHealth"]["narrator"] = health("stale" if s["narratedAt"] else "unavailable", s["narratedAt"])
+            return
+        if obsolete or s["pending"]:
+            return
+        fields = dict(s["handoff"])
+        if not fields.get("nextAction"):
+            reply["whatNext"] = None
+        if not fields.get("openDecision"):
+            reply["waitingOnOwner"] = None
+        s.update(narrative=reply, narratedThrough=self.through, narratedAt=stamp(now))
+        s["sourceHealth"]["narrator"] = health("current", s["narratedAt"])
+
+    def advance_narration(self, now: float) -> bool:
+        s = self.state
+        pending = s["pending"]
+        key = pending[-1]["key"] if pending else None
+        if key != self.pending_key:
+            if key and s["sourceHealth"]["narrator"]["state"] == "current":
+                s["sourceHealth"]["narrator"] = health("stale", s["narratedAt"])
+            self.pending_key = key
+            self.ready_at = now + 15
+        job = self.jobs.get("narrator")
+        if job:
+            if not job.done():
+                return False
+            self.finish_narration(self.jobs.pop("narrator"), now)
+            return True
+        if not self.login or not pending or now < self.ready_at:
+            return False
+        if any(s["sourceHealth"][source]["state"] != "current" for source in ("git", "status")):
+            return False
+        if s["lastCall"] is not None and now < s["lastCall"] + 60:
+            return False
+        batch = sorted(pending, key=lambda e: e["time"])
+        self.through = batch[-1]["key"]
+        self.jobs["narrator"] = self.pool.submit(narration.narrate, self.repo, self.login, batch, dict(s["handoff"]))
+        s.update(lastCall=now, pending=[])
+        self.pending_key = None
+        return True
+
     def step(self, now: float) -> None:
         """Collect completed reads, schedule due sources and publish without waiting."""
         s = self.state
@@ -245,6 +341,8 @@ class Watcher:
             self.poll("github", now, watch.read_prs, s["handoff"])
         if s["accounts"]:
             self.poll("usage", now, watch.read_limits, list(s["accounts"]))
+        if self.advance_narration(now):
+            changed = True
         if changed:
             atomic_json(self.folder / "state.json", s)
         if changed or now >= self.next_publish:
@@ -265,7 +363,7 @@ class Watcher:
         return {
             "schemaVersion": 1,
             "updatedAt": stamp(now),
-            "mode": "metrics-only",
+            "mode": "narration" if self.login else "metrics-only",
             "work": work,
             "roadmap": roadmap,
             "runs": list((s["runs"] or {}).values()),

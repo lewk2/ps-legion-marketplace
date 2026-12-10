@@ -216,10 +216,11 @@ function render(data) {
     stat.append(label);
   }
   const work = data.work, event = data.lastEvent, prose = data.narrative;
-  const narrated = data.mode === "narration" && data.narratedAt && prose.whatHappened;
+  const narrated = data.mode === "narration" && data.narratedAt;
+  const headline = narrated && prose.whatHappened;
   const current = narrated && data.narratedThrough === event?.key && data.sourceHealth.narrator?.state === "current";
-  put(get("at"), narrated ? joined(current ? "Narrated" : "Stale narration", when(data.narratedAt)) : (event ? when(event.time) : ""));
-  put(get("headline"), narrated ? prose.whatHappened : event?.summary || event?.detail || "Awaiting a recorded work update.");
+  put(get("at"), headline ? joined(current ? "Narrated" : "Stale narration", when(data.narratedAt)) : (event ? when(event.time) : ""));
+  put(get("headline"), headline || event?.summary || event?.detail || "Awaiting a recorded work update.");
   put(get("next"), (current && work.nextAction && prose.whatNext) || work.nextAction || "No recorded next action.");
   put(get("owner"), (current && work.openDecision && prose.waitingOnOwner) || work.openDecision || "No recorded request.");
   const sentences = text => text.split(/(?<=[.!?])\s+|\n+/).filter(Boolean);

@@ -1,0 +1,116 @@
+"""Send a bounded evidence batch to one isolated, headless Haiku session."""
+
+import json
+import os
+import subprocess
+from pathlib import Path
+from tempfile import TemporaryDirectory
+
+import watch
+
+FIELDS = {"whatHappened", "whatNext", "waitingOnOwner"}
+COMMAND = [
+    "claude",
+    "-p",
+    "--model",
+    "haiku",
+    "--tools",
+    "",
+    "--strict-mcp-config",
+    "--mcp-config",
+    '{"mcpServers":{}}',
+    "--no-session-persistence",
+    "--setting-sources",
+    "",
+    "--verbose",
+    "--output-format",
+    "stream-json",
+]
+RUNTIME = ("PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "WINDIR", "APPDATA", "LOCALAPPDATA", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE")
+
+
+class IsolationError(ValueError):
+    """The client did not establish an isolated session."""
+
+
+def prompt(events: list[watch.Event], handoff: dict) -> bytes:
+    instructions = (Path(__file__).with_name("references") / "prompt.md").read_bytes().strip()
+    body = bytearray(instructions)
+    for field in ("stage", "activity", "nextAction", "openDecision"):
+        if value := handoff.get(field):
+            body.extend(f"\n\n{field}: {watch.redact_summary(value.splitlines())}".encode())
+    # Show the newest evidence first so the attribution is present even in a large batch.
+    for event in reversed(events):
+        text = f"{event['type']}: {event['detail']}"
+        if summary := event.get("summary"):
+            text += "\n" + summary
+        body.extend(b"\n\n" + watch.redact_summary(text.splitlines()).encode())
+        if len(body) >= 8192:
+            break
+    return body[:8192].decode("utf-8", "ignore").encode()
+
+
+def unique_fields(pairs: list[tuple]) -> dict:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate JSON field")
+    return obj
+
+
+def validate_reply(raw: str) -> dict:
+    obj = json.loads(raw, object_pairs_hook=unique_fields)
+    if not isinstance(obj, dict) or obj.keys() != FIELDS:
+        raise ValueError("Unexpected narration fields")
+    for value in obj.values():
+        if value is not None:
+            if not isinstance(value, str) or len(value) > 240:
+                raise ValueError("Invalid narration text")
+            value.encode("utf-8")  # Reject unpaired surrogate escapes before publication.
+    return obj
+
+
+def stream_reply(output: bytes) -> dict:
+    initialized = False
+    result = None
+    for line in output.splitlines():
+        try:
+            event = json.loads(line, object_pairs_hook=unique_fields)
+            if not isinstance(event, dict):
+                raise TypeError("Invalid stream event")
+        except (TypeError, ValueError, RecursionError) as error:
+            if not initialized:
+                raise IsolationError from error
+            raise
+        if event.get("type") == "system" and event.get("subtype") == "init":
+            if initialized or event.get("tools") != [] or event.get("mcp_servers") != []:
+                raise IsolationError
+            initialized = True
+        elif event.get("type") == "assistant":
+            if not initialized:
+                raise IsolationError
+            if any(block.get("type") == "tool_use" for block in event["message"]["content"]):
+                raise IsolationError
+        elif event.get("type") == "result":
+            if not initialized:
+                raise IsolationError
+            if result is not None or event.get("subtype") != "success" or event.get("is_error") is not False or not isinstance(event.get("result"), str):
+                raise ValueError("Unsuccessful narration result")
+            result = event["result"]
+    if not initialized:
+        raise IsolationError
+    if result is None:
+        raise ValueError("Missing narration result")
+    return validate_reply(result)
+
+
+def narrate(repo: Path, login: Path, batch: list[watch.Event], handoff: dict) -> dict:
+    env = {name: os.environ[name] for name in RUNTIME if name in os.environ}
+    env["CLAUDE_CONFIG_DIR"] = str(login)
+    evidence = prompt(batch, handoff)
+    with TemporaryDirectory(prefix="legion-narrator-") as cwd:
+        if Path(cwd).resolve().is_relative_to(repo):
+            raise IsolationError
+        response = subprocess.run(COMMAND, cwd=cwd, env=env, input=evidence, capture_output=True, timeout=45, check=False)  # noqa: S603
+    reply = stream_reply(response.stdout)
+    response.check_returncode()
+    return reply
