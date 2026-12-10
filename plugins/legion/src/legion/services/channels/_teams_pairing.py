@@ -188,8 +188,11 @@ def pair(
             if error.code not in (_teams.CheckCode.MISSING_SECRET, _teams.CheckCode.UNAVAILABLE_VAULT):
                 raise
     if not already_saved:
+        if previous is None:
+            # Make an interrupted first pairing discoverable by channel remove.
+            _teams.write_binding(home, channel_id, binding)
         _teams.store_secret(home, channel_id, secret)
-        if previous != binding:
+        if previous is not None and previous != binding:
             _teams.write_binding(home, channel_id, binding)
     del secret
     publish(binding)

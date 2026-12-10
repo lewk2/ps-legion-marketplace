@@ -150,7 +150,7 @@ def plan(
         uv = _uv_tool.find_uv()
         enabled_teams = teams and uv is not None and _uv_tool.installed_teams(uv, require_support=True)
         agents = [agent for agent in settings.agents if _targets.is_host_account(settings, agent)]
-        pending_plugin = _setup_steps(changes, home, catalog.tools, agents, origin, roots)
+        pending_plugin = _setup_steps(changes, home, catalog, agents, origin, roots)
         if teams and not agents:
             for entry in catalog.tools:
                 stock = _targets.outlander(home, entry)
@@ -726,7 +726,7 @@ def _install_cli(home: Path, entry: CatalogTool, say: Say) -> str:
 def _setup_steps(
     changes: Plan,
     home: Path,
-    entries: list[CatalogTool],
+    catalog: ToolsCatalog,
     agents: list[Agent],
     source: _plugins.Source,
     roots: list[Copy],
@@ -736,12 +736,11 @@ def _setup_steps(
         changes.steps.append(Step(f"Create settings in {file}", "settings", file.parent, partial(_initialize_settings, home)))
     _notes_step(changes, home)
 
-    by_tool = {entry.id: entry for entry in entries}
     missing_tools: set[str] = set()
     pending_plugin = False
     seen: set[tuple[str, str]] = set()
     for agent in agents:
-        entry = by_tool[agent.tool]
+        entry = catalog_tool(catalog, agent.tool)
         key = agent.tool, _targets.folder_key(_targets.account_folder(home, agent))
         if key in seen:
             continue

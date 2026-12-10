@@ -183,7 +183,7 @@ If CLI installation fails or needs a new terminal, retry the add when the tool i
 Install, update, uninstall, setup and `legion account add` show their plans and ask `Apply? [y/N]` once when the plan needs approval. Answer `y` in the terminal or pipe a yes into the command. Pressing Enter or closing input declines. Use `--yes` when you have already approved the plan. Update ends with one result line. The other commands show target results in a table.
 
 - **After a version change.** Launching the overseer, requesting text status, running setup or adding an account checks for pending work. A Finish plan appears only when needed. It applies steps needing no new approval (such as restoring notes) and directs you to `legion setup` for the rest.
-- **What setup checks.** Recorded accounts need a registered marketplace and enabled Legion plugin. The plan shows prerequisite repairs on the `cli` line, including a Node.js executable on PATH that cannot run. A completed plan prints `Nothing to do.` With `legion --home <home> setup`, generated commands carry that home.
+- **What setup checks.** Recorded accounts need a registered marketplace and enabled Legion plugin. The plan shows prerequisite repairs on the `cli` line, including a Node.js executable on PATH that cannot run. A completed plan prints `Nothing to do.` With `legion --home <home> setup`, generated commands carry that home. Setup reports an unknown tool if the selected catalog has no entry for a local account's tool. The automatic first-run check reports this error on stderr and continues the launch.
 - **Version record.** A successful check records `~/.legion/version`, including during setup when refreshing the command creates the runtime directory. On failure Legion reports the error to stderr, continues the command and retries on the next eligible invocation.
 
 #### Command installation and PATH
@@ -430,27 +430,15 @@ On first assignment, Legion offers console-only or Telegram pairing if the Guard
 
 ### Pairing and repairing Teams
 
-Preview the optional dependencies with `legion setup --teams` and approve before applying. Sign in to Teams Developer Portal as yourself, create a Teams-managed bot with its own Entra app registration, and upload the validated personal app package to Teams. Socket mode is a Microsoft public preview used here for private deployment. Your tenant admin may need to enable custom app upload and installation. [Teams installation guide](../plugins/legion/skills/legion-teams/references/install.md)
+Preview the Teams dependencies with `legion setup --teams`. The installation guide covers the personal Teams app, socket-mode bot and Claude organization policy. [Teams installation guide](../plugins/legion/skills/legion-teams/references/install.md)
 
-Close the Guardian's session. From the repository terminal, run `legion --pair <id> --kind teams`. Add `--guardian <g>` to select an existing Guardian for an unassigned repository. A new pairing needs a Guardian with no channel and an unused lowercase channel ID. Use the original ID and Guardian to repair a binding or rotate the secret.
-
-Enter the bot client ID, tenant ID and client secret at the hidden prompts. Legion shows a single-use code like `ABCDE-FGHJK` in the console. Send the code exactly as shown, including the hyphen, in a personal Teams message to the bot within two minutes. Check the displayed chat and Entra sender and enter `y` to save. Legion verifies the bot credential and saves the destination from that message. Repeat the exchange to repair a missing binding, verify a changed identity or conversation, or rotate the secret. If pairing crashes while saving, re-pair once with the Guardian stopped. If an updated interpreter loses vault access, restore access to the OS vault and re-pair while the Guardian is stopped. [Teams connection steps](../plugins/legion/skills/legion-teams/references/connect.md)
-
-`legion channel remove --id <id>` also clears the saved binding and vault entries left by an interrupted Teams pairing, even before the channel is registered.
+Close the Guardian's session and run `legion --pair <id> --kind teams` from the repository to pair, repair or rotate a secret. Use `legion channel remove --id <id>` to remove a channel, including the saved state from an interrupted pairing. [Teams pairing and repair steps](../plugins/legion/skills/legion-teams/references/connect.md)
 
 ### Teams channel admission
 
-A Teams binding uses a local Codex account and the optional dependencies from `legion setup --teams`. Run `legion channel check --kind teams --account <account>` to check its binding and OS vault. Passive `legion status` shows the binding, installed dependencies, receiver liveness and socket readiness. It leaves the vault unchecked.
+Run `legion channel check --kind teams --account <account>` for an active check or `legion status` for passive status. Open the channel with `legion --account <account> --channel <id>` using a local Claude or Codex subscription account. Legion reminds Claude users to check channel registration in the MCP log. A ready socket means the bot is connected. Claude delivery also requires registration under the organization's policy. [Teams diagnostics](../plugins/legion/skills/legion-teams/references/connect.md#check-and-open-the-channel)
 
-The launcher starts console-only with an explanation if Teams is unavailable or the selected local account does not support Teams. The next eligible launch retries the current binding. A Windows Terminal tab rechecks readiness and the binding before starting the client.
-
-The Teams receiver opens outbound sockets and delivers text from the verified sender in the bound personal chat to the repository inbox. It nudges the Codex thread holding the repository lease. The terminal shows starting while the child process claims the channel and opens the socket. During a temporary socket drop, the receiver reports disconnected while the SDK reconnects, then reports ready again. Status shows starting for a live claim without a readiness record and stale when a record cannot be matched to the active launch and receiver process.
-
-The Teams receiver stops with the Codex session. Losing authorization or the receiver claim also stops it. If vault access fails between admission and receiver startup, or the SDK reports a terminal authorization failure, the receiver refuses and Legion stops retrying. For receiver diagnostics, check `bridge.err` in `~/.legion/channels/teams/<id>/`. If Teams rejects the bot credentials, close the Guardian's session, repair the channel with `legion --pair <id> --kind teams`, then reopen the session. For a vault access failure, restore access before reopening the session.
-
-From the active Codex Guardian, pipe UTF-8 text to `legion teams send --channel <id>` using the connected channel ID from the hook. Interactive terminal input produces a usage error. The command uses the verified personal chat and exits 0 only when Teams returns an activity ID. The repository inbox reserves `--from teams` and `--from telegram` for its bridges. [Teams sending guide](../plugins/legion/skills/legion-teams/references/send.md)
-
-Teams uses macOS Keychain, Windows Credential Locker or an unlocked Linux Secret Service. Legion stores the client secret in the OS vault and the verified routing identifiers in an owner-only binding file. Windows and Linux vaults have unit-test coverage. Live vault verification covers macOS. Removing a Teams channel with `legion channel remove` or purging Legion with `legion uninstall --purge` also deletes its saved credentials. If the vault dependency is missing or the platform has no supported vault, removal continues and names the service and entry to delete in the OS vault. If the vault is temporarily unavailable, restore access and retry the command.
+Claude replies with the `reply` tool and Codex reads Teams messages in the repository inbox. Either Guardian can pipe a reply to `legion teams send --channel <id>` from the active repository. [Teams sending guide](../plugins/legion/skills/legion-teams/references/send.md)
 
 ### Telegram command menu
 
@@ -464,7 +452,7 @@ Run `legion status` to find bot token files in tool-default channel folders. A s
 
 - Launch refuses a bot folder missing its token or naming a live receiver for either tool. The refusal names the file and next action. Console-only sessions, members, direct account runs, probes and inbox nudges use `~/.legion/channels/telegram/.none`. Keep it empty.
 - Codex waits five seconds before retrying a crashed bridge, with up to five restarts in any rolling ten minutes. The terminal warns once when retries run out.
-- Claude warns once in the terminal and connected Telegram chat if the receiver fails to start within 60 seconds or the session stays open three seconds after the receiver exits. Close and reopen the session to reconnect.
+- For Telegram on Claude, Legion warns once in the terminal and connected chat if the receiver fails to start within 60 seconds or the session stays open three seconds after the receiver exits. Close and reopen the session to reconnect.
 
 Claude sessions can download incoming Telegram audio to a file. The Codex inbox receives text or captions only. Both the Claude plugin and Legion sender send audio as a document. [Telegram audio](../plugins/legion/skills/legion-telegram/references/send.md#audio-in-and-out)
 
@@ -807,7 +795,7 @@ The overseer explains both ways when asked and acts only after the owner's yes.
 | `legion-member` | The working agent's contract and report |
 | `legion-knowledge` | Consult and grow the cross-project wiki |
 | `legion-telegram` | Set up Telegram and use it to send and receive messages |
-| `legion-teams` | Set up Teams and reply from a Codex Guardian |
+| `legion-teams` | Set up or repair Teams and reply from a Claude or Codex Guardian |
 | `legion-voice` | Recommend offline voice recognition and spoken replies |
 | `legion-claude`, `legion-codex`, `legion-copilot` | Run each CLI, check its limits, add or rename accounts |
 

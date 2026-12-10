@@ -186,7 +186,7 @@ def _default_channel(settings: PersonalisationSettings, agent: Agent, guardian: 
 def _unsupported_teams(settings: PersonalisationSettings, agent: Agent, guardian: str) -> str | None:
     row = next((channel for channel in settings.channels if channel.guardian == guardian and channel.kind == "teams"), None)
     if row is not None and (agent.provider is not None or agent.tool not in _channel._descriptor("teams").launch):
-        return f"Teams channel {row.id} needs a local Codex account"
+        return f"Teams channel {row.id} needs a local Claude or Codex subscription account"
     return None
 
 
@@ -225,7 +225,6 @@ def _launch(
     tool = get_tool(agent.tool)
     full_home = str(_home.full_path(home))
     launch = Launch(account=agent.id, tool=agent.tool, home=full_home, arguments=[], guardian=guardian, environment={"LEGION_HOME": full_home}, pairing=pairing)
-    channel_args: list[str] = []
     if channels and agent.provider is not None:
         raise OverseerError(f"account '{agent.id}' runs through Foundry: channels are not available on third-party providers")
     for channel_id in dict.fromkeys(channels):
@@ -234,18 +233,23 @@ def _launch(
         if agent.tool not in descriptor.launch:
             raise OverseerError(f"channel '{binding.id}' does not support tool '{agent.tool}'")
         launch.channels[binding.kind] = binding.id
-        channel_args.extend(descriptor.launch[agent.tool])
-    if pairing is not None:
-        channel_args.extend(_channel._descriptor(pairing[0]).launch["claude"])
     if resume:
         launch.arguments.extend(_resume_arguments(agent.tool, session))
     elif agent.tool == "claude" and session:
         launch.arguments.extend(["--session-id", session])
-    launch.arguments.extend([*arguments, *channel_args, *tool.overseer_args])
-    if agent.tool == "claude" and "--channels" in launch.arguments:
-        launch.arguments.append("--")
-    launch.arguments.append("continue as the overseer")
+    launch.arguments.extend([*arguments, *tool.overseer_args, "continue as the overseer"])
     return launch
+
+
+def _admitted_arguments(launch: Launch, tool: str) -> list[str]:
+    kinds = [launch.pairing[0]] if launch.pairing is not None else launch.channels
+    channel_args = [argument for kind in kinds for argument in _channel._descriptor(kind).launch[tool]]
+    if not channel_args:
+        return launch.arguments
+    if tool == "claude" and "--channels" in channel_args:
+        channel_args.append("--")
+    # The prepared overseer prompt is the final word. Insert the managed suffix before it.
+    return [*launch.arguments[:-1], *channel_args, *launch.arguments[-1:]]
 
 
 def _token_path(folder: Path, state: ChannelState, home: Path) -> Path:
@@ -371,7 +375,7 @@ def stop_bridge(process: subprocess.Popen[bytes], folder: Path, home: Path, *, k
 
 def _wait_for_bridge(process: subprocess.Popen[bytes], launch: Launch, home: Path, stopping: Callable[[], bool], wait: Callable[[float], bool]) -> int:
     channel = launch.channels.get("teams")
-    socket: _teams.HealthState | None = None
+    report = _receivers.teams_socket_reporter(channel, time.monotonic) if channel is not None else None
     claim_seen = False
     while not stopping():
         if (code := process.poll()) is not None:
@@ -382,14 +386,12 @@ def _wait_for_bridge(process: subprocess.Popen[bytes], launch: Launch, home: Pat
                     details += f" If Teams rejected the bot credentials, close the Guardian session and repair the channel with legion --pair {channel} --kind teams"
                 click.echo(f"Teams receiver for channel {channel}: process {reason}. {details}", err=True)
             return code
-        if channel is not None:
+        if channel is not None and report is not None:
             claimed, state = _teams.receiver_status(home, channel, launch.launch_id, pid=process.pid)
             claim_seen = claim_seen or claimed
             if state == "stopped" and not claim_seen:
                 state = "starting"
-            if state != socket:
-                click.echo(f"Teams receiver for channel {channel}: process running, socket {state}", err=True)
-                socket = state
+            report(state)
         wait(_receivers.POLL_INTERVAL)
     return _bridge.STOPPED
 
@@ -455,11 +457,16 @@ def _start_receivers(launch: Launch, repo: Path, home: Path, settings: Personali
             return
         pid_file = folder / filename
         telegram_target = _owned_channel(settings, channel, launch.guardian).target if kind == "telegram" else None
+        if kind == "teams":
+            click.echo("Teams on Claude: look for 'Channel notifications registered' in Claude's MCP log for the Legion Teams server before sending a DM", err=True)
 
         def stopping() -> bool:
             return stop.is_set() or _stop_event.stop_raised(home, pid=os.getpid())
 
         def watch() -> None:
+            if kind == "teams":
+                _receivers.watch_teams_receiver(pid_file, channel, launch.launch_id, launch.account, stopping, wait=stop.wait, clock=time.monotonic, home=home)
+                return
             failed = _receivers.watch_receiver(pid_file, stopping, wait=stop.wait, clock=time.monotonic, home=home)
             if failed and not stopping():
                 click.echo(f"{kind} receiver for channel {channel} stopped; close and reopen this session", err=True)
@@ -563,9 +570,9 @@ def _claim_repository(repo: Path, home: Path, guardian: str, *, assign: bool, pr
         _home.create_guardian(home, guardian, profile)
 
 
-def _pairing_descriptor(kind: str) -> tuple[ChannelDescriptor, ChannelState]:
+def _file_pairing_descriptor(kind: str) -> tuple[ChannelDescriptor, ChannelState]:
     descriptor = _channel._descriptor(kind)
-    state = (descriptor.state or {}).get("codex" if kind == "teams" else "claude")
+    state = (descriptor.state or {}).get("claude")
     if state is None:
         raise OverseerError(f"{kind} does not support pairing")
     return descriptor, state
@@ -616,7 +623,7 @@ def _hold_pairing(home: Path, channel: str, descriptor: ChannelDescriptor, lock:
 def _admit_pairing(settings: PersonalisationSettings, agent: Agent, home: Path, guardian: str, kind: str, channel: str, registration: ExitStack) -> tuple[Path, bool]:
     _check_pairing_agent(agent)
     _check_pairing_rows(settings, channel, guardian)
-    descriptor, state = _pairing_descriptor(kind)
+    descriptor, state = _file_pairing_descriptor(kind)
     token, lock = _pairing_paths(home, state, channel)
     if token is None:
         raise OverseerError(f"{kind} does not support Claude pairing")
@@ -684,6 +691,7 @@ def start_launch(repo: Path, launch: Launch, *, in_place: bool = False, pairing_
                         folders[kind] = token.parent
                     else:
                         needs_token = token
+                arguments = _admitted_arguments(launch, agent.tool)
                 if launch.setup_project:
                     _prepare_repository(repo)
             if needs_token is not None:
@@ -705,7 +713,7 @@ def start_launch(repo: Path, launch: Launch, *, in_place: bool = False, pairing_
 
             code = run_account(
                 launch.account,
-                launch.arguments,
+                arguments,
                 home,
                 cwd=repo,
                 environment=_environment(launch),
@@ -754,11 +762,11 @@ def _project_needs_setup(repo: Path) -> bool:
 def _pairing_state(settings: PersonalisationSettings, pair: str, kind: str, home: Path) -> None:
     if not re.fullmatch(NAME_PATTERN, pair):
         raise OverseerError(f"id '{pair}' must match ^{NAME_PATTERN}$")
-    _, state = _pairing_descriptor(kind)
+    state = _file_pairing_descriptor(kind)[1] if kind != "teams" else None
     if not interactive():
         raise OverseerError("pairing requires an interactive terminal")
     _check_pairing_rows(settings, pair, None, kind)
-    if kind != "teams":
+    if state is not None:
         _pairing_paths(home, state, pair)
 
 

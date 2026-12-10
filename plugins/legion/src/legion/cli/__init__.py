@@ -594,7 +594,15 @@ def teams_bridge(context: click.Context, channel: str, repo: Path, launch_id: st
     context.exit(_teams.bridge(channel, repo, launch_id, home=context.obj))
 
 
-@teams.command("send", help="Send a message to the verified Teams chat from its active Codex Guardian. Reads UTF-8 text from standard input.")
+@teams.command("channel", help="Internal Claude channel for verified Teams messages")
+@click.pass_context
+def teams_channel(context: click.Context) -> None:
+    from legion.mcp.teams_channel import main as serve
+
+    context.exit(serve(context.meta["session_home"]))
+
+
+@teams.command("send", help="Send a message to the verified Teams chat from its active Claude or Codex Guardian. Reads UTF-8 text from standard input.")
 @click.option("--channel", required=True, help="The connected Teams channel ID.")
 @click.pass_context
 def teams_send(context: click.Context, channel: str) -> None:
@@ -606,7 +614,7 @@ def teams_send(context: click.Context, channel: str) -> None:
         raise click.UsageError("Pipe the message text to legion teams send on standard input.")
     launch_id = os.environ.get(LAUNCH_ID, "")
     if not launch_id or _run.is_member(os.environ):
-        raise click.ClickException("Teams send requires an active Codex Guardian")
+        raise click.ClickException("Teams send requires an active Claude or Codex Guardian")
     launch = (_home.find_repo_root(Path.cwd()), launch_id)
     try:
         text = sys.stdin.buffer.read().decode("utf-8")

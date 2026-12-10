@@ -9,7 +9,13 @@ import psutil
 import pytest
 
 from legion.services.channels import _bridge
-from legion.services.channels._receivers import supervise_bridge, watch_receiver
+from legion.services.channels._teams import HealthState
+from legion.services.channels._receivers import (
+    SOCKET_GRACE,
+    supervise_bridge,
+    teams_socket_reporter,
+    watch_receiver,
+)
 
 
 class Clock:
@@ -155,3 +161,25 @@ def test_file_gone_while_the_receiver_lives_does_not_warn(tmp_path: Path, receiv
 
     assert not watch_receiver(pid_file, stop.is_set, wait=wait, clock=clock.time, home=tmp_path)
     assert receiver.poll() is None
+
+
+def test_teams_socket_reporter_prints_ready_and_long_outages_only(capsys: pytest.CaptureFixture[str]) -> None:
+    clock = [0.0]
+    report = teams_socket_reporter("main", lambda: clock[0])
+    outage = 20 + SOCKET_GRACE
+    timeline: list[tuple[float, HealthState]] = [
+        (0, "starting"),
+        (1, "ready"),
+        (5, "disconnected"),
+        (6, "ready"),
+        (10, "stale"),
+        (11, "ready"),
+        (20, "disconnected"),
+        (outage, "disconnected"),
+        (outage + 5, "ready"),
+    ]
+    for clock[0], state in timeline:
+        report(state)
+
+    prefix = "Teams receiver for channel main: process running, socket "
+    assert capsys.readouterr().err.splitlines() == [prefix + "ready", prefix + "disconnected", prefix + "ready"]

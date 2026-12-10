@@ -23,3 +23,9 @@ The overseer never ends a turn on a promised result unless a background command 
 ## Dispatch plan
 
 `plan.py` in this skill folder holds the words of a Claude member run. Legion runs it with `python -I`, the request JSON `{brief, report, worktree, model, resume}` on stdin (absolute paths) and the worktree as working folder, and reads `{args, stdin, fallback}` from stdout. It uses the standard library only, never starts the tool and never sees credentials; bad input exits nonzero with one stderr line. Change the run's arguments there and in `tests/python/legion/test_dispatch_plans.py`.
+
+## Optional local channel test
+
+1. In a scratch project, register a local test MCP server named `teams-spike` in `.mcp.json`. Give it the `claude/channel` capability and a trigger in another terminal that emits `notifications/claude/channel` with synthetic text in `params.content`. Have its `reply` tool take `text` and record each call at a fixed local target. Keep real chats and bot credentials out of the test. [Claude's channel test guide](https://code.claude.com/docs/en/channels-reference#test-during-the-research-preview)
+2. In the scratch project, run `claude --dangerously-load-development-channels server:teams-spike` interactively. Accept the local development prompt and confirm the startup notice names the scratch server. The development flag is for this local test and still requires channels to be enabled by organization policy where applicable.
+3. Let Claude go idle. Inject the event with a request for a known reply from another terminal. Leave the Claude console idle and verify the event renders and the expected `reply` call reaches the fixed target within 30 seconds. Record the time and call count. Close the session and remove the scratch configuration after the test.

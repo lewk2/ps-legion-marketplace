@@ -1,8 +1,15 @@
 {
   "schemaVersion": 1,
   "id": "teams",
-  "launch": {"codex": []},
+  "launch": {"claude": ["--channels", "plugin:legion@ps-legion-marketplace"], "codex": []},
   "state": {
+    "claude": {
+      "variable": "LEGION_TEAMS_STATE_DIR",
+      "folder": "channels/teams",
+      "remove": [],
+      "credential": "os-vault",
+      "setup": "check the Teams binding and OS vault with legion channel check --kind teams --account <id>"
+    },
     "codex": {
       "variable": "LEGION_TEAMS_STATE_DIR",
       "folder": "channels/teams",
@@ -11,5 +18,5 @@
       "setup": "check the Teams binding and OS vault with legion channel check --kind teams --account <id>"
     }
   },
-  "receiverPidFiles": {"codex": "bridge.pid"}
+  "receiverPidFiles": {"claude": "bot.pid", "codex": "bridge.pid"}
 }

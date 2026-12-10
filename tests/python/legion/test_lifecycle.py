@@ -36,13 +36,13 @@ from fake_cli import (
     plugin_root,
     write_shim,
 )
-from launcher_fakes import agent, only_on_path
+from launcher_fakes import agent, only_on_path, recording_cli
 from legion.cli import main
 from legion.core import _process, _stop_event
 from legion.core._apply import apply
 from legion.core._home import create_guardian
 from legion.core._run import RunResult
-from settings_fakes import settings_for
+from settings_fakes import save_settings, settings_for
 
 from legion.core._settings_models import Agent, Worker
 from legion.services.dispatch import _contained, _journal
@@ -1600,6 +1600,36 @@ def test_first_run_preserves_machine_output(lifecycle: Lifecycle, args: tuple[st
         assert json.loads(result.output)["accounts"] == []
     assert stamp.read_text(encoding="utf-8").strip() == "0.0.1"
     assert not lifecycle.settings.with_name("notes.md").exists()
+
+
+@pytest.fixture
+def account_missing_from_catalog(lifecycle: Lifecycle) -> Path:
+    path = lifecycle.source / "plugins/legion/tools.json"
+    catalog = read_json(path)
+    catalog["tools"] = [tool for tool in catalog["tools"] if tool["id"] != "claude"]
+    path.write_text(json.dumps(catalog), encoding="utf-8")
+    log = lifecycle.home / "launch.json"
+    command = recording_cli(lifecycle.bin_dir, log)
+    save_settings(lifecycle.home, settings_for(agent("claude-a", lifecycle.account("claude"), "claude", command=str(command))))
+    return log
+
+
+@pytest.mark.usefixtures("account_missing_from_catalog")
+def test_setup_plan_reports_an_account_missing_from_the_selected_catalog(lifecycle: Lifecycle) -> None:
+    with pytest.raises(_catalog.CatalogError, match=r"^unknown tool 'claude'$"):
+        _lifecycle.plan(lifecycle.home, "setup", source=lifecycle.source)
+
+
+@pytest.mark.integration
+def test_first_run_reports_unknown_catalog_tool_and_continues_launch(lifecycle: Lifecycle, launch_repo: Path, account_missing_from_catalog: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_catalog, "PLUGIN_ROOT", lifecycle.source / "plugins/legion")
+    monkeypatch.chdir(launch_repo)
+    (lifecycle.home / ".legion/version").write_text("0.0.1\n", encoding="utf-8")
+
+    result = lifecycle.invoke("--account", "claude-a", "--no-channel")
+
+    assert result.stderr == "First-run check: unknown tool 'claude'\n"
+    assert read_json(account_missing_from_catalog)["receipt"]["account"] == "claude-a"
 
 
 @pytest.mark.usefixtures("recorded_tool_commands")

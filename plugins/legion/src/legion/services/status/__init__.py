@@ -272,17 +272,17 @@ def _account_placement(settings: PersonalisationSettings, agent: Agent) -> tuple
 def _guardian_status(home: Path, guardians: list[str]) -> tuple[list[GuardianStatus], dict[tuple[str, str], str]]:
     awake = {guardian: (repo, launch_id) for guardian, repo, launch_id in awake_launches(home)} if guardians else {}
     rows = []
-    codex_channels = {}
+    active_channels = {}
     for guardian in guardians:
         location, launch_id = awake.get(guardian, (None, ""))
         receipt = read_guardian_launch(home, launch_id) if launch_id and owner_path_safe(launch_path(home, launch_id), home) else None
         channel = None
         if receipt is not None and receipt.guardian == guardian and location and same_path(receipt.repo, Path(location)):
             channel = receipt.channel
-            if channel and receipt.lease.tool == "codex":
-                codex_channels[guardian, channel] = launch_id
+            if channel:
+                active_channels[guardian, channel] = launch_id
         rows.append(GuardianStatus(id=guardian, awake_in=location, channel=channel))
-    return rows, codex_channels
+    return rows, active_channels
 
 
 def status(repo: Path, home: Optional[Path] = None) -> StatusReport:
@@ -338,7 +338,7 @@ def status(repo: Path, home: Optional[Path] = None) -> StatusReport:
             repository = repository.model_copy(update={"guardian": read_guardian(repo, home)})
         except (OSError, RepositoryError) as error:
             warnings.append(str(error))
-    guardian_status, codex_channels = _guardian_status(home, guardians)
+    guardian_status, active_channels = _guardian_status(home, guardians)
     dispatch_repo = repo
     if shutil.which("git") is not None:
         with suppress(OSError, RepositoryError):
@@ -348,7 +348,7 @@ def status(repo: Path, home: Optional[Path] = None) -> StatusReport:
         settings=settings_state,
         accounts=accounts,
         outlanders=outlanders,
-        channels=[_channel_status(home, channel, codex_channels.get((channel.guardian, channel.id))) for channel in settings.channels] if settings else [],
+        channels=[_channel_status(home, channel, active_channels.get((channel.guardian, channel.id))) for channel in settings.channels] if settings else [],
         guardians=guardian_status,
         repository=repository,
         knowledge=KnowledgeStatus(

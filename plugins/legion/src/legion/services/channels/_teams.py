@@ -29,17 +29,15 @@ from legion.core import (
     _home,
     _run,
     _settings_io,
-    _stop_event,
 )
 from legion.core._atomic_write import atomic_write_bytes
-from legion.core._launch_record import launch_path, read_guardian_launch
+from legion.core._launch_record import GuardianLaunch
 from legion.core._settings_models import (
     NAME_PATTERN,
     Channel,
     ChannelDescriptor,
     SchemaVersion,
     SettingsModel,
-    resolve_worker,
 )
 from legion.core._validate import load_descriptors
 from legion.services.channels import _bridge, _inbox
@@ -55,7 +53,8 @@ _RECENT_ACTIVITIES = 1024
 _LAUNCH_REFUSAL = "Teams authorization failed for the active launch"
 
 type Reply = Callable[[str], Awaitable[None]]
-type OnText = Callable[[str, Reply], Awaitable[None] | None]
+type OnText = Callable[[str], Awaitable[None] | None]
+type OnClaim = Callable[[Callable[[], None]], Awaitable[None]]
 type HealthState = Literal["starting", "ready", "disconnected", "stale", "stopped"]
 
 
@@ -444,40 +443,26 @@ def personal_message(activity: Any, tenant_id: str, *, sender_id: str | None = N
     return PersonalMessage(activity_id, sender, chat, text) if text else None
 
 
-def _registered_binding(home: Path, channel_id: str, *, target: str | None = None, guardian: str | None = None) -> tuple[Channel, TeamsBinding]:
-    try:
-        settings = _settings_io.load(home)
-    except (_settings_io.SettingsError, OSError, ValueError):
-        raise TeamsError("Teams authorization failed for channel settings") from None
-    row = next((row for row in settings.channels if row.id == channel_id and row.kind == "teams"), None)
-    if row is None or (target is not None and row.target != target) or (guardian is not None and row.guardian != guardian):
-        raise TeamsError("Teams authorization failed for channel target")
-    try:
-        binding = read_binding(home, row)
-    except TeamsError:
-        raise TeamsError("Teams authorization failed for channel binding") from None
-    return row, binding
+def _launch_refusal(stage: str) -> TeamsError:
+    return TeamsError(f"{_LAUNCH_REFUSAL}: {stage}")
 
 
-def _launch_owner(home: Path, channel_id: str, repo: Path, launch_id: str, tool: str) -> tuple[psutil.Process, str]:
-    if not re.fullmatch(r"[a-f0-9]{32}", launch_id) or _stop_event.stop_raised(home, pid=os.getpid()):
-        raise TeamsError(_LAUNCH_REFUSAL)
-    if not _home.owner_path_safe(launch_path(home, launch_id), home):
-        raise TeamsError(_LAUNCH_REFUSAL)
-    receipt = read_guardian_launch(home, launch_id)
-    if receipt is None or receipt.channel != channel_id:
-        raise TeamsError(_LAUNCH_REFUSAL)
-    account = receipt.lease.account
-    registration = _stop_event.guardian_registration(home, launch_id, account=account)
-    if registration is None:
-        raise TeamsError(_LAUNCH_REFUSAL)
-    process, registered_tool, guardian, registered_repo = registration
-    if registered_tool != tool or receipt.lease.tool != tool or receipt.guardian != guardian or not _home.same_path(receipt.repo, repo) or not _home.same_path(Path(registered_repo), repo):
-        raise TeamsError(_LAUNCH_REFUSAL)
-    settings = _settings_io.load(home)
-    if not any(agent.id == account and agent.tool == tool and agent.provider is None and resolve_worker(settings, agent.worker).kind == "local" for agent in settings.agents):
-        raise TeamsError(_LAUNCH_REFUSAL)
-    return process, guardian
+def _launch_binding(home: Path, channel_id: str, repo: Path, launch_id: str, tool: str | None = None) -> tuple[psutil.Process, GuardianLaunch, TeamsBinding]:
+    try:
+        process, receipt, settings = _bridge.launch_owner(home, launch_id, repo, channel_id, _LAUNCH_REFUSAL, tool=tool)
+    except _bridge.ClaimError as error:
+        raise _launch_refusal(error.stage or "receipt") from None
+    except _settings_io.SettingsError:
+        raise _launch_refusal("account") from None
+    except (OSError, ValueError):
+        raise _launch_refusal("repository") from None
+    row = next((row for row in settings.channels if row.id == channel_id and row.kind == "teams" and row.guardian == receipt.guardian), None)
+    if row is None:
+        raise _launch_refusal("channel row")
+    try:
+        return process, receipt, read_binding(home, row)
+    except (OSError, ValueError):
+        raise _launch_refusal("binding") from None
 
 
 @contextmanager
@@ -563,31 +548,30 @@ def _track_health(
     socket_mode.events.on("reconnected", change_health)
 
 
-async def _receive(
-    app: Any,
-    binding: TeamsBinding,
-    on_text: OnText,
-    require_claim: Callable[[], None],
-    write_health: Callable[[Literal["ready", "disconnected"]], None],
-    *,
-    channel: str,
-) -> None:
+async def _stop_socket(app: Any) -> None:
+    # A client can close stdio while the receiver is already stopping.
+    stop = asyncio.create_task(app.stop())
+    try:
+        with suppress(Exception):
+            await asyncio.shield(stop)
+    except asyncio.CancelledError:
+        with suppress(Exception):
+            await stop
+        raise
+
+
+def _quoted_reply(message: PersonalMessage, text: str) -> Any:
+    # Quote the accepted activity without letting its URL or thread metadata route the reply.
+    if message.activity_id.isascii() and message.activity_id.isdecimal():
+        api = import_module("microsoft_teams.api")
+        return api.MessageActivityInput(text=text).prepend_quote(message.activity_id)
+    quote = "\n".join(f"> {line}" for line in message.text.split("\n"))
+    return f"{quote}\n\n{text}"
+
+
+def _message_handler(binding: TeamsBinding, require_active: Callable[[], None], deliver: Callable[[PersonalMessage], Awaitable[None]]) -> Callable[[Any], Awaitable[None]]:
     recent: set[str] = set()
     order: deque[str] = deque()
-    refusal: TeamsError | None = None
-
-    def require_active(terminal_disconnect: bool = False) -> None:
-        nonlocal refusal
-        if refusal is not None:
-            raise refusal
-        try:
-            if terminal_disconnect:
-                raise TeamsError(f"Teams receiver lost socket authorization. Repair the channel with legion --pair {channel} --kind teams")
-            require_claim()
-        except TeamsError as error:
-            refusal = error
-            start.cancel()
-            raise
 
     async def on_message(context: Any) -> None:
         try:
@@ -601,59 +585,105 @@ async def _receive(
             recent.remove(order.popleft())
         order.append(message.activity_id)
         recent.add(message.activity_id)
+        await deliver(message)
 
-        async def reply(text: str) -> None:
+    return on_message
+
+
+async def _receive(
+    app: Any,
+    binding: TeamsBinding,
+    on_text: OnText,
+    require_claim: Callable[[], None],
+    write_health: Callable[[Literal["ready", "disconnected"]], None],
+    *,
+    channel: str,
+    publish_reply: Callable[[Reply | None], None] | None,
+) -> None:
+    refusal: TeamsError | None = None
+    latest: PersonalMessage | None = None
+    available = False
+
+    def require_active(terminal_disconnect: bool = False) -> None:
+        nonlocal refusal
+        if refusal is not None or not available:
+            raise refusal or TeamsError("Teams receiver is unavailable")
+        try:
+            if terminal_disconnect:
+                raise TeamsError(f"Teams receiver lost socket authorization. Repair the channel with legion --pair {channel} --kind teams")
+            require_claim()
+        except TeamsError as error:
+            refusal = error
+            start.cancel()
+            raise
+
+    async def reply(text: str) -> None:
+        message = latest
+        try:
             require_active()
-            if not text.strip():
-                raise TeamsError("Teams reply requires message text")
-            # Quote the accepted activity without letting its URL or thread metadata route the reply.
-            payload = text
-            if message.activity_id.isascii() and message.activity_id.isdecimal():
-                api = import_module("microsoft_teams.api")
-                payload = api.MessageActivityInput(text=text).prepend_quote(message.activity_id)
-            async with asyncio.timeout(SEND_TIMEOUT):
-                await _send_confirmed(app, binding, payload)
+        except TeamsError:
+            raise TeamsError("Teams receiver is unavailable") from None
 
-        result = on_text(message.text, reply)
+        payload = _quoted_reply(message, text) if message is not None else text
+        async with asyncio.timeout(SEND_TIMEOUT):
+            await _send_confirmed(app, binding, payload)
+
+    async def deliver(message: PersonalMessage) -> None:
+        nonlocal latest
+        latest = message
+        result = on_text(message.text)
         if result is not None:
             await result
 
-    _track_health(app.socket_mode, require_active, write_health)
-    app.on_message(on_message)
-    # Socket Mode dials out and ignores the port. Supplying it bypasses the SDK's PORT fallback.
-    start = asyncio.create_task(app.start(port=3978))
     try:
+        if publish_reply is not None:
+            await app.initialize()
+            require_claim()
+        _track_health(app.socket_mode, require_active, write_health)
+        app.on_message(_message_handler(binding, require_active, deliver))
+        available = True
+        if publish_reply is not None:
+            publish_reply(reply)
+        # Socket Mode dials out and ignores the port. Supplying it bypasses the SDK's PORT fallback.
+        start = asyncio.create_task(app.start(port=3978))
         await start
     except asyncio.CancelledError as error:
         raise (refusal or error) from None
     finally:
-        with suppress(Exception):
-            await app.stop()
+        available = False
+        if publish_reply is not None:
+            publish_reply(None)
+        await _stop_socket(app)
     # The SDK can handle cancellation and return from start normally.
     if refusal is not None:
         raise refusal
 
 
 # Run a socket only for the live owner of the channel.
-async def run(channel: str, repo: Path, launch_id: str, on_text: OnText, *, tool: str = "codex", home: Path | None = None) -> int:
+async def run(
+    channel: str,
+    repo: Path,
+    launch_id: str,
+    on_text: OnText,
+    *,
+    tool: str = "codex",
+    home: Path | None = None,
+    on_claim: OnClaim | None = None,
+    publish_reply: Callable[[Reply | None], None] | None = None,
+) -> int:
     root = _home.legion_home(home)
     repo = _home.resolve_directory(repo)
     pid_file = None
     stage, failed = "launch or PID claim", _bridge.REFUSED
 
     try:
-        owner = _launch_owner(root, channel, repo, launch_id, tool)
-        row, binding = _registered_binding(root, channel, guardian=owner[1])
+        owner = _launch_binding(root, channel, repo, launch_id, tool)
+        binding = owner[2]
 
         def require_owner() -> None:
-            try:
-                if _launch_owner(root, channel, repo, launch_id, tool) == owner:
-                    _, current = _registered_binding(root, channel, target=row.target, guardian=row.guardian)
-                    if current == binding:
-                        return
-            except (_settings_io.SettingsError, TeamsError, OSError, ValueError):
-                pass
-            raise TeamsError(_LAUNCH_REFUSAL)
+            current = _launch_binding(root, channel, repo, launch_id, tool)
+            if current != owner:
+                raise _launch_refusal("registration" if current[:2] != owner[:2] else "binding")
 
         pid_file = claim_receiver(root, channel, tool, require_owner)
         if pid_file is None:
@@ -669,6 +699,8 @@ async def run(channel: str, repo: Path, launch_id: str, on_text: OnText, *, tool
                 pass
             raise TeamsError("Teams receiver authorization failed for the PID claim")
 
+        if on_claim is not None:
+            await on_claim(require_claim)
         require_claim()
         stage = "vault check"
         secret = read_secret(root, channel)
@@ -680,7 +712,15 @@ async def run(channel: str, repo: Path, launch_id: str, on_text: OnText, *, tool
                 del secret
             require_claim()
             path = pid_file.parent / _HEALTH_FILE
-            await _receive(app, binding, on_text, require_claim, lambda state: _write_health(path, root, launch_id, state), channel=channel)
+            await _receive(
+                app,
+                binding,
+                on_text,
+                require_claim,
+                lambda state: _write_health(path, root, launch_id, state),
+                channel=channel,
+                publish_reply=publish_reply,
+            )
         return _bridge.STOPPED
     except TeamsError as error:
         print(error, file=sys.stderr)
@@ -697,7 +737,7 @@ def bridge(channel: str, repo: Path, launch_id: str, *, home: Path | None = None
     root = _home.legion_home(home)
     repo = _home.resolve_directory(repo)
 
-    def deliver(text: str, _reply: Reply) -> None:
+    def deliver(text: str) -> None:
         _inbox.send(repo, "teams", text, home=root)
 
     try:
@@ -707,8 +747,11 @@ def bridge(channel: str, repo: Path, launch_id: str, *, home: Path | None = None
 
 
 async def _send(home: Path, channel: str, text: str, launch: tuple[Path, str]) -> None:
-    owner = _launch_owner(home, channel, *launch, "codex")
-    row, binding = _registered_binding(home, channel, guardian=owner[1])
+    owner = _launch_binding(home, channel, *launch)
+    _, receipt, binding = owner
+    tool = receipt.lease.tool
+    if not any(item.id == "teams" and tool in item.launch for item in load_descriptors(ChannelDescriptor, "channel.json")):
+        raise _launch_refusal("account")
     secret = _read_send_secret(home, channel)
     with quiet_sdk():
         try:
@@ -717,11 +760,12 @@ async def _send(home: Path, channel: str, text: str, launch: tuple[Path, str]) -
             del secret
         async with asyncio.timeout(SEND_TIMEOUT):
             await app.initialize()
-            if _launch_owner(home, channel, *launch, "codex") != owner:
-                raise TeamsError("Teams send authorization changed for the active launch")
-            _, current = _registered_binding(home, channel, target=row.target, guardian=row.guardian)
-            if current != binding:
-                raise TeamsError("Teams send authorization changed for channel binding")
+            try:
+                current = _launch_binding(home, channel, *launch, tool)
+            except TeamsError:
+                current = None
+            if current != owner:
+                raise _launch_refusal("changed during send")
             await _send_confirmed(app, binding, text)
 
 

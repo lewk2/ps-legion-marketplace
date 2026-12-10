@@ -146,8 +146,12 @@ def test_all_hosts_register_same_installed_command() -> None:
     codex = json.loads((root / ".codex-plugin/mcp.json").read_text(encoding="utf-8"))
     shared = config["mcpServers"]["legion"]
     assert codex["mcpServers"] == {"legion": {"command": shared["command"], "args": shared["args"], "env_vars": ["LEGION_ROLE", "LEGION_TASK"]}}
-    # Claude discovers the root .mcp.json automatically. No host user configuration is written.
-    assert (root / ".claude-plugin/plugin.json").is_file()
+    # Claude discovers the strategy server from the root and its channel from the manifest.
+    claude = json.loads((root / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
+    assert claude["mcpServers"] == {
+        "teams": {"type": "stdio", "command": "legion", "args": ["teams", "channel"], "env": {name: f"${{{name}:-}}" for name in ("LEGION_HOME", "LEGION_LAUNCH_ID", "LEGION_ROLE", "LEGION_TASK")}}
+    }
+    assert claude["channels"] == [{"server": "teams", "displayName": "Teams"}]
     member = (root / "skills/legion-member/SKILL.md").read_text(encoding="utf-8")
     assert "Never use Legion's MCP tools" in member
     claude_run = (root / "skills/legion-claude/references/run.md").read_text(encoding="utf-8")

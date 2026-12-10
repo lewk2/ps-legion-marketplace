@@ -7,9 +7,12 @@ from typing import Any, Optional
 
 import pytest
 from cli_runner import run as cli
+from settings_fakes import save_settings
 
+from legion.core import _settings_io
 from legion.core._home import run_folder
 from legion.core._launch_record import launch_path, publish_launch
+from legion.core._settings_models import Agent, Provider, Worker
 from legion.services.channels import _bridge, _telegram
 from legion.services.channels._telegram import TelegramError, parse_updates
 
@@ -28,7 +31,13 @@ def own_launch(home: Path, repo: Path, *, pid: int | None = None, tool: str = "c
     settings = home / ".legion/configuration/personalisation.json"
     settings.parent.mkdir(parents=True, exist_ok=True)
     settings.write_text(
-        '{"schemaVersion":1,"agents":[],"channels":[{"id":"main","kind":"telegram","target":"42","guardian":"fixture"}]}',
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "agents": [{"id": "account-a", "tool": tool, "configDir": str(home / "client")}],
+                "channels": [{"id": "main", "kind": "telegram", "target": "42", "guardian": "fixture"}],
+            }
+        ),
         encoding="utf-8",
     )
     registration = write_registration(home, repo, os.getpid() if pid is None else pid, tool, guardian)
@@ -58,6 +67,30 @@ def test_bridge_refuses_missing_dead_wrong_tool_wrong_repo_foreign_guardian_or_c
     assert cli(bridge_words(tmp_path, tmp_path)) == 5
     assert "does not own channel 'main'" in capsys.readouterr().err
     assert not (tmp_path / ".legion/channels").exists()
+
+
+@pytest.mark.parametrize("change", ["removed", "tool", "foundry", "ssh", "container"])
+def test_telegram_bridge_requires_configured_local_subscription(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], change: str) -> None:
+    own_launch(tmp_path, tmp_path)
+    settings = _settings_io.load(tmp_path)
+    agent = settings.agents[0]
+    if change == "removed":
+        settings.agents.clear()
+    elif change == "tool":
+        agent.tool = "claude"
+    elif change == "foundry":
+        agent.provider = Provider.model_validate({"kind": "foundry", "endpoint": "https://example.invalid", "default": "a", "deployments": [{"name": "a"}]})
+    elif change == "ssh":
+        settings.workers = [Worker(id="fixture-worker", identity="b" * 32)]
+        settings.agents = [Agent.model_validate({"id": agent.id, "tool": agent.tool, "worker": "fixture-worker"})]
+    else:
+        agent.worker = "container"
+    save_settings(tmp_path, settings)
+    monkeypatch.setattr(_telegram, "call_bot", lambda *_: pytest.fail("refused launch tried polling"))
+
+    # With no token file, reaching the token reader would report a missing token instead.
+    assert cli(bridge_words(tmp_path, tmp_path)) == 5
+    assert capsys.readouterr().err == f"telegram: launch {LAUNCH_ID!r} does not own channel 'main' in this repository\n"
 
 
 @pytest.mark.parametrize(("case", "expected"), [("bot.pid", 3), ("bridge.pid", 3), ("unreadable", 5), (409, 3), (401, 4)])

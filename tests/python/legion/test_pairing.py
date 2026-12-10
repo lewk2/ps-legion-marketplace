@@ -11,8 +11,10 @@ from pathlib import Path
 import pytest
 from cli_runner import run
 from launcher_fakes import recording_cli
+from teams_fakes import patch_probe, write_teams_binding
 
-from legion.core import _validate
+from legion.core import _settings_io, _validate
+from legion.services.channels import _teams
 
 PROFILE = ".legion/guardians/first/profile.md"
 SETTINGS = ".legion/configuration/personalisation.json"
@@ -481,11 +483,14 @@ def test_fast_start_skips_pairing_for_a_guardian_with_teams(session: tuple[Path,
     data = json.loads(path.read_bytes())
     data["channels"] = [{"id": "chat", "kind": "teams", "target": "fixture-key", "guardian": "first"}]
     path.write_text(json.dumps(data), encoding="utf-8")
+    [row] = _settings_io.load(home).channels
+    write_teams_binding(home, row)
+    patch_probe(monkeypatch, lambda command, **_options: subprocess.CompletedProcess(command, _teams.CheckCode.READY))
     input_text(monkeypatch, "1\ny\n")
     assert run(["--home", str(home), "--account", "claude-a"]) == 0
     output = capsys.readouterr()
     assert "Pair a Telegram channel" not in output.out
-    assert "Teams channel chat needs a local Codex account; starting console only" in output.err
+    assert output.err.splitlines() == ["Teams on Claude: look for 'Channel notifications registered' in Claude's MCP log for the Legion Teams server before sending a DM"]
     child = json.loads(record.read_bytes())
-    assert child["receipt"]["channel"] == ""
+    assert child["receipt"]["channel"] == "chat"
     assert (home / HISTORY).exists()

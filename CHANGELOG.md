@@ -1,5 +1,22 @@
 # Changelog
 
+## [0.39.0](https://github.com/BlackGad/ps-legion-marketplace/compare/v0.38.0...v0.39.0) (2026-12-09)
+
+
+### Features
+
+* **container:** container environments ([#215](https://github.com/BlackGad/ps-legion-marketplace/issues/215)) ([0ebc356](https://github.com/BlackGad/ps-legion-marketplace/commit/0ebc356cca6cb2df072ee1acd93f963495a36c98))
+
+
+### Fixes
+
+* **runs:** stop the macOS run supervisor from spinning the CPU ([#216](https://github.com/BlackGad/ps-legion-marketplace/issues/216)) ([d7a4304](https://github.com/BlackGad/ps-legion-marketplace/commit/d7a43048a99952cea8caa6567ffd864e42bce0b7))
+
+
+### Refactoring
+
+* **dispatch:** one worker entry for every placement ([#213](https://github.com/BlackGad/ps-legion-marketplace/issues/213)) ([8319ee6](https://github.com/BlackGad/ps-legion-marketplace/commit/8319ee6e102e6945ad2cc02658c9fa33cee75983))
+
 ## [0.38.0](https://github.com/BlackGad/ps-legion-marketplace/compare/v0.37.0...v0.38.0) (2026-12-08)
 
 

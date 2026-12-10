@@ -174,10 +174,14 @@ suppress-none-returning = true
 [tool.ruff.lint.per-file-ignores]
 # timeout is the approved MCP argument and bounds the synchronous probe, not an async wait.
 "plugins/legion/src/legion/mcp/server.py" = ["ASYNC109"]
+# Load the optional MCP extra after receipt classification and stdout redirection.
+"plugins/legion/src/legion/mcp/teams_channel.py" = ["PLC0415"]
 "plugins/legion/src/legion/cli/__init__.py" = ["PLC0415"]
 "plugins/legion/src/legion/services/installation/_update.py" = ["PLC0415"]
 "plugins/legion/src/**" = ["S603"]
 "tests/python/**" = ["S603"]
+# The Teams stdio fixture polls a barrier file shared with the parent process.
+"tests/python/legion/teams_mcp_child.py" = ["ASYNC110"]
 
 [tool.pyright]
 typeCheckingMode = "standard"

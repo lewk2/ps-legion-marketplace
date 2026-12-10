@@ -28,8 +28,10 @@ from legion.core._settings_models import (
     resolve_worker,
 )
 from legion.core._validate import load_descriptors
+from legion.services.accounts._accounts import get_tool
 from legion.services.accounts._launchers import nonlocal_refusal
 from legion.services.channels import _bridge, _teams
+from legion.services.lifecycle import _targets
 
 
 class ChannelError(Exception):
@@ -162,13 +164,15 @@ def check(home: Path, kind: str, accounts: list[str]) -> list[str]:
     state = None
     for account in accounts:
         agent = require_agent(settings, account)
-        if state is None:
-            state = states.get(agent.tool)
+        state = state or states.get(agent.tool)
         if agent.tool not in descriptor.launch:
             lines.append(f"{account:<10} not supported ({kind} supports: {', '.join(descriptor.launch)})")
             continue
         if kind == "teams":
             lines.append(f"{account:<10} {'Teams dependencies installed' if _teams.installed() else _teams.MISSING_EXTRA}")
+            if agent.tool == "claude" and agent.provider is None:
+                version = _targets.installed_version(_targets.account_folder(home, agent), get_tool(agent.tool))
+                lines.append(f"{account:<10} {'Legion plugin found' if version else 'Legion plugin not found; run legion setup'}")
             continue
         folder = ready.plugin_folder.get(agent.tool) if ready is not None else None
         if not folder:

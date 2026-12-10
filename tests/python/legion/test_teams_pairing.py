@@ -1,12 +1,11 @@
 import asyncio
+import json
 import logging
 import os
 import re
-import sys
-from importlib.machinery import ModuleSpec
+import shutil
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
-from typing import Any
+from types import SimpleNamespace
 
 import pytest
 from cli_runner import run
@@ -18,10 +17,19 @@ from test_pairing import (
     prepared,
 )
 from test_teams import windows_vault
-from test_teams_transport import FakeApp, activity
-from teams_fakes import patch_probe
+from teams_fakes import (
+    FakeApp,
+    activity,
+    patch_probe,
+    patch_sdk,
+)
 
-from legion.core import _home, _settings_io, _stop_event
+from legion.core import (
+    _home,
+    _settings_io,
+    _stop_event,
+    _validate,
+)
 from legion.core._launch_record import launch_path, publish_launch
 from legion.core._settings_models import Agent, Channel, PersonalisationSettings
 from legion.services.channels import _teams, _teams_pairing
@@ -47,14 +55,7 @@ class Pairing:
         self.interrupt_vault_write = False
         self.app.serve = self.match
 
-        sdk = ModuleType("microsoft_teams.apps")
-        monkeypatch.setattr(sdk, "App", self.app_factory, raising=False)
-        monkeypatch.setattr(sdk, "SocketModeOptions", object, raising=False)
-        sdk.__spec__ = ModuleSpec(sdk.__name__, None)
-        monkeypatch.setitem(sys.modules, sdk.__name__, sdk)
-        cloud = ModuleType("microsoft_teams.api.auth.cloud_environment")
-        monkeypatch.setattr(cloud, "PUBLIC", "public", raising=False)
-        monkeypatch.setitem(sys.modules, cloud.__name__, cloud)
+        patch_sdk(monkeypatch, self.app.configure)
         monkeypatch.setattr(_repository, "git", self.git)
         monkeypatch.setattr(self.vault, "set_password", self.store, raising=False)
         for guardian in ("keeper", "other"):
@@ -69,10 +70,6 @@ class Pairing:
             return str(self.repo) + "\n"
         assert arguments == ("ls-files", "--", ".legion/guardian"), failure
         return ""
-
-    def app_factory(self, **options: Any) -> FakeApp:
-        self.app.options = options
-        return self.app
 
     def store(self, service: str, user: str, secret: str) -> None:
         with FileLock(_home.guardians_lock(self.home), timeout=0):
@@ -155,6 +152,13 @@ def pairing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.Capt
 
 
 def test_pair_teams_without_a_coding_account_or_settings(pairing: Pairing) -> None:
+    plugin = pairing.home.parent / "plugin"
+    shutil.copytree(_validate.PLUGIN_ROOT / "skills", plugin / "skills")
+    path = plugin / "skills/legion-teams/channel.json"
+    descriptor = json.loads(path.read_bytes())
+    del descriptor["state"]
+    path.write_text(json.dumps(descriptor), encoding="utf-8")
+    pairing.monkeypatch.setattr(_validate, "PLUGIN_ROOT", plugin)
     _home.settings_path(pairing.home).unlink()
     assert pairing.command() == 0, pairing.output
     [row] = _settings_io.load(pairing.home).channels
@@ -286,14 +290,14 @@ def test_pairing_cancellation_and_expiry_leave_no_binding(pairing: Pairing, abor
     assert not (_teams.folder(pairing.home, "chat") / "bridge.pid").exists()
 
 
-@pytest.mark.parametrize("problem", ["awake", "receiver", "second-channel", "other-owner", "direct-add"])
+@pytest.mark.parametrize("problem", ["awake", "codex", "claude", "second-channel", "other-owner", "direct-add"])
 def test_pairing_refuses_conflicting_admission(pairing: Pairing, problem: str) -> None:
     if problem == "awake":
         with _stop_event.registered(pairing.home, account=("codex", "codex-a"), launch_id="a" * 32, guardian="keeper", repo=str(pairing.repo)):
             assert pairing.command() == 1
         assert "keeper is awake" in pairing.output
-    elif problem == "receiver":
-        pid = _teams.claim_receiver(pairing.home, "chat", "codex")
+    elif problem in ("codex", "claude"):
+        pid = _teams.claim_receiver(pairing.home, "chat", problem)
         assert pid is not None
         assert pairing.command() == 1
         assert "Teams receiver for channel chat is still running" in pairing.output
@@ -412,6 +416,22 @@ def test_repair_verifies_a_changed_identity_or_missing_chat(pairing: Pairing, ch
     assert list(pairing.vault.values.values()) == ["new-credential"]
 
 
+def test_interrupted_first_vault_write_leaves_a_binding_that_channel_remove_can_clear(pairing: Pairing) -> None:
+    with pairing.monkeypatch.context() as interrupt:
+        interrupt.setattr(pairing, "interrupt_vault_write", True)
+        assert pairing.command() == 1
+        assert "vault write for client secret failed" in pairing.output
+
+    assert not _settings_io.load(pairing.home).channels
+    binding = _teams.binding_at(pairing.home, "chat")
+    assert binding is not None
+    assert binding.conversation_id == "fixture-chat"
+    assert run(["--home", str(pairing.home), "channel", "remove", "--id", "chat"]) == 0
+    assert _teams.binding_at(pairing.home, "chat") is None
+    assert not pairing.vault.values
+    assert pairing.command("new-chat") == 0, pairing.output
+
+
 def test_interrupted_vault_write_can_be_repaired_by_pairing_again(pairing: Pairing) -> None:
     assert pairing.command() == 0
     original = pairing.row
@@ -477,7 +497,7 @@ def test_receiver_only_accepts_the_sender_verified_by_pairing(pairing: Pairing) 
     pairing.app.serve = serve
     received = []
 
-    def deliver(text: str, _reply: _teams.Reply) -> None:
+    def deliver(text: str) -> None:
         received.append(text)
 
     with _stop_event.registered(pairing.home, account=("codex", "codex-a"), launch_id=launch, guardian=row.guardian, repo=str(pairing.repo)):

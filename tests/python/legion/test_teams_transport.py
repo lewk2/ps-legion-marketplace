@@ -12,142 +12,76 @@ from collections.abc import Awaitable, Callable
 from importlib import import_module
 from importlib.metadata import version
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
+import teams_fakes
 from click.testing import CliRunner
 from lease_fakes import write_lease
 from settings_fakes import save_settings
-from teams_fakes import write_teams_binding
+from teams_fakes import (
+    LAUNCH,
+    VAULT_VALUE,
+    FakeApp,
+    activity,
+)
 
 from legion.cli import main
 from legion.core import _home, _settings_io, _stop_event
 from legion.core._launch_record import launch_path, publish_launch
 from legion.core._run import RunResult
-from legion.core._settings_models import Channel, PersonalisationSettings
+from legion.core._settings_models import Channel
 from legion.services.channels import _bridge, _inbox, _teams
 
-LAUNCH = "a" * 32
-VAULT_VALUE = "fixture-secret"
+channel = teams_fakes.channel
+sdk = teams_fakes.sdk
 
 
-@pytest.fixture
-def channel(tmp_path: Path) -> Channel:
-    _home.guardian_profile(tmp_path, "keeper").parent.mkdir(parents=True)
-    _home.guardian_profile(tmp_path, "keeper").write_text("Fixture", encoding="utf-8")
-    settings = PersonalisationSettings.model_validate(
-        {
-            "schemaVersion": 1,
-            "agents": [{"id": "codex-a", "tool": "codex", "configDir": "~/codex"}],
-            "channels": [{"id": "chat", "kind": "teams", "target": "fixture-key", "guardian": "keeper"}],
-        }
-    )
-    with _settings_io.writer(tmp_path, require_existing=False):
-        _settings_io.save_locked(tmp_path, settings)
-    row = settings.channels[0]
-    write_teams_binding(tmp_path, row)
-    publish_launch(launch_path(tmp_path, LAUNCH), "codex", "codex-a", guardian=row.guardian, repo=tmp_path, channel=row.id)
-    return row
-
-
-class FakeApp:
-    def __init__(self, **options: Any) -> None:
-        self.options = options
-        self.handlers: dict[str, Callable[[Any], None]] = {}
-        self.socket_mode = SimpleNamespace(status="idle", events=SimpleNamespace(on=self.handlers.__setitem__))
-        self.message: Callable[[Any], Awaitable[None]]
-        self.calls: list[tuple[Any, ...]] = []
-        self.serve: Callable[[FakeApp], Awaitable[None]] | None = None
-        self.response: object = SimpleNamespace(id="confirmation")
-        self.send_error = False
-
-    def on_message(self, callback: Callable[[Any], Awaitable[None]]) -> None:
-        self.message = callback
-
-    async def start(self, *, port: int) -> None:
-        self.calls.append(("start", port))
-        assert self.serve is not None
-        await self.serve(self)
-
-    async def initialize(self) -> None:
-        self.calls.append(("initialize",))
-
-    async def send(self, conversation_id: str, text: Any) -> object:
-        self.calls.append(("send", conversation_id, text))
-        if self.send_error:
-            logging.getLogger("microsoft_teams.apps").error("fixture data %s", VAULT_VALUE)
-            raise RuntimeError(VAULT_VALUE)
-        return self.response
-
-    async def stop(self) -> None:
-        self.calls.append(("stop",))
-
-
-@pytest.fixture
-def sdk(monkeypatch: pytest.MonkeyPatch) -> FakeApp:
-    app = FakeApp()
-    module = ModuleType("microsoft_teams.apps")
-    monkeypatch.setattr(module, "App", lambda **options: _configure(app, options), raising=False)
-    monkeypatch.setattr(module, "SocketModeOptions", lambda: SimpleNamespace(geos=("amer", "emea", "apac")), raising=False)
-    monkeypatch.setitem(sys.modules, module.__name__, module)
-    cloud = ModuleType("microsoft_teams.api.auth.cloud_environment")
-    monkeypatch.setattr(cloud, "PUBLIC", "public", raising=False)
-    monkeypatch.setitem(sys.modules, cloud.__name__, cloud)
-    monkeypatch.setattr(_teams, "read_secret", lambda _home, _channel: VAULT_VALUE)
-    return app
-
-
-def _configure(app: FakeApp, options: dict[str, Any]) -> FakeApp:
-    app.options = options
-    return app
-
-
-def activity(**overrides: Any) -> SimpleNamespace:
-    return SimpleNamespace(
-        activity=SimpleNamespace(
-            **(
-                {
-                    "type": "message",
-                    "id": "activity-id",
-                    "channel_id": "msteams",
-                    "conversation": SimpleNamespace(id="fixture-conversation", tenant_id="fixture-tenant", conversation_type="personal", is_group=False),
-                    "from_": SimpleNamespace(aad_object_id="fixture-sender"),
-                    "channel_data": None,
-                    "text": "  hello\r\nthere  ",
-                }
-                | overrides
-            )
-        )
-    )
-
-
-def run_receiver(home: Path, row: Channel, callback: _teams.OnText) -> int:
+def run_receiver(home: Path, row: Channel, callback: _teams.OnText, *, publish_reply: Callable[[_teams.Reply | None], None] | None = None) -> int:
     with _stop_event.registered(home, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=row.guardian, repo=str(home)):
-        return asyncio.run(_teams.run(row.id, home, LAUNCH, callback, home=home))
+        return asyncio.run(_teams.run(row.id, home, LAUNCH, callback, home=home, publish_reply=publish_reply))
 
 
 def test_teams_socket_delivers_once_and_keeps_replies_in_the_bound_chat(tmp_path: Path, channel: Channel, sdk: FakeApp) -> None:
-    received = []
+    received: list[str] = []
+    published: list[_teams.Reply | None] = []
 
-    async def deliver(text: str, reply: _teams.Reply) -> None:
-        received.append(text)
-        await reply("reply")
+    unbound = (
+        {"channel_id": "other"},
+        {"type": "event"},
+        {"conversation": SimpleNamespace(id="fixture-conversation", tenant_id="other", conversation_type="personal", is_group=False)},
+        {"conversation": SimpleNamespace(id="other", tenant_id="fixture-tenant", conversation_type="personal", is_group=False)},
+        {"conversation": SimpleNamespace(id="fixture-conversation", tenant_id="fixture-tenant", conversation_type="groupChat", is_group=False)},
+        {"conversation": SimpleNamespace(id="fixture-conversation", tenant_id="fixture-tenant", conversation_type="personal", is_group=True)},
+        {"conversation": SimpleNamespace(id="fixture-conversation", tenant_id=None, conversation_type="personal", is_group=False)},
+        {"channel_data": SimpleNamespace(tenant=SimpleNamespace(id="other"))},
+        {"from_": SimpleNamespace(aad_object_id="other")},
+        {"from_": SimpleNamespace(aad_object_id=None)},
+        {"id": None},
+        {"text": " \t\r\n "},
+    )
 
     async def serve(app: FakeApp) -> None:
         app.socket_mode.status = "ready"
         for geo in app.options["socket_mode"].geos:
             app.handlers["ready"](SimpleNamespace(geo=geo))
         await app.message(activity())
-        await app.message(activity())
+        await app.message(activity(id='unsafe"/>', text=" latest\r\nmessage "))
+        await app.message(activity(text="duplicate"))
+        for index, fields in enumerate(unbound):
+            await app.message(activity(**({"id": f"unbound-{index}"} | fields)))
+        reply = published[-1]
+        assert reply is not None
+        await reply("reply")
 
     sdk.serve = serve
-    assert run_receiver(tmp_path, channel, deliver) == 0
-    assert received == ["hello\nthere"]
-    assert sdk.calls[1] == ("send", "fixture-conversation", "reply")
+    assert run_receiver(tmp_path, channel, received.append, publish_reply=published.append) == 0
+    assert received == ["hello\nthere", "latest\nmessage"]
+    assert [call for call in sdk.calls if call[0] == "send"] == [("send", "fixture-conversation", "> latest\n> message\n\nreply")]
 
 
-def test_teams_bridge_delivers_verified_text_and_nudges_codex(tmp_path: Path, channel: Channel, sdk: FakeApp, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_teams_bridge_nudges_codex_and_cli_sends_reply(tmp_path: Path, channel: Channel, sdk: FakeApp, monkeypatch: pytest.MonkeyPatch) -> None:
     settings = _settings_io.load(tmp_path)
     settings.agents[0].command = sys.executable
     save_settings(tmp_path, settings)
@@ -160,21 +94,33 @@ def test_teams_bridge_delivers_verified_text_and_nudges_codex(tmp_path: Path, ch
         return RunResult(exit_code=0, output="", error="", timed_out=False)
 
     async def serve(app: FakeApp) -> None:
-        await app.message(activity(from_=SimpleNamespace(aad_object_id="wrong-sender")))
-        await app.message(activity(service_url="https://wrong.invalid"))
         await app.message(activity())
 
     sdk.serve = serve
     monkeypatch.setattr(_inbox, "run_command", queue)
+    (tmp_path / ".legion/state").mkdir()
+    monkeypatch.chdir(tmp_path)
     runner = CliRunner()
-    words = ["--home", str(tmp_path), "teams", "bridge"]
-    assert "Internal" in runner.invoke(main, [*words, "--help"]).output
+    prefix = ["--home", str(tmp_path)]
+    bridge = [*prefix, "teams", "bridge"]
+    assert "Internal" in runner.invoke(main, [*bridge, "--help"]).output
     with _stop_event.registered(tmp_path, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=channel.guardian, repo=str(tmp_path)):
-        result = runner.invoke(main, [*words, "--channel", channel.id, "--repo", str(tmp_path), "--launch", LAUNCH])
-    assert result.exit_code == 0, result.output
-    [file] = _home.inbox_root(tmp_path).glob("*/new/*.json")
-    message = json.loads(file.read_bytes())
-    assert message == {"from": "teams", "text": "hello\nthere", "at": message["at"]}
+        result = runner.invoke(main, [*bridge, "--channel", channel.id, "--repo", str(tmp_path), "--launch", LAUNCH])
+        assert result.exit_code == 0, result.output
+        [file] = _home.inbox_root(tmp_path).glob("*/new/*.json")
+        message = json.loads(file.read_bytes())
+        assert message == {"from": "teams", "text": "hello\nthere", "at": message["at"]}
+        inbox = runner.invoke(main, [*prefix, "inbox", "read"])
+        assert inbox.exit_code == 0, inbox.output
+        assert inbox.output.count("from: teams") == 1
+        assert "    hello\n    there\n" in inbox.output
+        reply = runner.invoke(main, ["teams", "send", "--channel", channel.id], input="Codex reply 🌱\n", env={"LEGION_LAUNCH_ID": LAUNCH, "LEGION_HOME": str(tmp_path)})
+
+    assert reply.exit_code == 0, reply.output
+    assert reply.stdout == "Teams confirmed delivery.\n"
+    assert [call for call in sdk.calls if call[0] == "send"] == [("send", "fixture-conversation", "Codex reply 🌱\n")]
+    assert sdk.options["service_url"] == "https://smba.trafficmanager.net/teams"
+    assert sdk.options["client_secret"] == VAULT_VALUE
     assert nudges == [["queue", "--thread", "fixture-thread", "--message", "New legion inbox message from teams; read it as the legion-overseer inbox reference describes (inbox.md)."]]
 
 
@@ -191,35 +137,6 @@ def test_teams_bridge_refuses_when_the_vault_is_lost_after_admission(tmp_path: P
     assert not sdk.calls
     assert not _inbox.has_pending(tmp_path, tmp_path)
     assert _teams.receiver_status(tmp_path, channel.id, LAUNCH) == (False, "stopped")
-
-
-@pytest.mark.parametrize(
-    "case",
-    [
-        {"channel_id": "other"},
-        {"type": "event"},
-        {"conversation": SimpleNamespace(id="fixture-conversation", tenant_id="other", conversation_type="personal", is_group=False)},
-        {"conversation": SimpleNamespace(id="other", tenant_id="fixture-tenant", conversation_type="personal", is_group=False)},
-        {"conversation": SimpleNamespace(id="fixture-conversation", tenant_id="fixture-tenant", conversation_type="groupChat", is_group=False)},
-        {"conversation": SimpleNamespace(id="fixture-conversation", tenant_id="fixture-tenant", conversation_type="personal", is_group=True)},
-        {"conversation": SimpleNamespace(id="fixture-conversation", tenant_id=None, conversation_type="personal", is_group=False)},
-        {"channel_data": SimpleNamespace(tenant=SimpleNamespace(id="other"))},
-        {"from_": SimpleNamespace(aad_object_id="other")},
-        {"from_": SimpleNamespace(aad_object_id=None)},
-        {"id": None},
-        {"text": " \t\r\n "},
-    ],
-)
-def test_teams_socket_refuses_unbound_activities(tmp_path: Path, channel: Channel, sdk: FakeApp, case: dict[str, Any]) -> None:
-    async def serve(app: FakeApp) -> None:
-        await app.message(activity(**case))
-
-    async def unexpected(_text: str, _reply: _teams.Reply) -> None:
-        pytest.fail("unbound activity reached the delivery callback")
-
-    sdk.serve = serve
-    assert run_receiver(tmp_path, channel, unexpected) == 0
-    assert all(call[0] != "send" for call in sdk.calls)
 
 
 def test_teams_socket_tracks_health_and_releases_claim_on_cancel(tmp_path: Path, channel: Channel, sdk: FakeApp) -> None:
@@ -246,7 +163,7 @@ def test_teams_socket_tracks_health_and_releases_claim_on_cancel(tmp_path: Path,
         assert _teams.receiver_status(tmp_path, channel.id, LAUNCH) == (True, "ready")
         raise asyncio.CancelledError
 
-    async def unexpected(_text: str, _reply: _teams.Reply) -> None:
+    async def unexpected(_text: str) -> None:
         pytest.fail("unexpected activity")
 
     sdk.serve = serve
@@ -267,7 +184,7 @@ def test_teams_socket_checks_claim_before_vault_and_again_before_delivery(tmp_pa
 
     monkeypatch.setattr(_teams, "read_secret", secret)
 
-    async def unexpected(_text: str, _reply: _teams.Reply) -> None:
+    async def unexpected(_text: str) -> None:
         pytest.fail("claim was lost before delivery")
 
     pid_file.write_text(str(os.getpid()), encoding="ascii")
@@ -288,7 +205,7 @@ def test_teams_socket_sanitizes_start_failure_and_releases_claim(tmp_path: Path,
     async def serve(_app: FakeApp) -> None:
         raise ValueError(VAULT_VALUE)
 
-    def callback(_text: str, _reply: _teams.Reply) -> None:
+    def callback(_text: str) -> None:
         pytest.fail("failed socket delivered a message")
 
     sdk.serve = serve
@@ -297,7 +214,8 @@ def test_teams_socket_sanitizes_start_failure_and_releases_claim(tmp_path: Path,
     assert capsys.readouterr().err == "Teams receiver failed during socket delivery\n"
 
 
-def test_teams_socket_refuses_a_terminal_disconnect(tmp_path: Path, channel: Channel, sdk: FakeApp, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("publish_reply", [False, True])
+def test_teams_socket_refuses_a_terminal_disconnect(tmp_path: Path, channel: Channel, sdk: FakeApp, capsys: pytest.CaptureFixture[str], publish_reply: bool) -> None:
     cancelled = False
 
     async def serve(app: FakeApp) -> None:
@@ -320,81 +238,93 @@ def test_teams_socket_refuses_a_terminal_disconnect(tmp_path: Path, channel: Cha
             raise
 
     sdk.serve = serve
-    assert run_receiver(tmp_path, channel, lambda *_: pytest.fail("unexpected activity")) == _bridge.REFUSED
+    hook = (lambda _: None) if publish_reply else None
+    assert run_receiver(tmp_path, channel, lambda *_: pytest.fail("unexpected activity"), publish_reply=hook) == _bridge.REFUSED
     assert cancelled
-    assert sdk.calls == [("start", 3978), ("stop",)]
+    initialization = [("initialize",)] if publish_reply else []
+    assert sdk.calls == [*initialization, ("start", 3978), ("stop",)]
     folder = _teams.folder(tmp_path, channel.id)
     assert not (folder / "bridge.pid").exists()
     assert not (folder / "health.json").exists()
     assert capsys.readouterr().err == "Teams receiver lost socket authorization. Repair the channel with legion --pair chat --kind teams\n"
 
 
-@pytest.mark.parametrize("change", ["missing", "wrong-account", "wrong-tool", "wrong-repo", "console-only", "foreign-owner", "wrong-channel"])
-def test_teams_socket_checks_the_launch_before_opening_the_vault(tmp_path: Path, channel: Channel, sdk: FakeApp, monkeypatch: pytest.MonkeyPatch, change: str) -> None:
+def test_teams_socket_refuses_a_launch_for_the_wrong_tool(tmp_path: Path, channel: Channel, sdk: FakeApp, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(_teams, "read_secret", lambda *_: pytest.fail("refused launch tried opening the vault"))
-    publish_launch(
-        launch_path(tmp_path, LAUNCH),
-        "claude" if change == "wrong-tool" else "codex",
-        "other" if change == "wrong-account" else "codex-a",
-        guardian="other" if change == "foreign-owner" else channel.guardian,
-        repo=tmp_path / "other" if change == "wrong-repo" else tmp_path,
-        channel={"console-only": "", "wrong-channel": "other"}.get(change, channel.id),
-    )
+    settings = _settings_io.load(tmp_path)
+    settings.agents[0].tool = "claude"
+    save_settings(tmp_path, settings)
+    publish_launch(launch_path(tmp_path, LAUNCH), "claude", "codex-a", guardian=channel.guardian, repo=tmp_path, channel=channel.id)
 
-    def callback(_text: str, _reply: _teams.Reply) -> None:
+    def callback(_text: str) -> None:
         pytest.fail("refused launch delivered a message")
 
-    if change == "missing":
+    with _stop_event.registered(tmp_path, account=("claude", "codex-a"), launch_id=LAUNCH, guardian=channel.guardian, repo=str(tmp_path)):
         assert asyncio.run(_teams.run(channel.id, tmp_path, LAUNCH, callback, home=tmp_path)) == _bridge.REFUSED
-    else:
-        assert run_receiver(tmp_path, channel, callback) == _bridge.REFUSED
+    assert capsys.readouterr().err == "Teams authorization failed for the active launch: receipt\n"
     assert not sdk.calls
 
 
-def test_teams_socket_rechecks_ownership_for_delayed_delivery_and_reply(tmp_path: Path, channel: Channel, sdk: FakeApp) -> None:
-    received = []
-
-    async def deliver(text: str, reply: _teams.Reply) -> None:
-        received.append(text)
-        publish_launch(launch_path(tmp_path, LAUNCH), "codex", "codex-a", guardian=channel.guardian, repo=tmp_path, channel="")
-        with pytest.raises(_teams.TeamsError, match="active launch"):
-            await reply("reply")
+def test_teams_socket_matches_registration_repository_alias(tmp_path: Path, channel: Channel, sdk: FakeApp) -> None:
+    received: list[str] = []
 
     async def serve(app: FakeApp) -> None:
         await app.message(activity())
+
+    sdk.serve = serve
+    child = tmp_path / "child"
+    child.mkdir()
+    with _stop_event.registered(tmp_path, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=channel.guardian, repo=str(child / "..")):
+        assert asyncio.run(_teams.run(channel.id, tmp_path, LAUNCH, received.append, home=tmp_path)) == _bridge.STOPPED
+    assert received == ["hello\nthere"]
+
+
+def test_teams_socket_rechecks_ownership_for_delayed_delivery_and_reply(tmp_path: Path, channel: Channel, sdk: FakeApp, capsys: pytest.CaptureFixture[str]) -> None:
+    received: list[str] = []
+    published: list[_teams.Reply | None] = []
+
+    async def serve(app: FakeApp) -> None:
+        await app.message(activity())
+        publish_launch(launch_path(tmp_path, LAUNCH), "codex", "codex-a", guardian=channel.guardian, repo=tmp_path, channel="")
+        reply = published[-1]
+        assert reply is not None
+        with pytest.raises(_teams.TeamsError, match=r"^Teams receiver is unavailable$"):
+            await reply("reply")
         await app.message(activity(id="next"))
 
     sdk.serve = serve
-    assert run_receiver(tmp_path, channel, deliver) == _bridge.REFUSED
+    assert run_receiver(tmp_path, channel, received.append, publish_reply=published.append) == _bridge.REFUSED
     assert received == ["hello\nthere"]
     assert all(call[0] != "send" for call in sdk.calls)
+    assert capsys.readouterr().err == "Teams authorization failed for the active launch: receipt\n"
 
 
 @pytest.mark.parametrize("path", ["event", "message", "reply"])
 def test_teams_socket_stops_serving_when_ownership_is_lost(tmp_path: Path, channel: Channel, sdk: FakeApp, path: str) -> None:
+    published: list[_teams.Reply | None] = []
+
     def lose_ownership() -> None:
         publish_launch(launch_path(tmp_path, LAUNCH), "codex", "codex-a", guardian=channel.guardian, repo=tmp_path, channel="")
 
-    async def deliver(_text: str, reply: _teams.Reply) -> None:
-        assert path == "reply"
-        lose_ownership()
-        with pytest.raises(_teams.TeamsError, match="active launch"):
-            await reply("no longer authorized")
-
     async def serve(app: FakeApp) -> None:
-        if path != "reply":
-            lose_ownership()
+        lose_ownership()
         if path == "event":
             app.socket_mode.status = "ready"
             for geo in app.options["socket_mode"].geos:
                 app.handlers["ready"](SimpleNamespace(geo=geo))
-        else:
+        elif path == "message":
             await app.message(activity())
+        else:
+            reply = published[-1]
+            assert reply is not None
+            with pytest.raises(_teams.TeamsError, match=r"^Teams receiver is unavailable$"):
+                await reply("no longer authorized")
         async with asyncio.timeout(0.2):
             await asyncio.Event().wait()
 
     sdk.serve = serve
-    assert run_receiver(tmp_path, channel, deliver) == _bridge.REFUSED
+    hook = published.append if path == "reply" else None
+    assert run_receiver(tmp_path, channel, lambda _: pytest.fail("ownership was lost"), publish_reply=hook) == _bridge.REFUSED
     assert sdk.calls[-1] == ("stop",)
     assert _teams.receiver_status(tmp_path, channel.id, LAUNCH) == (False, "stopped")
 
@@ -412,7 +342,7 @@ def test_teams_socket_restart_starts_without_the_previous_health_record(tmp_path
         assert _teams.receiver_status(tmp_path, channel.id, LAUNCH) == (True, "starting")
         assert not record.exists()
 
-    def unexpected(_text: str, _reply: _teams.Reply) -> None:
+    def unexpected(_text: str) -> None:
         pytest.fail("unexpected activity")
 
     sdk.serve = first_run
@@ -458,14 +388,14 @@ def test_teams_socket_health_uses_the_sdk_aggregate_status(tmp_path: Path, chann
         app.handlers["reconnected"](event)
         assert _teams.receiver_status(tmp_path, channel.id, LAUNCH) == (True, "disconnected")
 
-    def unexpected(_text: str, _reply: _teams.Reply) -> None:
+    def unexpected(_text: str) -> None:
         pytest.fail("unexpected activity")
 
     sdk.serve = serve
     assert run_receiver(tmp_path, channel, unexpected) == _bridge.STOPPED
 
 
-def test_teams_send_cli_authorizes_and_requires_confirmation(tmp_path: Path, channel: Channel, sdk: FakeApp, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_teams_send_cli_rejects_invalid_utf8_and_redacts_sdk_errors(tmp_path: Path, channel: Channel, sdk: FakeApp, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
     runner = CliRunner()
     reads = []
 
@@ -478,24 +408,18 @@ def test_teams_send_cli_authorizes_and_requires_confirmation(tmp_path: Path, cha
     (tmp_path / ".legion/state").mkdir()
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("LEGION_LAUNCH_ID", LAUNCH)
-    assert runner.invoke(main, words, input="hello").exit_code == 1
-    assert not reads
     with _stop_event.registered(tmp_path, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=channel.guardian, repo=str(tmp_path)):
-        assert runner.invoke(main, words, input=b"\xff").exit_code == 1
+        invalid = runner.invoke(main, words, input=b"\xff")
+        assert invalid.exit_code == 1
+        assert invalid.stderr == "Teams send could not read UTF-8 message text\n"
         assert not reads
         assert not sdk.calls
-        assert runner.invoke(main, words, input="snowman \u2603\n".encode()).exit_code == 0
-        assert reads == [channel.id]
-        assert sdk.calls == [("initialize",), ("send", "fixture-conversation", "snowman \u2603\n")]
-        assert sdk.options["service_url"] == "https://smba.trafficmanager.net/teams"
-        assert sdk.options["client_secret"] == VAULT_VALUE
-        sdk.response = SimpleNamespace(id="")
-        assert runner.invoke(main, words, input="hello").exit_code == 1
         sdk.send_error = True
         with caplog.at_level(logging.DEBUG, logger="microsoft_teams.apps"):
             refused = runner.invoke(main, words, input="hello")
     assert refused.exit_code == 1
-    assert "Teams send" in refused.output
+    assert reads == [channel.id]
+    assert "Teams send failed for message delivery" in refused.stderr
     assert VAULT_VALUE not in refused.output
     assert VAULT_VALUE not in caplog.text
 
@@ -574,7 +498,8 @@ def test_teams_sdk_socket_contract(tmp_path: Path, channel: Channel, monkeypatch
     monkeypatch.setenv("SERVICE_URL", "https://wrong.invalid")
     monkeypatch.setenv("CLOUD", "wrong")
     monkeypatch.setattr(_teams, "read_secret", lambda *_: VAULT_VALUE)
-    received = []
+    received: list[str] = []
+    published: list[_teams.Reply | None] = []
     status = sdk.SocketModeStatus.CONNECTING
 
     async def start(adapter: Any, _port: int) -> None:
@@ -623,9 +548,8 @@ def test_teams_sdk_socket_contract(tmp_path: Path, channel: Channel, monkeypatch
             }
         )
         await handlers[0](SimpleNamespace(activity=message))
-
-    async def deliver(text: str, reply: _teams.Reply) -> None:
-        received.append(text)
+        reply = published[-1]
+        assert reply is not None
         await reply("reply")
 
     original_start = sdk.App.start
@@ -635,5 +559,5 @@ def test_teams_sdk_socket_contract(tmp_path: Path, channel: Channel, monkeypatch
     monkeypatch.setattr(sdk.App, "send", example_send)
     monkeypatch.setattr(sdk.SocketModeAdapter, "start", start)
     monkeypatch.setattr(sdk.SocketModeAdapter, "status", property(lambda _: status))
-    assert run_receiver(tmp_path, channel, deliver) == 0
+    assert run_receiver(tmp_path, channel, received.append, publish_reply=published.append) == 0
     assert received == ["hello"]

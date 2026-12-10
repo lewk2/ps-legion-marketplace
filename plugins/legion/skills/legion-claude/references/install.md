@@ -6,6 +6,8 @@ If installation reports a new terminal is needed for PATH, ask the owner to open
 
 If winget is unavailable or fails, follow the [method choice](../../legion-repository/references/tools.md).
 
+For Teams, use the [Teams installation guide](../../legion-teams/references/install.md) to prepare the Claude account and its organization policy.
+
 ## Platform methods and integrity
 
 On Windows, Node is not required. The default and `--method winget` use `Anthropic.ClaudeCode`; `--method msi` and `--method zip` both run the official [install.ps1](https://claude.ai/install.ps1). The vendor manages installation and `~/.local/bin/claude.exe`; no administrator is required.

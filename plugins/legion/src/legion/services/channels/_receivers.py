@@ -3,10 +3,11 @@ from collections import deque
 from collections.abc import Callable
 from pathlib import Path
 
+import click
 import psutil
 
 from legion.core import _home, _stop_event
-from legion.services.channels import _bridge
+from legion.services.channels import _bridge, _teams
 
 RESTART_DELAY = 5
 RESTART_WINDOW = 600
@@ -14,6 +15,8 @@ MAX_RESTARTS = 5
 RECEIVER_START_TIMEOUT = 60
 RECEIVER_EXIT_GRACE = 3
 POLL_INTERVAL = 0.2
+# A socket outage shorter than this is a routine reconnect and stays off the terminal.
+SOCKET_GRACE = 60
 FINISHED = {_bridge.STOPPED, _bridge.CONFLICT, _bridge.UNAUTHORIZED, _bridge.REFUSED}
 
 
@@ -64,7 +67,8 @@ def _read_receiver(pid_file: Path, home: Path) -> tuple[int, float] | None:
     return _receiver_identity(pid)
 
 
-# The caller supplies the channel name and prints its warning if the receiver fails.
+# An observer of the claim needs the same file and process identity on every poll.
+# Telegram watches the original process even when its PID file disappears.
 def watch_receiver(
     pid_file: Path,
     stop: Callable[[], bool],
@@ -72,6 +76,7 @@ def watch_receiver(
     wait: Callable[[float], bool],
     clock: Callable[[], float],
     home: Path,
+    observe_claim: Callable[[int], None] | None = None,
 ) -> bool:
     deadline = clock() + RECEIVER_START_TIMEOUT
     while not stop():
@@ -85,9 +90,59 @@ def watch_receiver(
     else:
         return False
 
+    current = identity if observe_claim is not None else _receiver_identity(identity[0])
     while not stop():
-        if _receiver_identity(identity[0]) != identity:
+        if current != identity:
             return not wait(RECEIVER_EXIT_GRACE) and not stop()
+        if observe_claim is not None:
+            observe_claim(identity[0])
         if wait(POLL_INTERVAL):
             break
+        current = _read_receiver(pid_file, home) if observe_claim is not None else _receiver_identity(identity[0])
     return False
+
+
+def teams_socket_reporter(channel: str, clock: Callable[[], float]) -> Callable[[_teams.HealthState], None]:
+    # Print the first ready socket, then only outages that outlast the grace period and their recovery.
+    reported: _teams.HealthState | None = None
+    current: _teams.HealthState | None = None
+    since = clock()
+
+    def observe(state: _teams.HealthState) -> None:
+        nonlocal reported, current, since
+        if state != current:
+            current, since = state, clock()
+        if state == reported or (state != "ready" and (reported is None or clock() - since < SOCKET_GRACE)):
+            return
+        click.echo(f"Teams receiver for channel {channel}: process running, socket {state}", err=True)
+        reported = state
+
+    return observe
+
+
+def watch_teams_receiver(
+    pid_file: Path,
+    channel: str,
+    launch_id: str,
+    account: str,
+    stop: Callable[[], bool],
+    *,
+    wait: Callable[[float], bool],
+    clock: Callable[[], float],
+    home: Path,
+) -> None:
+    seen = False
+    report = teams_socket_reporter(channel, clock)
+
+    def observe(pid: int) -> None:
+        nonlocal seen
+        seen = True
+        _, state = _teams.receiver_status(home, channel, launch_id, pid=pid)
+        if state != "stopped":
+            report(state)
+
+    if watch_receiver(pid_file, stop, wait=wait, clock=clock, home=home, observe_claim=observe) and not stop():
+        if seen:
+            click.echo(f"Teams receiver for channel {channel} stopped; close and reopen this session", err=True)
+        else:
+            click.echo(f"Teams channel {channel} did not start. Check Claude's MCP log for the Legion Teams server and run legion channel check --kind teams --account {account}", err=True)

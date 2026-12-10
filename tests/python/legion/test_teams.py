@@ -30,7 +30,7 @@ def teams_home(tmp_path: Path) -> tuple[Path, Channel]:
     _home.create_guardian(home, "keeper", "# Keeper")
     row = Channel(id="chat", kind="teams", target="fixture-key", guardian="keeper")
     with _settings_io.writer(home, require_existing=False):
-        settings = PersonalisationSettings.model_validate({"schemaVersion": 1, "agents": [{"id": "codex-a", "tool": "codex", "configDir": "~/codex"}], "channels": []})
+        settings = PersonalisationSettings.model_validate({"schemaVersion": 1, "agents": [{"id": f"{tool}-a", "tool": tool, "configDir": f"~/{tool}"} for tool in ("codex", "claude")], "channels": []})
         settings.channels.append(row)
         _settings_io.save_locked(home, settings)
     return home, row
@@ -74,6 +74,61 @@ def test_missing_dependencies_and_binding_are_reported_without_a_probe(teams_hom
     assert "binding for channel chat is missing" in _channel.check(home, "teams", ["codex-a"])[-1]
     monkeypatch.setitem(sys.modules, "keyring", None)
     assert "run legion setup --teams" in _channel.check(home, "teams", ["codex-a"])[-1]
+
+
+def test_teams_check_reports_plugin_in_selected_claude_config(teams_home: tuple[Path, Channel], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    home, row = teams_home
+    write_teams_binding(home, row)
+    results = iter([_teams.CheckCode.READY, _teams.CheckCode.MISSING_SECRET, _teams.CheckCode.UNAVAILABLE_VAULT])
+    patch_probe(monkeypatch, lambda command, **_kwargs: subprocess.CompletedProcess(command, next(results)))
+    cache = "plugins/cache/ps-legion-marketplace/legion/1.2.3/plugin.json"
+    decoy = home / ".claude" / cache
+    decoy.parent.mkdir(parents=True)
+    decoy.write_text('{"name":"legion","version":"1.2.3"}', encoding="utf-8")
+    args = ["--home", str(home), "channel", "check", "--kind", "teams", "--account", "claude-a", "--account", "codex-a"]
+
+    assert run(args) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "claude-a   Teams dependencies installed",
+        "claude-a   Legion plugin not found; run legion setup",
+        "codex-a    Teams dependencies installed",
+        "chat       Teams binding and vault: ready",
+    ]
+    installed = home / "claude" / cache
+    installed.parent.mkdir(parents=True)
+    installed.write_bytes(decoy.read_bytes())
+    for reason in ("could not find the client secret", "unlock or restore access to the OS vault"):
+        assert run(args) == 0
+        *accounts, binding = capsys.readouterr().out.splitlines()
+        assert accounts == ["claude-a   Teams dependencies installed", "claude-a   Legion plugin found", "codex-a    Teams dependencies installed"]
+        assert binding.startswith("chat       Teams ")
+        assert reason in binding
+    monkeypatch.setitem(sys.modules, "keyring", None)
+    assert run(args) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "claude-a   Teams dependencies are missing; run legion setup --teams",
+        "claude-a   Legion plugin found",
+        "codex-a    Teams dependencies are missing; run legion setup --teams",
+        "chat       Teams dependencies are missing; run legion setup --teams",
+    ]
+
+
+@pytest.mark.parametrize("pid_file", ["bridge.pid", "bot.pid"])
+def test_teams_removal_refuses_either_live_receiver_claim(teams_home: tuple[Path, Channel], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], pid_file: str) -> None:
+    home, row = teams_home
+    folder = write_teams_binding(home, row)
+    claim = folder / pid_file
+    claim.write_text(str(os.getpid()), encoding="ascii")
+
+    def forbidden(*_args: object, **_kwargs: object) -> None:
+        pytest.fail("channel removal touched the vault while a receiver held the claim")
+
+    monkeypatch.setattr(_teams, "import_module", forbidden)
+    assert run(["--home", str(home), "channel", "remove", "--id", row.id]) == 1
+    assert "Teams receiver for channel chat is still running; stop it first" in capsys.readouterr().err
+    assert claim.is_file()
+    assert (folder / "binding.json").is_file()
+    assert _settings_io.load(home).channels == [row]
 
 
 @pytest.mark.parametrize("problem", ["bad-id", "linked", "permissions", "wrong-key", "invalid-json"])
@@ -270,7 +325,10 @@ def test_passive_status_reports_the_binding_without_probing_the_vault(teams_home
     assert "channels chat (teams) -> keeper (binding ready, dependencies installed, vault unchecked, receiver stopped, socket stopped)" in capsys.readouterr().out
 
 
-def test_teams_status_separates_live_claim_from_socket_readiness(teams_home: tuple[Path, Channel], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize(("tool", "pid_file"), [("claude", "bot.pid"), ("codex", "bridge.pid")])
+def test_teams_status_separates_live_claim_from_socket_readiness(
+    teams_home: tuple[Path, Channel], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tool: str, pid_file: str
+) -> None:
     home, row = teams_home
     folder = write_teams_binding(home, row)
     launch_id = "a" * 32
@@ -283,16 +341,19 @@ def test_teams_status_separates_live_claim_from_socket_readiness(teams_home: tup
     monkeypatch.setattr(_teams, "import_module", forbidden)
     args = ["--home", str(home), "status"]
 
-    def check(socket: str) -> None:
+    def check(socket: str, *, running: bool = True) -> None:
         assert run([*args, "--json"]) == 0
         [channel] = json.loads(capsys.readouterr().out)["channels"]
-        assert channel["teams"] == {"binding": "ready", "extra": "installed", "vault": "unchecked", "receiver_running": True, "socket": socket}
+        assert channel["teams"] == {"binding": "ready", "extra": "installed", "vault": "unchecked", "receiver_running": running, "socket": socket}
         assert run(args) == 0
-        assert f"receiver running, socket {socket})" in capsys.readouterr().out
+        receiver = "running" if running else "stopped"
+        assert f"channels chat (teams) -> keeper (binding ready, dependencies installed, vault unchecked, receiver {receiver}, socket {socket})" in capsys.readouterr().out
 
-    with _stop_event.registered(home, account=("codex", "codex-a"), launch_id=launch_id, guardian=row.guardian, repo=str(home.resolve())):
-        publish_launch(receipt, "codex", "codex-a", guardian=row.guardian, repo=home, channel=row.id)
-        (folder / "bridge.pid").write_text(str(os.getpid()), encoding="ascii")
+    account = f"{tool}-a"
+    claim = folder / pid_file
+    with _stop_event.registered(home, account=(tool, account), launch_id=launch_id, guardian=row.guardian, repo=str(home.resolve())):
+        publish_launch(receipt, tool, account, guardian=row.guardian, repo=home, channel=row.id)
+        claim.write_text(str(os.getpid()), encoding="ascii")
         check("starting")
         health = {"pid": os.getpid(), "launch": launch_id, "state": "ready", "since": "2026-01-01T00:00:00+00:00"}
         record = folder / "health.json"
@@ -305,8 +366,13 @@ def test_teams_status_separates_live_claim_from_socket_readiness(teams_home: tup
         record.write_text(json.dumps(health | {"state": "disconnected"}), encoding="utf-8")
         check("disconnected")
         record.write_text(json.dumps(health), encoding="utf-8")
-        publish_launch(receipt, "codex", "codex-a", guardian=row.guardian, repo=home, channel="")
+        publish_launch(receipt, tool, account, guardian="wrong-guardian", repo=home, channel=row.id)
         check("stale")
+        publish_launch(receipt, tool, account, guardian=row.guardian, repo=home, channel="")
+        check("stale")
+        publish_launch(receipt, tool, account, guardian=row.guardian, repo=home, channel=row.id)
+        claim.unlink()
+        check("stopped", running=False)
 
 
 def fake_purge(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
