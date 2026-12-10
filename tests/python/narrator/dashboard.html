@@ -1,0 +1,69 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Busy Narrator dashboard fixture</title>
+<pre id="results"></pre>
+<iframe title="Dashboard" style="border:0"></iframe>
+<script>
+const frame = document.querySelector("iframe");
+const results = document.getElementById("results");
+const milestone = "20260101-090000-aaaa";
+const sha = "abcdef0123".repeat(4);
+const time = "2026-01-01T09:00:00Z";
+const many = make => Array.from({length:30}, (_, i) => make(i + 1));
+const task = i => ({id:String(i), title:"Review the long milestone report ".repeat(4), status:"active"});
+const event = {type:"outcome", key:"event-1", source:sha, time, detail:milestone + " task 4 | Review complete."};
+const data = {
+  mode:"metrics-only", identity:{repository:"project-a", guardian:"guardian-a"},
+  counts:{activeRuns:30, finishedOpen:0, openGoals:2, backlog:5},
+  work:{milestoneId:milestone, stage:"Gate fixes", activity:"Reviewing the report.", nextAction:"Read the latest report.", openDecision:null},
+  narrative:{}, lastEvent:event, recent:many(() => event),
+  roadmap:[
+    {title:"Monitor", status:"active", milestones:[{id:milestone, title:"Local dashboard", status:"active", tasks:many(task)}]},
+    {title:"Side work", milestones:[{id:"side", title:"Small requests", tasks:[task(1),task(2)]}]}
+  ],
+  pr:many(i => ({number:i, title:"Long pull request title ".repeat(9), headRefOid:sha, state:i <= 20 ? "OPEN" : "MERGED"})),
+  checks:[{pr:20, headRefOid:sha, state:"FAILURE"}],
+  runs:many(i => ({id:"run-" + i, state:"running", task:"Review report", account:"account-a"})),
+  usage:many(i => ({account:"account-" + i, state:"current", windows:[{window:"weekly", usedPercent:43}]})),
+  sourceHealth:{git:{state:"current"}, github:{state:"current"}}
+};
+
+frame.onload = () => {
+  try {
+    const win = frame.contentWindow, doc = frame.contentDocument;
+    const get = id => doc.getElementById(id);
+    for (const [width,height] of [[1288,660],[1280,720],[1920,1000],[1000,620]]) {
+      frame.style.width = width + "px";
+      frame.style.height = height + "px";
+      win.render(data);
+      const errors = [];
+      const check = (ok, message) => { if (!ok) errors.push(message); };
+      const root = doc.documentElement;
+      check(win.innerWidth === width && win.innerHeight === height, "wrong viewport");
+      check(root.scrollWidth === width && root.scrollHeight === height, "document is " + root.scrollWidth + "×" + root.scrollHeight);
+      check(get("headline").textContent.startsWith("Local dashboard task 4"), "headline shows milestone ID");
+      const entry = get("activity").querySelector(".entry");
+      check(entry?.textContent.includes("Local dashboard task 4"), "activity shows milestone ID");
+      check(entry?.querySelector("small").textContent.endsWith("abcdef0"), "activity shows full SHA");
+      check(event.detail.startsWith(milestone) && event.source === sha, "snapshot IDs changed");
+      check(get("stage").textContent.includes("Gate fixes") && get("stage").textContent.includes("Reviewing the report."), "stage or activity hidden");
+      check(get("prs").querySelector(".bad")?.textContent === "1 failed", "failing PR hidden");
+      for (const [id,total] of Object.entries({tasks:30,runs:30,usage:30,prs:20,activity:30})) {
+        const list = get(id), shown = list.querySelectorAll(".entry").length;
+        check(shown > 0, id + " has no visible entry");
+        check(list.querySelector(".more")?.textContent === "+" + (total - shown) + " more", id + " overflow count");
+        check(list.lastElementChild.getBoundingClientRect().bottom <= list.closest("section").getBoundingClientRect().bottom, id + " overflow clipped");
+      }
+      const closed = get("closed");
+      const shownClosed = closed.querySelectorAll("span").length;
+      check(closed.querySelector(".more")?.textContent === "+" + (10 - shownClosed) + " more" || shownClosed === 10, "closed PR overflow count");
+      const unknown = "20260101-120000-bbbb";
+      const other = {...event, source:"run-17", detail:unknown + " task 1 | Review complete."};
+      win.render({...data, lastEvent:other, recent:[other]});
+      check(get("headline").textContent === other.detail && get("activity").textContent.includes("run-17"), "unknown milestone or dispatch label changed");
+      results.textContent += width + "×" + height + " " + (errors.join(", ") || "PASS") + "\n";
+    }
+  } catch (error) { results.textContent += String(error); }
+};
+frame.src = "../../../plugins/legion/skills/legion-narrator/assets/index.html";
+</script>

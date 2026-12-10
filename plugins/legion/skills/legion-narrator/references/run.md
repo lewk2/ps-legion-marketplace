@@ -8,7 +8,7 @@ uv run --no-project --python 3.12 <skill>/watch.py
 
 Open the printed loopback address in a browser. The watcher uses port 8765 by default. To select another port, set `port` in `.legion/temp/narrator/config.json`, for example `{"provider":"none","port":8766}`. Press Ctrl+C in the watcher's terminal to stop it.
 
-With no configuration, the watcher starts in metrics-only mode. To enable narration, save the provider selection before starting the watcher, for example `{"provider":"claude","account":"claude-a","model":"haiku"}`. Setting an account or model also selects Claude when `provider` is omitted. The narration defaults are account `claude1` and model `haiku`. Set `provider` to `none` for metrics only. Restart after changing the configuration.
+With no configuration, the watcher starts in metrics-only mode. To enable narration, save the provider selection before starting the watcher, for example `{"provider":"claude","account":"claude-a","model":"haiku"}`. Setting an account or model also selects Claude when `provider` is omitted. Narration requires a local Claude account in `account`. The model defaults to `haiku`. Set `provider` to `none` for metrics only. Restart after changing the configuration.
 
 The watcher takes the selected local Claude account’s login directory from `legion status --json` and passes it as `CLAUDE_CONFIG_DIR`. Each call starts in a fresh empty directory with an allowlisted environment and this command:
 

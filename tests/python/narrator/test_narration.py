@@ -30,6 +30,8 @@ class Client(Commands):
         self.directories: list[Path] = []
         self.init: list[dict] = [INIT]
         self.reply: str | None = json.dumps(PROSE)
+        self.is_error = False
+        self.environments: list[dict] = []
         self.started = threading.Event()
         self.block = threading.Event()
         self.block.set()
@@ -60,15 +62,16 @@ class Client(Commands):
         assert self.login.parent not in cwd.parents
         assert cwd not in self.directories
         assert 0 < options["timeout"] <= 60
+        self.environments.append(options["env"])
         self.directories.append(cwd)
         self.inputs.append(options["input"].decode("utf-8"))
         self.started.set()
         assert self.block.wait(5)
         if self.reply is None:
             raise subprocess.TimeoutExpired(argv, options["timeout"])
-        result = {"type": "result", "subtype": "success", "is_error": False, "result": self.reply}
+        result = {"type": "result", "subtype": "success", "is_error": self.is_error, "result": self.reply}
         transcript = [*self.init, {"type": "assistant", "message": {"content": [{"type": "text", "text": "I have no tools."}]}}, result]
-        return subprocess.CompletedProcess(argv, 0, "\n".join(map(json.dumps, transcript)).encode())
+        return subprocess.CompletedProcess(argv, int(self.is_error), "\n".join(map(json.dumps, transcript)).encode())
 
 
 @pytest.fixture
@@ -301,3 +304,46 @@ def test_watcher_refuses_provider_cwd_inside_repository(tmp_path: Path, snapshot
         settle(watcher, 20)
         assert read(tmp_path)["mode"] == "metrics-only"
         assert not client.inputs
+
+
+def test_client_receives_login_user(tmp_path: Path, snapshot: ModuleType, client: Client, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("USER", "user-a")
+    monkeypatch.setenv("USERNAME", "user-b")
+    with ThreadPoolExecutor(max_workers=7) as pool:
+        watcher = snapshot.Watcher(tmp_path, pool)
+        settle(watcher, 0)
+        client.commit(handoff("Judge"))
+        settle(watcher, 5)
+        settle(watcher, 20)
+        (env,) = client.environments
+        assert env.get("USER") == "user-a"
+        assert env.get("USERNAME") == "user-b"
+
+
+def test_client_error_prints_once(tmp_path: Path, snapshot: ModuleType, client: Client, capsys: pytest.CaptureFixture) -> None:
+    client.is_error = True
+    client.reply = "Not logged in · Please run /login"
+    with ThreadPoolExecutor(max_workers=7) as pool:
+        watcher = snapshot.Watcher(tmp_path, pool)
+        settle(watcher, 0)
+        client.commit(handoff("Judge"))
+        settle(watcher, 5)
+        settle(watcher, 20)
+        settle(watcher, 80)
+        assert read(tmp_path)["sourceHealth"]["narrator"]["state"] == "unavailable"
+        assert capsys.readouterr().out.splitlines() == ["Narration failed: Not logged in · Please run /login"]
+
+
+def test_claude_requires_configured_account(tmp_path: Path, snapshot: ModuleType, client: Client, capsys: pytest.CaptureFixture) -> None:
+    config = tmp_path / ".legion/temp/narrator/config.json"
+    config.write_text('{"provider":"claude"}', encoding="utf-8")
+    with ThreadPoolExecutor(max_workers=7) as pool:
+        watcher = snapshot.Watcher(tmp_path, pool)
+        settle(watcher, 0)
+        client.commit(handoff("Judge"))
+        settle(watcher, 5)
+        settle(watcher, 20)
+        assert read(tmp_path)["mode"] == "metrics-only"
+        assert read(tmp_path)["work"]["stage"] == "Judge"
+        assert not client.inputs
+        assert capsys.readouterr().out.splitlines() == ["Set account in the Narrator configuration to use Claude. Using metrics only."]

@@ -275,3 +275,15 @@ def test_failed_atomic_publish_keeps_complete_snapshot(tmp_path: Path, snapshot:
         snapshot.atomic_json(path, {"partial": float("nan")})
     assert json.loads(path.read_text(encoding="utf-8")) == {"schemaVersion": 1}
     assert list(tmp_path.iterdir()) == [path]
+
+
+@pytest.mark.usefixtures("commands")
+def test_first_start_replays_history_without_gap(tmp_path: Path, snapshot: ModuleType) -> None:
+    assert not (tmp_path / ".legion/temp/narrator/state.json").exists()
+    with ThreadPoolExecutor(max_workers=6) as pool:
+        watcher = snapshot.Watcher(tmp_path, pool)
+        settle(watcher, 0)
+        data = read(tmp_path)
+        assert data["lastEvent"]["detail"] == f"{MILESTONE} | Tasks"
+        assert all(event["type"] != "replay-gap" for event in data["recent"])
+        assert read(tmp_path, "state")["pending"] == []

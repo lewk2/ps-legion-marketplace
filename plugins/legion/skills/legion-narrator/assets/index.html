@@ -45,7 +45,7 @@ progress::-webkit-progress-bar { background:var(--line); }progress::-webkit-prog
 .strip { white-space:nowrap; overflow:hidden; }.strip > * { flex:none; }
 footer { font:12px/1.5 var(--mono); color:var(--muted); }footer strong { color:var(--text); flex:none; }
 #health { flex:1; gap:14px; }
-@media (min-width:1000px) and (min-height:680px) {
+@media (min-width:1000px) and (min-height:620px) {
   main { height:100dvh; display:grid; gap:10px; grid-template-columns:minmax(0,1.4fr) minmax(0,1fr);
     grid-template-rows:auto auto clamp(121px,16vh,158px) minmax(0,1fr) auto;
     grid-template-areas:"head head" "hero side" "stage side" "activity side" "foot foot"; }
@@ -53,7 +53,7 @@ footer { font:12px/1.5 var(--mono); color:var(--muted); }footer strong { color:v
   aside { grid-area:side; display:grid; gap:8px; min-height:0; grid-template-rows:minmax(0,2fr) minmax(0,1fr) minmax(0,1.2fr) minmax(0,1.1fr); }
   footer { grid-area:foot; }
 }
-@media (max-width:999px), (max-height:679px) {
+@media (max-width:999px), (max-height:619px) {
   main { padding:0 12px 10px; } header, .stats { flex-wrap:wrap; }
   .hero, .panel { margin-bottom:8px; }.list { flex:none; height:110px; }#activity { height:240px; }
   footer { display:block; }.stats { gap:8px; }.details { grid-template-columns:1fr; }
@@ -216,18 +216,21 @@ function render(data) {
     stat.append(label);
   }
   const work = data.work, event = data.lastEvent, prose = data.narrative;
+  const titles = new Map(data.roadmap.flatMap(goal => goal.milestones.map(m => [m.id,m.title])));
+  const detail = text => text?.replace(/\b\d{8}-\d{6}-[0-9a-f]{4}\b/g, id => titles.get(id) || id);
   const narrated = data.mode === "narration" && data.narratedAt;
   const headline = narrated && prose.whatHappened;
   const current = narrated && data.narratedThrough === event?.key && data.sourceHealth.narrator?.state === "current";
   put(get("at"), headline ? joined(current ? "Narrated" : "Stale narration", when(data.narratedAt)) : (event ? when(event.time) : ""));
-  put(get("headline"), headline || event?.summary || event?.detail || "Awaiting a recorded work update.");
+  put(get("headline"), headline || event?.summary || detail(event?.detail) || "Awaiting a recorded work update.");
   put(get("next"), (current && work.nextAction && prose.whatNext) || work.nextAction || "No recorded next action.");
   put(get("owner"), (current && work.openDecision && prose.waitingOnOwner) || work.openDecision || "No recorded request.");
   const sentences = text => text.split(/(?<=[.!?])\s+|\n+/).filter(Boolean);
   rows("stage", [...sentences(work.stage || "Stage unknown."), ...sentences(work.activity === "none" ? "Idle." : work.activity || "Activity unknown.")], "", (row,s) => add(row,"span",s,"clip"));
   rows("activity", data.recent, "No recorded activity.", (row,e) => {
-    add(row, "small", joined(when(e.time),e.type,e.source), "clip");
-    add(row, "span", joined(e.detail,e.summary), "clip detail");
+    const source = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(e.source) ? e.source.slice(0,7) : e.source;
+    add(row, "small", joined(when(e.time),e.type,source), "clip");
+    add(row, "span", joined(detail(e.detail),e.summary), "clip detail");
   });
   roadmap(data);
   rows("runs", data.runs, data.counts.activeRuns === null ? "Dispatch status unknown." : "No open dispatches.", (row,r) => {

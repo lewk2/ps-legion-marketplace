@@ -26,7 +26,7 @@ COMMAND = [
     "--output-format",
     "stream-json",
 ]
-RUNTIME = ("PATH", "HOME", "USERPROFILE", "SYSTEMROOT", "WINDIR", "APPDATA", "LOCALAPPDATA", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE")
+RUNTIME = ("PATH", "HOME", "USER", "USERNAME", "USERPROFILE", "SYSTEMROOT", "WINDIR", "APPDATA", "LOCALAPPDATA", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE")
 
 
 class IsolationError(ValueError):
@@ -69,6 +69,12 @@ def validate_reply(raw: str) -> dict:
     return obj
 
 
+def report_client_error(event: dict) -> None:
+    if event.get("is_error") is True and isinstance(event.get("result"), str):
+        message = " ".join(event["result"].split())
+        print("Narration failed:", "[redacted]" if watch.SECRET.search(message) else message[:1024], flush=True)
+
+
 def stream_reply(output: bytes) -> dict:
     initialized = False
     result = None
@@ -91,6 +97,7 @@ def stream_reply(output: bytes) -> dict:
             if any(block.get("type") == "tool_use" for block in event["message"]["content"]):
                 raise IsolationError
         elif event.get("type") == "result":
+            report_client_error(event)
             if not initialized:
                 raise IsolationError
             if result is not None or event.get("subtype") != "success" or event.get("is_error") is not False or not isinstance(event.get("result"), str):

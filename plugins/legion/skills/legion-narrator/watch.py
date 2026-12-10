@@ -633,7 +633,9 @@ def read_config(repo: Path) -> Config:
         provider = config.get("provider", "claude" if "account" in config or "model" in config else "none")
         if provider == "none":
             return Config(port)
-        account = config.get("account", "claude1")
+        account = config.get("account")
+        if provider == "claude" and not account:
+            return Config(port, diagnostic="Set account in the Narrator configuration to use Claude. Using metrics only.")
         if provider != "claude" or config.get("model", "haiku") != "haiku" or not isinstance(account, str) or not account.strip():
             raise ValueError("Invalid provider selection")
         return Config(port, account)
