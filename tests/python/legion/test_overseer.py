@@ -1944,16 +1944,17 @@ def test_claude_vault_fallback_builds_argv_from_final_admission(home: Path, repo
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("ending", ["session-close", "refusal"])
-def test_codex_launch_starts_and_stops_the_teams_receiver(home: Path, repo: Path, teams_folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], ending: str) -> None:
+@pytest.mark.parametrize("exit_code", [None, _bridge.REFUSED, 1], ids=["session-close", "refusal", "crash"])
+def test_codex_launch_starts_and_stops_the_teams_receiver(
+    home: Path, repo: Path, teams_folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], exit_code: int | None
+) -> None:
     patch_probe(monkeypatch, lambda *_args, **_kwargs: SimpleNamespace(returncode=0))
     script = teams_folder / "fake_bridge.py"
     script.write_text(
         "import json, os, sys, time\nfrom pathlib import Path\n"
         "from legion.core._atomic_write import atomic_write_bytes\n"
-        "from legion.services.channels._bridge import REFUSED\n"
         "from legion.services.channels._teams import claim_receiver, release_receiver\n"
-        "home, launch, ending = sys.argv[1:]\n"
+        "home, launch, exit_code = sys.argv[1:]\n"
         "home = Path(home)\n"
         "def wait_for(marker):\n"
         "    while not Path(__file__).with_name(marker).exists():\n"
@@ -1961,26 +1962,32 @@ def test_codex_launch_starts_and_stops_the_teams_receiver(home: Path, repo: Path
         "wait_for('claim')\n"
         "pid_file = claim_receiver(home, 'main', 'codex')\n"
         "assert pid_file is not None\n"
-        "wait_for('connect')\n"
-        "record = dict(launch=launch, pid=os.getpid(), state='ready', since='2026-01-01T00:00:00+00:00')\n"
-        "atomic_write_bytes(pid_file.with_name('health.json'), json.dumps(record).encode())\n"
-        "if ending == 'refusal':\n"
-        "    wait_for('release')\n"
-        "    release_receiver(pid_file, os.getpid(), home, launch)\n"
+        "for marker, state in [('connect', 'ready'), ('disconnect', 'disconnected'), ('reconnect', 'ready')]:\n"
+        "    wait_for(marker)\n"
+        "    record = dict(launch=launch, pid=os.getpid(), state=state, since='2026-01-01T00:00:00+00:00')\n"
+        "    atomic_write_bytes(pid_file.with_name('health.json'), json.dumps(record).encode())\n"
+        "if int(exit_code):\n"
         "    wait_for('exit')\n"
-        "    sys.exit(REFUSED)\n"
+        "    release_receiver(pid_file, os.getpid(), home, launch)\n"
+        "    print('fixture bridge failure', file=sys.stderr)\n"
+        "    sys.exit(int(exit_code))\n"
         "time.sleep(60)\n",
         encoding="utf-8",
     )
     start_process = subprocess.Popen
     children = []
     prefix = "Teams receiver for channel main: process "
-    refusal = (
-        prefix + "stopped after refusing this launch. See bridge.err in the channel folder. "
-        "If Teams rejected the bot credentials, close the Guardian session and repair the channel with legion --pair main --kind teams"
-    )
-    ready = prefix + "running, socket ready"
-    notices = {message: threading.Event() for message in (ready, refusal)}
+    diagnostic = prefix + "stopped. See bridge.err in the channel folder."
+    if exit_code == _bridge.REFUSED:
+        diagnostic = (
+            prefix + "stopped after refusing this launch. See bridge.err in the channel folder. "
+            "If Teams rejected the bot credentials, close the Guardian session and repair the channel with legion --pair main --kind teams"
+        )
+    reported = threading.Event()
+    polling = threading.Condition()
+    launcher = threading.get_ident()
+    polls = 0
+    clock_offset = 0
     echo = _overseer.click.echo
 
     def spawn(words: list[str], **options: Any) -> Any:
@@ -1992,44 +1999,62 @@ def test_codex_launch_starts_and_stops_the_teams_receiver(home: Path, repo: Path
         receipt = _launch_record.read_guardian_launch(home, launch_id)
         assert receipt is not None
         assert receipt.channel == "main"
-        child = start_process([words[0], str(script), str(home), launch_id, ending], **options)
+        child = start_process([words[0], str(script), str(home), launch_id, str(exit_code or 0)], **options)
         children.append(child)
+        actual_poll = child.poll
+
+        def poll() -> int | None:
+            nonlocal polls
+            code = actual_poll()
+            if threading.get_ident() != launcher:
+                with polling:
+                    polls += 1
+                    polling.notify_all()
+            return code
+
+        monkeypatch.setattr(child, "poll", poll)
         return child
 
     def console(message: object = None, **options: Any) -> None:
         echo(message, **options)
-        if isinstance(message, str) and message in notices:
-            notices[message].set()
+        if message == diagnostic:
+            reported.set()
+
+    def wait_for_watcher() -> None:
+        with polling:
+            # The second poll confirms a full watcher iteration with the published state.
+            next_poll = polls + 2
+            assert polling.wait_for(lambda: polls >= next_poll, timeout=5)
+
+    def socket_state(marker: str, state: str, launch_id: str) -> None:
+        (teams_folder / marker).touch()
+        deadline = time.monotonic() + 5
+        while _teams.receiver_status(home, "main", launch_id) != (True, state):
+            assert time.monotonic() < deadline, f"Teams socket never reached {state}. bridge.err: {(teams_folder / 'bridge.err').read_text(encoding='utf-8', errors='replace')}"
+            time.sleep(0.02)
+        wait_for_watcher()
 
     def account(*_args: object, before_start: Any, launch_id: str, **_kwargs: Any) -> int:
+        nonlocal clock_offset
         before_start(dict(os.environ))
-        deadline = time.monotonic() + 5
-        while not children and time.monotonic() < deadline:
-            time.sleep(0.02)
-        assert len(children) == 1
-        child = children[0]
+        [child] = children
         pid_path = teams_folder / "bridge.pid"
         assert child.poll() is None
         assert not pid_path.exists()
-        (teams_folder / "claim").touch()
-        deadline = time.monotonic() + 5
-        while not pid_path.exists() and child.poll() is None and time.monotonic() < deadline:
-            time.sleep(0.02)
-        if not pid_path.exists():
-            diagnostics = (teams_folder / "bridge.err").read_text(encoding="utf-8", errors="replace")
-            pytest.fail(f"Teams bridge did not claim the receiver (exit code {child.poll()}). bridge.err:\n{diagnostics}")
+        socket_state("claim", "starting", launch_id)
         assert _bridge.live_pid_file(pid_path, home) == child.pid
-        assert _teams.receiver_status(home, "main", launch_id) == (True, "starting")
-        (teams_folder / "connect").touch()
-        assert notices[ready].wait(5)
-        assert _teams.receiver_status(home, "main", launch_id) == (True, "ready")
-        if ending == "refusal":
-            (teams_folder / "release").touch()
+        socket_state("connect", "ready", launch_id)
+        socket_state("disconnect", "disconnected", launch_id)
+        clock_offset = 61
+        wait_for_watcher()
+        socket_state("reconnect", "ready", launch_id)
+        if exit_code is not None:
             (teams_folder / "exit").touch()
-            assert notices[refusal].wait(5)
+            assert reported.wait(5)
         return 0
 
     monkeypatch.setattr(subprocess, "Popen", spawn)
+    monkeypatch.setattr(_overseer, "time", SimpleNamespace(monotonic=lambda: time.monotonic() + clock_offset))
     monkeypatch.setattr(_overseer, "run_account", account)
     monkeypatch.setattr(_overseer.click, "echo", console)
     try:
@@ -2041,11 +2066,10 @@ def test_codex_launch_starts_and_stops_the_teams_receiver(home: Path, repo: Path
         assert not (teams_folder / "bridge.pid").exists()
         assert not (teams_folder / "health.json").exists()
         assert list(_stop_event.awake_launches(home)) == []
-        expected = [ready]
-        if ending == "refusal":
-            assert children[0].returncode == _bridge.REFUSED
-            expected.append(refusal)
-        assert capsys.readouterr().err.splitlines() == expected
+        assert exit_code is None or children[0].returncode == exit_code
+        bridge_errors = (teams_folder / "bridge.err").read_text(encoding="utf-8").splitlines()
+        assert bridge_errors == (["fixture bridge failure"] if exit_code is not None else [])
+        assert capsys.readouterr().err.splitlines() == ([diagnostic] if exit_code is not None else [])
     finally:
         for child in children:
             if child.poll() is None:
@@ -2138,7 +2162,7 @@ def test_automatic_teams_selection_falls_back_on_foundry_and_copilot(home: Path,
 
 
 @pytest.mark.parametrize("ending", ["claim-lost", "pid-reused", "exited", "stop", "missing"])
-def test_claude_teams_watcher_is_quiet_on_reconnects(home: Path, repo: Path, teams_folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], ending: str) -> None:
+def test_claude_teams_watcher_announces_only_failures(home: Path, repo: Path, teams_folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], ending: str) -> None:
     bot_pid, bridge_pid = 10101, 10102
     alive = {bot_pid, bridge_pid}
     birth = 100.0
@@ -2191,12 +2215,14 @@ def test_claude_teams_watcher_is_quiet_on_reconnects(home: Path, repo: Path, tea
         3: lambda: record("ready"),
         5: lambda: record("disconnected"),
         7: lambda: record("ready"),
-        9: lambda: record("ready", launch="b" * 32),
-        10: lambda: record("ready", pid=bridge_pid),
-        11: lambda: health.write_text("{", encoding="utf-8"),
-        12: conflict,
-        13: other_claim.unlink,
-        15: lose_receiver.get(ending),
+        8: lambda: record("disconnected"),
+        10: lambda: record("ready"),
+        11: lambda: record("ready", launch="b" * 32),
+        12: lambda: record("ready", pid=bridge_pid),
+        13: lambda: health.write_text("{", encoding="utf-8"),
+        14: conflict,
+        15: other_claim.unlink,
+        16: lose_receiver.get(ending),
     }
 
     def wait(seconds: float) -> bool:
@@ -2205,11 +2231,13 @@ def test_claude_teams_watcher_is_quiet_on_reconnects(home: Path, repo: Path, tea
         step += 1
         if ending == "missing":
             return False
+        if step == 9:
+            now += 61
         if action := timeline.get(step):
             action()
-        if step == 16 and ending == "stop":
+        if step == 17 and ending == "stop":
             stopped.set()
-        assert step <= 16, "watcher missed exit or loss of the observed claim"
+        assert step <= 17, "watcher missed exit or loss of the observed claim"
         return stopped.is_set()
 
     monkeypatch.setattr(_overseer, "time", SimpleNamespace(monotonic=lambda: now))
@@ -2238,10 +2266,8 @@ def test_claude_teams_watcher_is_quiet_on_reconnects(home: Path, repo: Path, tea
         assert now == 60
         assert messages == ["Teams channel main did not start. Check Claude's MCP log for the Legion Teams server and run legion channel check --kind teams --account claude-a"]
     else:
-        assert now == pytest.approx(15 * _receivers.POLL_INTERVAL + _receivers.RECEIVER_EXIT_GRACE)
-        expected = ["Teams receiver for channel main: process running, socket ready"]
-        if ending != "stop":
-            expected.append("Teams receiver for channel main stopped; close and reopen this session")
+        assert now == pytest.approx(61 + 16 * _receivers.POLL_INTERVAL + _receivers.RECEIVER_EXIT_GRACE)
+        expected = [] if ending == "stop" else ["Teams receiver for channel main stopped; close and reopen this session"]
         assert messages == expected
 
 

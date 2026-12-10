@@ -373,10 +373,8 @@ def stop_bridge(process: subprocess.Popen[bytes], folder: Path, home: Path, *, k
             _bridge.release_pid_file(path, process.pid, home)
 
 
-def _wait_for_bridge(process: subprocess.Popen[bytes], launch: Launch, home: Path, stopping: Callable[[], bool], wait: Callable[[float], bool]) -> int:
+def _wait_for_bridge(process: subprocess.Popen[bytes], launch: Launch, stopping: Callable[[], bool], wait: Callable[[float], bool]) -> int:
     channel = launch.channels.get("teams")
-    report = _receivers.teams_socket_reporter(channel, time.monotonic) if channel is not None else None
-    claim_seen = False
     while not stopping():
         if (code := process.poll()) is not None:
             if channel is not None:
@@ -386,12 +384,6 @@ def _wait_for_bridge(process: subprocess.Popen[bytes], launch: Launch, home: Pat
                     details += f" If Teams rejected the bot credentials, close the Guardian session and repair the channel with legion --pair {channel} --kind teams"
                 click.echo(f"Teams receiver for channel {channel}: process {reason}. {details}", err=True)
             return code
-        if channel is not None and report is not None:
-            claimed, state = _teams.receiver_status(home, channel, launch.launch_id, pid=process.pid)
-            claim_seen = claim_seen or claimed
-            if state == "stopped" and not claim_seen:
-                state = "starting"
-            report(state)
         wait(_receivers.POLL_INTERVAL)
     return _bridge.STOPPED
 
@@ -423,7 +415,7 @@ def _bridge_worker(launch: Launch, repo: Path, home: Path, folders: dict[str, Pa
             if process is None:
                 return _bridge.REFUSED
         try:
-            return _wait_for_bridge(process, launch, home, stopping, stop.wait)
+            return _wait_for_bridge(process, launch, stopping, stop.wait)
         finally:
             stop_bridge(process, folder, home, kind=kind, launch_id=launch.launch_id)
 
@@ -465,7 +457,7 @@ def _start_receivers(launch: Launch, repo: Path, home: Path, settings: Personali
 
         def watch() -> None:
             if kind == "teams":
-                _receivers.watch_teams_receiver(pid_file, channel, launch.launch_id, launch.account, stopping, wait=stop.wait, clock=time.monotonic, home=home)
+                _receivers.watch_teams_receiver(pid_file, channel, launch.account, stopping, wait=stop.wait, clock=time.monotonic, home=home)
                 return
             failed = _receivers.watch_receiver(pid_file, stopping, wait=stop.wait, clock=time.monotonic, home=home)
             if failed and not stopping():
