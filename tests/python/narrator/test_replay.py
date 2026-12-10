@@ -21,18 +21,6 @@ def handoff(stage: str, evidence: str = "none", activity: str = "none") -> str:
     return f"## State\nMilestone stage: {MILESTONE} | {stage}\nActivity: {activity}\n\n## Recent evidence\n{evidence}\n"
 
 
-def test_replays_intermediate_stages_in_commit_order(sources: ModuleType) -> None:
-    parents = []
-    events = []
-    for sha, stage in zip(("a", "b", "c"), ("Tasks", "Review evidence", "Tasks"), strict=True):
-        records = sources.handoff_records(handoff(stage))
-        events.extend(sources.transitions(sha, DATE, records, [parents]))
-        parents = records
-    assert [event["detail"] for event in events] == [f"{MILESTONE} | {stage}" for stage in ("Tasks", "Review evidence", "Tasks")]
-    assert [event["source"] for event in events] == ["a", "b", "c"]
-    assert len({event["key"] for event in events}) == 3
-
-
 def test_free_form_and_unchanged_records_emit_no_transition(sources: ModuleType) -> None:
     legacy = "## State\nReviewing reports after Judge.\n## Legion running\n- dispatch run-17 | report expected\n"
     assert sources.handoff_records(legacy) == []
@@ -96,6 +84,7 @@ def test_git_replay_in_both_layouts(tmp_path: Path, sources: ModuleType, private
     run(owner, "add", "unrelated.txt")
     run(owner, "commit", "-qm", "Unrelated")
     live = sources.read_handoff_history(tmp_path, root)
+    assert len({e["key"] for e in first.events + live.events}) == 3
     assert [e["source"] for e in live.events] == [middle, tip]
     assert [e["detail"] for e in live.events] == [f"{MILESTONE} | Spec", f"{MILESTONE} | Research"]
     assert all(e["time"] == DATE for e in live.events)

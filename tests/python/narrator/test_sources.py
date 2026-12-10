@@ -119,13 +119,6 @@ def test_strategy_and_limits_preserve_order_and_unknowns(tmp_path: Path, sources
         sources.read_limits(tmp_path, ["claude-a", "codex-b"])
 
 
-def test_github_upstream_with_gitlab_origin(tmp_path: Path, sources: ModuleType, commands: dict) -> None:
-    commands["git", "remote"] = "origin\nupstream\n"
-    commands["git", "remote", "get-url", "--all", "origin"] = "https://gitlab.com/fork/project.git"
-    commands["git", "remote", "get-url", "--all", "upstream"] = "https://github.com/example/project.git"
-    assert sources.github_target(tmp_path) == "example/project"
-
-
 def test_checks_belong_to_named_upstream_pr_and_head(tmp_path: Path, sources: ModuleType, commands: dict) -> None:
     handoff = """## Branch
 PRs: #9 and #11
@@ -138,7 +131,7 @@ PR #9. [PR #1](https://github.com/example/elsewhere/pull/1)
     commands["git", "remote"] = "origin\nupstream\n"
     origin = ("git", "remote", "get-url", "--all", "origin")
     upstream = (*origin[:-1], "upstream")
-    commands[origin] = "git@github.com:fork/project.git"
+    commands[origin] = "https://gitlab.com/fork/project.git"
     commands[upstream] = "https://github.com/example/project.git"
     pr = {"number": 9, "state": "OPEN", "title": "Monitor", "headRefOid": "a" * 40, "statusCheckRollup": [{"name": "lint", "conclusion": "FAILURE"}]}
     cli = ("gh", "pr", "view", "9", "--repo", "example/project", "--json", GH_FIELDS)
