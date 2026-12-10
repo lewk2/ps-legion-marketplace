@@ -95,9 +95,6 @@ def test_strategy_and_limits_preserve_order_and_unknowns(tmp_path: Path, sources
     assert [t["id"] for t in current["tasks"]] == ["4.1", "2"]
     assert current["tasks"][0]["waitingOn"] == "Owner ruling"
     assert sources.read_backlog(tmp_path) == 3
-    commands["legion", "goals", "list", "--json"]["goals"] = [side, {**goal, "milestones": None}]
-    commands["legion", "goals", "show", "g", "--json"] = {"goal": goal, "problems": []}
-    assert sources.read_goals(tmp_path) == (count, roadmap)
     commands["legion", "backlog", "list", "--json"]["problems"] = ["partial"]
     with pytest.raises(ValueError):
         sources.read_backlog(tmp_path)

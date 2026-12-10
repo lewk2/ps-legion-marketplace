@@ -280,13 +280,7 @@ def roadmap_item(item: dict) -> dict:
 def read_goals(repo: Path) -> tuple[int, list[dict]]:
     data = strategy(repo, "goals", "list")
     roadmap = []
-    for listed in rows(data["goals"]):
-        goal = listed
-        if goal.get("milestones") is None:
-            key = text_field(goal, "id")
-            goal = strategy(repo, "goals", "show", key)["goal"]
-            if goal["id"] != key:
-                raise ValueError("Goal detail does not match")
+    for goal in rows(data["goals"]):
         milestones = [{**roadmap_item(m), "tasks": [roadmap_item(t) for t in rows(m["tasks"])]} for m in rows(goal["milestones"])]
         roadmap.append({**roadmap_item(goal), "milestones": milestones})
     if len(roadmap) != data["counts"]["goal"]:
