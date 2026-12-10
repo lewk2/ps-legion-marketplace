@@ -778,6 +778,7 @@ The overseer explains both ways when asked and acts only after the owner's yes.
 | `legion-repository` | Repo layout, scripts index, rules-file block |
 | `legion-overseer` | Takeover, milestone flow, task loop, reviews, handoff |
 | `legion-member` | The working agent's contract and report |
+| `legion-narrator` | [Watch one repository’s committed stages and outcomes](../plugins/legion/skills/legion-narrator/SKILL.md) |
 | `legion-knowledge` | Consult and grow the cross-project wiki |
 | `legion-telegram` | Set up Telegram and use it to send and receive messages |
 | `legion-voice` | Recommend offline voice recognition and spoken replies |

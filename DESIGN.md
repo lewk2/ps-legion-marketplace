@@ -52,6 +52,8 @@ Why: one tested place for each deterministic job, and entry points that stay thi
 
 What must stay true: scripts are safe to run again and report `skip: <what> (already done)`; installs wait for the owner's yes; no secrets in records or output; paths are resolved and compared through `resolve_directory` and `same_path` so aliases and Windows case variants mean one folder, while checks that refuse links stay lexical so resolving cannot hide a junction before a write.
 
+The standalone Narrator skill uses the standard library and reads live Legion data through CLI JSON. It keeps its own lexical link check so it can run outside the package environment.
+
 ### Session-start hook
 
 Every session waits for the hook, so it is small, uses only the standard library and runs offline through uv with an existing Python. It decides the mode: member (when `LEGION_ROLE=member` and `LEGION_TASK` are set), overseer on request in an orchestrated repository, or ad hoc. It adds the lease and knowledge notices. If uv or Python is missing it prints an installer hint and the session still starts.
@@ -67,6 +69,8 @@ Goals, milestones, tasks and the backlog live under `.legion/state/`. Code write
 Why: agents are good at prose and bad at keeping structured files consistent. Each write holds a short file lock, rereads the item, refuses a stale revision and commits only its own paths, so two writers cannot silently overwrite each other and Git always holds the last good state. Closing an item leaves a receipt in yearly history files.
 
 What must stay true: members can read goals and backlog. The strategy service refuses member writes, and the MCP server refuses member requests for account status and limits. The strategy service holds the repository's takeover guard through the write and commit. A free lease permits the write. An unreadable lease blocks the write because ownership cannot be established.
+
+Narrator reads `state/` from the inner Git repository in Private mode and `.legion/state/` from the outer repository in Shared mode. It compares each reachable state commit with its parents, starting with an empty record set at the root. New stages, outcomes, strategy changes and closure receipts carry their source commit, commit time and record identity. Only changes after the initial replay are eligible for narration. [Narrator](plugins/legion/skills/legion-narrator/SKILL.md)
 
 ### Takeover brief
 
