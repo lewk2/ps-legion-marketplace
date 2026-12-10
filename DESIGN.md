@@ -70,11 +70,11 @@ Why: agents are good at prose and bad at keeping structured files consistent. Ea
 
 What must stay true: members can read goals and backlog. The strategy service refuses member writes, and the MCP server refuses member requests for account status and limits. The strategy service holds the repository's takeover guard through the write and commit. A free lease permits the write. An unreadable lease blocks the write because ownership cannot be established.
 
-Narrator reads `state/` from the inner Git repository in Private mode and `.legion/state/` from the outer repository in Shared mode. It compares the committed `handoff.md` with its parents. Stage transitions and settled outcomes carry their source commit, commit time and record identity. New state commits also refresh the live goals and backlog from the CLI. Only changes after the initial replay are eligible for narration. [Narrator](plugins/legion/skills/legion-narrator/SKILL.md)
+Narrator reads `state/` from the inner Git repository in Private mode and `.legion/state/` from the outer repository in Shared mode. It compares each committed handoff with all its parents to find new stages and settled outcomes. State changes also refresh goals and backlog. [Narrator](plugins/legion/skills/legion-narrator/SKILL.md)
 
-The watcher keeps its cursor, current dispatch list, pending evidence and prose in memory. Each start rebuilds the feed silently from Git. If the cursor leaves the reachable history, the watcher silently rebuilds from the new history. [Published snapshot](AI.md#narrator-snapshot)
+The watcher keeps its cursor, open dispatches, pending evidence and prose in memory. At startup or when the cursor leaves reachable history, it rebuilds Activity from Git without calling the model. [Published snapshot](AI.md#narrator-snapshot)
 
-Narration batches new semantic evidence after 15 quiet seconds and spaces call starts at least 60 seconds apart. One worker sends up to 8 KiB of redacted evidence and instructions. The watcher applies completed source reads before considering a reply, discards prose superseded by newer evidence and publishes the validated `whatHappened` field with its batch attribution. The page shows the current handoff’s next action and open decision verbatim. [Provider isolation](plugins/legion/skills/legion-narrator/references/run.md)
+New handoff events become eligible for narration after 15 quiet seconds. Call starts are at least 60 seconds apart. One worker sends up to 8 KiB of redacted evidence and instructions. The watcher applies completed source reads before accepting a reply, so newer evidence can supersede prose still in flight. [Provider isolation](plugins/legion/skills/legion-narrator/references/run.md)
 
 ### Takeover brief
 
