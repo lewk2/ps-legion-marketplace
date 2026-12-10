@@ -73,7 +73,7 @@ def test_watcher_binds_loopback_publishes_and_stops(tmp_path: Path, monkeypatch:
         assert snapshot.status == 200
         assert snapshot.getheader("Content-Type") == "application/json"
         assert json.load(snapshot)["work"] == data["work"]
-        for target in ("/state.json", "/config.json", "/assets/", "/assets/index.html", "/../data.json", "/%2e%2e/data.json", "/data.json/", "/?file=state.json"):
+        for target in ("/state.json", "/config.json", "/assets/", "/assets/index.html", "//data.json", "/../data.json", "/%2e%2e/data.json", "/data.json/", "/?file=state.json"):
             connection.request("GET", target)
             assert connection.getresponse().status == 404
         connection.close()

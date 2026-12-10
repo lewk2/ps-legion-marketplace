@@ -302,7 +302,8 @@ def serve(repo: Path, port: int, account: str | None) -> None:
 
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            resource = routes.get(self.path)
+            # BaseHTTPRequestHandler collapses leading slashes in self.path.
+            resource = routes.get(self.requestline.split()[1])
             if resource is None:
                 self.send_error(404)
                 return
