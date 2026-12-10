@@ -42,6 +42,7 @@ class Fence:
     def __init__(self, root: Path) -> None:
         physical = root / "physical"
         (physical / "home").mkdir(parents=True)
+        self.loopback_port: int | None = None
         self.root = root
         self.config_environments = config_environments()
         self.link = root / "linked"
@@ -90,8 +91,9 @@ def fence_git(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
 
 
-def fence_sockets(monkeypatch: pytest.MonkeyPatch) -> None:
+def fence_sockets(monkeypatch: pytest.MonkeyPatch, fence: Fence) -> None:
     connect = socket.socket.connect
+    getaddrinfo = socket.getaddrinfo
     socketpair = socket.socketpair
     in_socketpair: ContextVar[bool] = ContextVar("in_socketpair", default=False)
 
@@ -106,15 +108,22 @@ def fence_sockets(monkeypatch: pytest.MonkeyPatch) -> None:
         finally:
             in_socketpair.reset(token)
 
+    def local_address(host: str, port: int, *args: int, **kwargs: int) -> list:
+        if fence.loopback_port is None or (host, port) != ("127.0.0.1", fence.loopback_port):
+            deny()
+        return getaddrinfo(host, port, *args, **kwargs)
+
     def guarded_connect(sock: socket.socket, address: tuple[object, ...] | str | Buffer) -> None:
-        if not (in_socketpair.get() and isinstance(address, tuple) and address[0] in ("127.0.0.1", "::1")):
+        listener = fence.loopback_port is not None and address == ("127.0.0.1", fence.loopback_port)
+        internal = in_socketpair.get() and isinstance(address, tuple) and address[0] in ("127.0.0.1", "::1")
+        if not (listener or internal):
             deny()
         connect(sock, address)
 
     monkeypatch.setattr(socket, "socketpair", local_pair)
     monkeypatch.setattr(socket.socket, "connect", guarded_connect)
     monkeypatch.setattr(socket.socket, "connect_ex", deny)
-    monkeypatch.setattr(socket, "getaddrinfo", deny)
+    monkeypatch.setattr(socket, "getaddrinfo", local_address)
 
 
 @pytest.fixture
@@ -138,7 +147,7 @@ def fence(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPa
         folder = fence.home / name
         folder.mkdir()
         monkeypatch.setenv(name, str(folder))
-    fence_sockets(monkeypatch)
+    fence_sockets(monkeypatch, fence)
     # Children cannot inherit Python mocks. Standard proxy settings reject requests locally,
     # including on hosts with a proxy bypass list or lowercase proxy variables.
     for name in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY"):

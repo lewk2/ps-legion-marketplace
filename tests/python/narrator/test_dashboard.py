@@ -7,29 +7,17 @@ import threading
 import time
 from _thread import interrupt_main
 from contextlib import redirect_stdout
+from http.client import HTTPConnection
 from multiprocessing.synchronize import Event
 from pathlib import Path
-from types import ModuleType
 from unittest.mock import patch
 
 import psutil
 import pytest
-from conftest import REPO
+from conftest import REPO, Fence
 from test_watch import Commands
-from test_watch import watch as watch_fixture
 
-watch = watch_fixture
 SKILL = REPO / "plugins/legion/skills/legion-narrator"
-
-
-def test_route_serves_only_page_and_snapshot(watch: ModuleType, tmp_path: Path) -> None:
-    page = SKILL / "assets/index.html"
-    data = tmp_path / "data.json"
-    assert watch.route("/", page, data) == (page, "text/html; charset=utf-8")
-    assert watch.route("/data.json", page, data) == (data, "application/json")
-    for path in ("/state.json", "/config.json", "/assets/", "/assets/index.html", "/../data.json", "/%2e%2e/data.json", "/data.json/", "/?file=state.json"):
-        assert watch.route(path, page, data) is None
-    assert "Work update" in page.read_text(encoding="utf-8")
 
 
 def start_watcher(repo: Path, stop: Event) -> None:
@@ -46,7 +34,7 @@ def start_watcher(repo: Path, stop: Event) -> None:
 
 
 @pytest.mark.integration
-def test_watcher_binds_loopback_publishes_and_stops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_watcher_binds_loopback_publishes_and_stops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fence: Fence) -> None:
     folder = tmp_path / ".legion/temp/narrator"
     folder.mkdir(parents=True)
     (folder / "config.json").write_text('{"port":0}', encoding="utf-8")
@@ -73,6 +61,22 @@ def test_watcher_binds_loopback_publishes_and_stops(tmp_path: Path, monkeypatch:
         assert host == "127.0.0.1"
         assert port > 0
         assert f"http://127.0.0.1:{port}/" in (tmp_path / "console").read_text(encoding="utf-8")
+        fence.loopback_port = port
+        connection = HTTPConnection(host, port, timeout=5)
+        connection.request("GET", "/")
+        page = connection.getresponse()
+        assert page.status == 200
+        assert page.getheader("Content-Type") == "text/html; charset=utf-8"
+        assert page.read() == (SKILL / "assets/index.html").read_bytes()
+        connection.request("GET", "/data.json")
+        snapshot = connection.getresponse()
+        assert snapshot.status == 200
+        assert snapshot.getheader("Content-Type") == "application/json"
+        assert json.load(snapshot)["work"] == data["work"]
+        for target in ("/state.json", "/config.json", "/assets/", "/assets/index.html", "/../data.json", "/%2e%2e/data.json", "/data.json/", "/?file=state.json"):
+            connection.request("GET", target)
+            assert connection.getresponse().status == 404
+        connection.close()
         stop.set()
         child.join(10)
         assert child.exitcode == 0

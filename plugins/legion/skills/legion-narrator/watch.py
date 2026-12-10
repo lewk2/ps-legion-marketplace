@@ -340,22 +340,15 @@ class Watcher:
         }
 
 
-def route(path: str, page: Path, data: Path) -> tuple[Path, str] | None:
-    """Select a public resource by its exact request target."""
-    if path == "/":
-        return page, "text/html; charset=utf-8"
-    if path == "/data.json":
-        return data, "application/json"
-    return None
-
-
 def serve(repo: Path) -> None:
     page = Path(__file__).with_name("assets") / "index.html"
     data = repo / ".legion/temp/narrator/data.json"
 
+    routes = {"/": (page, "text/html; charset=utf-8"), "/data.json": (data, "application/json")}
+
     class Handler(BaseHTTPRequestHandler):
         def do_GET(self) -> None:
-            resource = route(self.path, page, data)
+            resource = routes.get(self.path)
             if resource is None:
                 self.send_error(404)
                 return
