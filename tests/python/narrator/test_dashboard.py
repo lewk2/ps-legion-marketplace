@@ -29,6 +29,7 @@ def start_watcher(repo: Path, stop: Event) -> None:
     threading.Thread(target=interrupt_on_stop, daemon=True).start()
     source = Commands(repo)
     sys.path.insert(0, str(SKILL))
+    sys.argv = [str(SKILL / "watch.py"), "--port", "0"]
     with (repo / "console").open("w", encoding="utf-8") as log, redirect_stdout(log), patch.object(subprocess, "run", source.run):
         runpy.run_path(str(SKILL / "watch.py"), run_name="__main__")
 
@@ -36,8 +37,6 @@ def start_watcher(repo: Path, stop: Event) -> None:
 @pytest.mark.integration
 def test_watcher_binds_loopback_publishes_and_stops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fence: Fence) -> None:
     folder = tmp_path / ".legion/temp/narrator"
-    folder.mkdir(parents=True)
-    (folder / "config.json").write_text('{"port":0}', encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     ctx = multiprocessing.get_context("spawn")
     stop = ctx.Event()
@@ -53,6 +52,7 @@ def test_watcher_binds_loopback_publishes_and_stops(tmp_path: Path, monkeypatch:
         else:
             pytest.fail("Watcher did not publish the live stage")
         assert data["mode"] == "metrics-only"
+        assert data["sourceHealth"]["narrator"]["state"] == "idle"
         assert data["identity"]["guardian"] == "guardian-a"
         assert child.pid is not None
         listeners = [c.laddr for c in psutil.Process(child.pid).net_connections(kind="tcp") if c.status == psutil.CONN_LISTEN]

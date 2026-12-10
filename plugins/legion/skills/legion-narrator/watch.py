@@ -1,11 +1,11 @@
 """Poll independent sources and publish the host's dashboard snapshot."""
 
+import argparse
 import json
 import subprocess
 import sys
 from collections.abc import Callable, Collection
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
-from dataclasses import dataclass
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -62,39 +62,8 @@ def empty_state(repo: Path) -> dict:
     }
 
 
-@dataclass
-class Config:
-    port: int = 8765
-    account: str | None = None
-    diagnostic: str | None = None
-
-
-def read_config(repo: Path) -> Config:
-    path = repo / ".legion/temp/narrator/config.json"
-    port = 8765
-    try:
-        sources.refuse_links(repo, path)
-        config = json.loads(path.read_text(encoding="utf-8"))
-        candidate = config.get("port", port)
-        if type(candidate) is not int or not 0 <= candidate <= 65535:
-            raise ValueError("Invalid port")
-        port = candidate
-        if config.keys() - {"port", "account"}:
-            raise ValueError("Unknown Narrator setting")
-        if "account" not in config:
-            return Config(port)
-        account = config["account"]
-        if not isinstance(account, str) or not account.strip():
-            raise ValueError("Invalid account")
-        return Config(port, account)
-    except FileNotFoundError:
-        return Config()
-    except (ValueError, AttributeError, OSError, RecursionError):
-        return Config(port, diagnostic="Invalid Narrator configuration. Using metrics only.")
-
-
 class Watcher:
-    def __init__(self, repo: Path, pool: Executor, config: Config | None = None) -> None:
+    def __init__(self, repo: Path, pool: Executor, account: str | None = None) -> None:
         self.repo = repo.resolve()
         self.pool = pool
         self.folder = self.repo / ".legion/temp/narrator"
@@ -108,13 +77,10 @@ class Watcher:
         self.obsolete: set[str] = set()
         self.due = dict.fromkeys(INTERVAL, 0.0)
         self.next_publish = 0.0
-        config = config or read_config(self.repo)
-        self.account = config.account
+        self.account = account
         self.login: Path | None = None
         self.through: str | None = None
-        self.state["sourceHealth"]["narrator"] = health("unavailable" if self.account or config.diagnostic else "idle")
-        if config.diagnostic:
-            print(config.diagnostic, flush=True)
+        self.state["sourceHealth"]["narrator"] = health("unavailable" if account else "idle")
 
     def refresh(self, name: str) -> None:
         self.due[name] = 0
@@ -335,7 +301,7 @@ class Watcher:
         }
 
 
-def serve(repo: Path) -> None:
+def serve(repo: Path, port: int, account: str | None) -> None:
     page = Path(__file__).with_name("assets") / "index.html"
     data = repo / ".legion/temp/narrator/data.json"
 
@@ -365,11 +331,10 @@ def serve(repo: Path) -> None:
         def log_message(self, format: str, *args: object) -> None:
             pass  # Periodic browser refreshes should leave the operator's console quiet.
 
-    config = read_config(repo)
-    with ThreadingHTTPServer(("127.0.0.1", config.port), Handler) as server, ThreadPoolExecutor(max_workers=7) as pool:
-        watcher = Watcher(repo, pool, config)
+    with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server, ThreadPoolExecutor(max_workers=7) as pool:
+        watcher = Watcher(repo, pool, account)
         server.timeout = 0.25
-        mode = "narration requested" if config.account else "metrics only"
+        mode = "narration requested" if account else "metrics only"
         print(f"Watching {repo.name} · {mode} · http://127.0.0.1:{server.server_port}/", flush=True)
         try:
             while True:
@@ -381,7 +346,15 @@ def serve(repo: Path) -> None:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--account", help="local Claude account for narration")
+    parser.add_argument("--port", type=int, default=8765, help="loopback port (default: 8765, 0: choose a free port)")
+    args = parser.parse_args()
+    if not 0 <= args.port <= 65535:
+        parser.error("--port must be between 0 and 65535")
+    if args.account is not None and not args.account.strip():
+        parser.error("--account requires an account name")
     try:
-        serve(Path.cwd())
+        serve(Path.cwd(), args.port, args.account)
     except (OSError, ValueError) as error:
         sys.exit(f"Watcher could not start or publish ({type(error).__name__}).")

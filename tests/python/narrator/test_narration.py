@@ -31,9 +31,6 @@ class Client(Commands):
         self.login = repo / "selected-account"
         self.login.mkdir()
         self.responses[STATUS]["accounts"][0]["config_dir"] = str(self.login)
-        folder = repo / ".legion/temp/narrator"
-        folder.mkdir(parents=True)
-        (folder / "config.json").write_text('{"account":"claude-a"}', encoding="utf-8")
         self.inputs: list[str] = []
         self.directories: list[Path] = []
         self.init: list[dict] = [INIT]
@@ -108,7 +105,7 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Client:
 )
 def test_local_haiku_invocation_requires_empty_init_tools_and_mcp(tmp_path: Path, start_watcher: Callable, client: Client, init: list[dict], capsys: pytest.CaptureFixture) -> None:
     client.init = init
-    watcher = start_watcher()
+    watcher = start_watcher(account="claude-a")
     settle(watcher, 0)
     client.commit(handoff("Judge"))
     settle(watcher, 5)
@@ -136,7 +133,7 @@ def test_only_settled_evidence_starts_one_bounded_call(tmp_path: Path, start_wat
     client.history[0] += "## Branch\nPR #1\n"
     pr = ("gh", "pr", "view", "1", "--repo", "example/project", "--json", GH_FIELDS)
     client.responses[pr] = {"number": 1, "title": "one", "state": "OPEN", "headRefOid": "a" * 40, "statusCheckRollup": []}
-    watcher = start_watcher()
+    watcher = start_watcher(account="claude-a")
     settle(watcher, 0)
     client.responses[pr]["statusCheckRollup"] = [{"name": "lint", "conclusion": "FAILURE"}]
     client.responses[LIMITS][0]["running"] = 2
@@ -169,7 +166,7 @@ def test_only_settled_evidence_starts_one_bounded_call(tmp_path: Path, start_wat
 
 
 def test_reply_after_newer_batch_is_discarded(tmp_path: Path, start_watcher: Callable, client: Client) -> None:
-    watcher = start_watcher()
+    watcher = start_watcher(account="claude-a")
     settle(watcher, 0)
     client.commit(handoff("Judge") + "## Open decisions\nPublish?\n")
     settle(watcher, 5)
@@ -222,7 +219,7 @@ def test_fence_with_extra_text_is_rejected(watch: ModuleType, template: str) -> 
     ],
 )
 def test_invalid_reply_keeps_timestamped_prose(tmp_path: Path, start_watcher: Callable, client: Client, reply: str | None) -> None:
-    watcher = start_watcher()
+    watcher = start_watcher(account="claude-a")
     settle(watcher, 0)
     client.commit(handoff("Judge"))
     settle(watcher, 5)
@@ -241,28 +238,16 @@ def test_invalid_reply_keeps_timestamped_prose(tmp_path: Path, start_watcher: Ca
     assert len(client.inputs) == 2
 
 
-@pytest.mark.parametrize("case", ["none", "invalid", "unknown-key", "empty-account", "missing-account", "container", "ssh", "wrong-tool", "no-directory"])
+@pytest.mark.parametrize("case", ["missing-account", "container", "ssh", "wrong-tool", "no-directory"])
 def test_metrics_survive_unavailable_selection(tmp_path: Path, start_watcher: Callable, client: Client, case: str, capsys: pytest.CaptureFixture) -> None:
-    config = tmp_path / ".legion/temp/narrator/config.json"
-    if case == "none":
-        config.write_text("{}", encoding="utf-8")
-    elif case == "invalid":
-        config.write_text("{", encoding="utf-8")
-    elif case == "empty-account":
-        config.write_text('{"account":""}', encoding="utf-8")
-    elif case == "unknown-key":
-        config.write_text('{"account":"claude-a","model":"other"}', encoding="utf-8")
-    else:
-        row = client.responses[STATUS]["accounts"][0]
-        if case == "missing-account":
-            config.write_text('{"account":"other"}', encoding="utf-8")
-        elif case == "wrong-tool":
-            row["tool"] = "codex"
-        elif case == "no-directory":
-            row["config_dir"] = None
-        else:
-            row["placement"] = case
-    watcher = start_watcher()
+    row = client.responses[STATUS]["accounts"][0]
+    if case == "wrong-tool":
+        row["tool"] = "codex"
+    elif case == "no-directory":
+        row["config_dir"] = None
+    elif case in {"container", "ssh"}:
+        row["placement"] = case
+    watcher = start_watcher(account="other" if case == "missing-account" else "claude-a")
     settle(watcher, 0)
     client.commit(handoff("Judge"))
     settle(watcher, 5)
@@ -271,15 +256,14 @@ def test_metrics_survive_unavailable_selection(tmp_path: Path, start_watcher: Ca
     assert not client.inputs
     assert data["mode"] == "metrics-only"
     assert data["work"]["stage"] == "Judge"
-    if case != "none":
-        assert data["sourceHealth"]["narrator"]["state"] == "unavailable"
-        assert "metrics only" in capsys.readouterr().out.lower()
+    assert data["sourceHealth"]["narrator"]["state"] == "unavailable"
+    assert "metrics only" in capsys.readouterr().out.lower()
 
 
 def test_prompt_redacts_handoff_and_ignores_report(tmp_path: Path, start_watcher: Callable, client: Client) -> None:
     report = tmp_path / "report.md"
     report.write_text("## Summary\nTests passed.\n## Details\nBody marker.\n", encoding="utf-8")
-    watcher = start_watcher()
+    watcher = start_watcher(account="claude-a")
     settle(watcher, 0)
     client.commit(handoff("Judge", "- ad hoc | Fixed /private/folder\n- ad hoc | token=test-marker") + "## Next action\nReview check.\n")
     client.responses[STATUS]["dispatches"] = [{**dispatch("done"), "report": str(report)}]
@@ -292,7 +276,7 @@ def test_prompt_redacts_handoff_and_ignores_report(tmp_path: Path, start_watcher
 
 
 def test_changed_decision_is_verbatim_with_current_prose(tmp_path: Path, start_watcher: Callable, client: Client) -> None:
-    watcher = start_watcher()
+    watcher = start_watcher(account="claude-a")
     settle(watcher, 0)
     client.commit(handoff("Judge") + "## Open decisions\nPublish?\n")
     settle(watcher, 5)
@@ -310,7 +294,7 @@ def test_watcher_refuses_provider_cwd_inside_repository(tmp_path: Path, start_wa
     tmp = tmp_path / "scratch"
     tmp.mkdir()
     monkeypatch.setattr("tempfile.tempdir", str(tmp))
-    watcher = start_watcher()
+    watcher = start_watcher(account="claude-a")
     settle(watcher, 0)
     client.commit(handoff("Judge"))
     settle(watcher, 5)
@@ -321,7 +305,7 @@ def test_watcher_refuses_provider_cwd_inside_repository(tmp_path: Path, start_wa
 
 def test_distinct_narration_failures_print_once(tmp_path: Path, start_watcher: Callable, client: Client, capsys: pytest.CaptureFixture) -> None:
     replies = ["private rejection", "private malformed reply", None, "different rejection", None, "{}"]
-    watcher = start_watcher()
+    watcher = start_watcher(account="claude-a")
     settle(watcher, 0)
     for i, reply in enumerate(replies):
         client.is_error = i in (0, 3)
@@ -340,13 +324,13 @@ def test_distinct_narration_failures_print_once(tmp_path: Path, start_watcher: C
 
 @pytest.mark.parametrize("rebuild", ["restart", "divergent"])
 def test_history_rebuild_is_silent(tmp_path: Path, start_watcher: Callable, client: Client, rebuild: str) -> None:
-    watcher = start_watcher()
+    watcher = start_watcher(account="claude-a")
     settle(watcher, 0)
     client.responses[STATUS]["dispatches"] = [dispatch("running")]
     client.commit(handoff("Judge"))
     settle(watcher, 5)
     if rebuild == "restart":
-        watcher = start_watcher()
+        watcher = start_watcher(account="claude-a")
     else:
         client.timeline.clear()
     client.commit(handoff("Reflect"))
