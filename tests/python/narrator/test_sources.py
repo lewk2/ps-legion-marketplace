@@ -124,7 +124,7 @@ PR #9. [PR #1](https://github.com/example/elsewhere/pull/1)
 ## Recent evidence
 - ad hoc | Closed PR #15.
 """
-    refs = sources.handoff_records(handoff)
+    refs = {value for kind, value in sources.handoff_records(handoff) if kind == "pr"}
     commands["git", "remote"] = "origin\nupstream\n"
     origin = ("git", "remote", "get-url", "--all", "origin")
     upstream = (*origin[:-1], "upstream")

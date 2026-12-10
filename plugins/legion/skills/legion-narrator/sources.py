@@ -326,8 +326,7 @@ def github_target(repo: Path) -> str:
     return match[1]
 
 
-def read_prs(repo: Path, references: list[Record]) -> tuple[list[dict], list[dict]]:
-    refs = [value for kind, value in references if kind == "pr"]
+def read_prs(repo: Path, refs: set[str]) -> tuple[list[dict], list[dict]]:
     if not refs:
         return [], []
     target = github_target(repo)

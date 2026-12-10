@@ -3,7 +3,7 @@
 import json
 import subprocess
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -44,7 +44,8 @@ def atomic_json(path: Path, value: dict) -> None:
 def empty_state(repo: Path) -> dict:
     return {
         "cursor": None,
-        "handoff": [],
+        "fields": {},
+        "pr_refs": None,
         "accounts": None,
         "runs": None,
         "identity": {"repository": repo.name, "guardian": None},
@@ -121,7 +122,7 @@ class Watcher:
         if name in self.jobs:
             self.obsolete.add(name)
 
-    def replace_targets(self, name: str, targets: list) -> None:
+    def replace_targets(self, name: str, targets: Collection[str]) -> None:
         self.refresh(name)
         self.state["sourceHealth"][name] = health("unavailable" if targets else "idle")
 
@@ -142,27 +143,31 @@ class Watcher:
         if result.rebuild and s["cursor"] is not None:
             s["recent"] = []
             self.pending.clear()
-        old_work, new_work = dict(s["handoff"]), dict(result.handoff)
-        if result.rebuild or any(old_work.get(k) != new_work.get(k) for k in ("stage", "activity")):
+        fields = {}
+        refs = set()
+        for kind, value in result.handoff:
+            if kind == "pr":
+                refs.add(value)
+            elif kind != "outcome":
+                fields[kind] = value
+        if result.rebuild or any(s["fields"].get(k) != fields.get(k) for k in ("stage", "activity")):
             if "narrator" in self.jobs:
                 self.obsolete.add("narrator")
             if s["narratedAt"]:
                 s["sourceHealth"]["narrator"] = health("stale", s["narratedAt"])
-        old_refs = {v for k, v in s["handoff"] if k == "pr"}
-        refs = {v for k, v in result.handoff if k == "pr"}
-        if old_refs != refs or s["cursor"] is None:
-            self.replace_targets("github", sorted(refs))
+        if refs != s["pr_refs"]:
+            self.replace_targets("github", refs)
             s["pr"], s["checks"] = [], []
         if s["cursor"] is not None and result.state_changed:
             self.refresh("goals")
             self.refresh("backlog")
-        s.update(cursor=result.cursor, handoff=result.handoff)
+        s.update(cursor=result.cursor, fields=fields, pr_refs=refs)
         self.record(result.events, now, live=not result.rebuild)
 
     def apply_status(self, result: sources.Status, now: float) -> None:
         s = self.state
         if s["accounts"] is None or list(result.accounts) != list(s["accounts"]):
-            self.replace_targets("usage", list(result.accounts))
+            self.replace_targets("usage", result.accounts)
             s["usage"] = [u for u in s["usage"] if u["account"] in result.accounts]
         if self.account:
             self.select_login(result.accounts)
@@ -289,7 +294,7 @@ class Watcher:
             return False
         batch = sorted(self.pending, key=lambda e: e["time"])
         self.through = batch[-1]["key"]
-        self.jobs["narrator"] = self.pool.submit(narration.narrate, self.repo, self.login, batch, dict(s["handoff"]))
+        self.jobs["narrator"] = self.pool.submit(narration.narrate, self.repo, self.login, batch, s["fields"])
         self.next_call = now + 60
         self.pending.clear()
         return True
@@ -307,8 +312,8 @@ class Watcher:
         self.poll("status", now, sources.read_status, s["runs"], stamp(now))
         self.poll("goals", now, sources.read_goals)
         self.poll("backlog", now, sources.read_backlog)
-        if any(k == "pr" for k, _ in s["handoff"]):
-            self.poll("github", now, sources.read_prs, s["handoff"])
+        if s["pr_refs"]:
+            self.poll("github", now, sources.read_prs, s["pr_refs"])
         if s["accounts"]:
             self.poll("usage", now, sources.read_limits, list(s["accounts"]))
         if self.advance_narration(now):
@@ -319,7 +324,7 @@ class Watcher:
 
     def dashboard(self, now: float) -> dict:
         s = self.state
-        fields = dict(s["handoff"])
+        fields = s["fields"]
         milestone, _, stage = fields.get("stage", "").partition(" | ")
         work = {k: fields.get(k) for k in ("activity", "nextAction", "openDecision")}
         work.update(milestoneId=milestone if stage else None, stage=stage or None)
