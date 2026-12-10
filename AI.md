@@ -199,7 +199,7 @@ The watcher atomically publishes `.legion/temp/narrator/data.json` on change and
 | `identity`, `work`, `roadmap` | Repository and Guardian names. The committed handoff supplies `milestoneId`, `stage`, `activity`, `nextAction` and `openDecision`. Ordered goals contain milestones and tasks with IDs, titles, status and `waitingOn`. The active stage joins by full milestone ID. |
 | `runs`, `counts`, `usage` | Listed dispatches carry `id`, `task`, `account`, `mode`, `state`, `startedAt` and `elapsedSeconds`. Counts are `activeRuns`, `finishedOpen`, `openGoals` and `backlog`. Account readings give availability, observation time and windows with `usedPercent` and `resetAt`. |
 | `pr`, `checks` | Each named PR has a number, title, state and `headRefOid`. Each check carries its PR number, observed head, name and state. |
-| `recent`, `lastEvent` | Newest-first facts and the latest entry. Each has a stable `key`, `type`, `time`, `detail` and `source` such as a commit or dispatch ID. Committed stages and outcomes come from the handoff. Live dispatch observations cover the current watcher session. |
+| `recent`, `lastEvent` | Newest-first facts and the latest entry. Each has a stable `key`, `type`, `time`, `detail` and the source commit ID in `source`. Entries record stage changes and settled outcomes from the committed handoff. |
 | `narrative`, `narratedThrough`, `narratedAt` | The reply has one field, `whatHappened`, containing a sentence of up to 240 characters or `null`. The other fields identify the last event covered and when narration finished. |
 
 ## Configuration and guarantees

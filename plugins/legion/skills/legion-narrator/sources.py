@@ -199,10 +199,9 @@ TERMINAL = {"done", "failed", "stopped", "lost"}
 class Status:
     identity: dict
     accounts: dict[str, dict]
-    runs: dict[str, dict]
+    runs: list[dict]
     active: int
     finished_open: int
-    events: list[Event]
 
 
 def rows(value: object) -> list[dict]:
@@ -218,12 +217,6 @@ def text_field(row: dict, key: str) -> str:
     return value
 
 
-def run_event(run: dict, kind: str, time: str) -> Event:
-    label = run["task"] or run["id"]
-    detail = "left open list" if kind == "departure" else kind
-    return {"source": run["id"], "key": f"{run['id']}:{kind}", "time": time, "type": kind, "detail": f"{label} · {detail}"}
-
-
 def status_accounts(raw: list[dict]) -> dict[str, dict]:
     accounts = {}
     for account in raw:
@@ -236,13 +229,13 @@ def status_accounts(raw: list[dict]) -> dict[str, dict]:
     return accounts
 
 
-def read_status(repo: Path, previous: dict[str, dict] | None, time: str) -> Status:
+def read_status(repo: Path, time: str) -> Status:
     raw = json.loads(command(repo, "legion", "status", "--json"))
     if raw["warnings"] != [] or raw["settings"]["state"] != "ok":
         raise ValueError("Incomplete status")
     accounts = status_accounts(rows(raw["accounts"]))
     identity = {"repository": repo.name, "guardian": raw["repository"]["guardian"]}
-    runs, events = {}, []
+    runs = {}
     for row in rows(raw["dispatches"]):
         run_id, state = text_field(row, "id"), text_field(row, "state")
         if run_id in runs or state not in TERMINAL | {"starting", "running"}:
@@ -254,16 +247,8 @@ def read_status(repo: Path, previous: dict[str, dict] | None, time: str) -> Stat
         run = {k: row[k] for k in ("id", "task", "account", "mode", "state")}
         run.update(startedAt=started, elapsedSeconds=elapsed)
         runs[run_id] = run
-        before = (previous or {}).get(run_id)
-        if previous is not None and before is None:
-            events.append(run_event(run, "dispatched", time))
-        if previous is not None and state in TERMINAL and (before is None or before["state"] != state):
-            events.append(run_event(run, state, time))
-    for run_id, old in (previous or {}).items():
-        if run_id not in runs:
-            events.append(run_event(old, "departure", time))
     finished = sum(run["state"] in TERMINAL for run in runs.values())
-    return Status(identity, accounts, runs, len(runs) - finished, finished, events)
+    return Status(identity, accounts, list(runs.values()), len(runs) - finished, finished)
 
 
 def strategy(repo: Path, *args: str) -> dict:

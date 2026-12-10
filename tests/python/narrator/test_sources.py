@@ -47,36 +47,30 @@ def status(*runs: dict) -> dict:
     }
 
 
-def test_warning_then_healthy_empty_establishes_departure_only(tmp_path: Path, sources: ModuleType, commands: dict) -> None:
+def test_status_reads_open_runs_counts_and_elapsed_time(tmp_path: Path, sources: ModuleType, commands: dict) -> None:
     row = dispatch("running")
     commands[STATUS] = status(row)
-    first = sources.read_status(tmp_path, None, DATE)
+    first = sources.read_status(tmp_path, "2026-01-01T09:00:05+00:00")
     assert first.identity == {"repository": tmp_path.name, "guardian": "guardian-a"}
-    assert first.events == []
     assert first.accounts["claude-a"] == {"tool": "claude", "placement": "local", "config_dir": "~/local-a"}
     assert first.accounts["claude-b"]["config_dir"] is first.accounts["codex-c"]["config_dir"] is None
-    assert first.runs["run-17"]["elapsedSeconds"] == 0
+    assert first.runs[0]["elapsedSeconds"] == 5
     assert first.active == 1
     assert first.finished_open == 0
 
     commands[STATUS] = {**status(), "warnings": ["incomplete"]}
     with pytest.raises(ValueError):
-        sources.read_status(tmp_path, first.runs, DATE)
+        sources.read_status(tmp_path, DATE)
     commands[STATUS] = status()
-    empty = sources.read_status(tmp_path, first.runs, DATE)
+    empty = sources.read_status(tmp_path, DATE)
     assert empty.active == empty.finished_open == 0
-    assert [(e["source"], e["type"], e["detail"]) for e in empty.events] == [("run-17", "departure", "Review monitor · left open list")]
-    assert sources.read_status(tmp_path, empty.runs, DATE).events == []
-
     commands[STATUS] = status(dispatch("failed", "run-18"))
-    later = sources.read_status(tmp_path, empty.runs, DATE)
-    assert [(e["source"], e["type"]) for e in later.events] == [("run-18", "dispatched"), ("run-18", "failed")]
-    assert "summary" not in later.events[-1]
+    later = sources.read_status(tmp_path, DATE)
     assert later.finished_open == 1
-    assert sources.read_status(tmp_path, later.runs, DATE).events == []
+    assert later.runs[0]["state"] == "failed"
     commands[STATUS] = {**status(), "dispatches": {}}
     with pytest.raises(ValueError):
-        sources.read_status(tmp_path, later.runs, DATE)
+        sources.read_status(tmp_path, DATE)
 
 
 def test_strategy_and_limits_preserve_order_and_unknowns(tmp_path: Path, sources: ModuleType, commands: dict) -> None:

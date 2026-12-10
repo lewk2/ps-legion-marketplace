@@ -72,7 +72,7 @@ What must stay true: members can read goals and backlog. The strategy service re
 
 Narrator reads `state/` from the inner Git repository in Private mode and `.legion/state/` from the outer repository in Shared mode. It compares the committed `handoff.md` with its parents. Stage transitions and settled outcomes carry their source commit, commit time and record identity. New state commits also refresh the live goals and backlog from the CLI. Only changes after the initial replay are eligible for narration. [Narrator](plugins/legion/skills/legion-narrator/SKILL.md)
 
-The watcher keeps its cursor, dispatch observations, pending evidence and prose in memory. Each start rebuilds the feed silently from Git and baselines the first healthy dispatch list. If the cursor leaves the reachable history, the watcher silently rebuilds from the new history. [Published snapshot](AI.md#narrator-snapshot)
+The watcher keeps its cursor, current dispatch list, pending evidence and prose in memory. Each start rebuilds the feed silently from Git. If the cursor leaves the reachable history, the watcher silently rebuilds from the new history. [Published snapshot](AI.md#narrator-snapshot)
 
 Narration batches new semantic evidence after 15 quiet seconds and spaces call starts at least 60 seconds apart. One worker sends up to 8 KiB of redacted evidence and instructions. The watcher applies completed source reads before considering a reply, discards prose superseded by newer evidence and publishes the validated `whatHappened` field with its batch attribution. The page shows the current handoff’s next action and open decision verbatim. [Provider isolation](plugins/legion/skills/legion-narrator/references/run.md)
 

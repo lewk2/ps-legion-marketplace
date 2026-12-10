@@ -10,7 +10,6 @@ import pytest
 from test_replay import handoff
 from test_sources import GH_FIELDS, STATUS, dispatch
 from test_watch import (
-    HEAD,
     LIMITS,
     Commands,
     read,
@@ -141,8 +140,13 @@ def test_only_settled_evidence_starts_one_bounded_call(tmp_path: Path, start_wat
     settle(watcher, 0)
     client.responses[pr]["statusCheckRollup"] = [{"name": "lint", "conclusion": "FAILURE"}]
     client.responses[LIMITS][0]["running"] = 2
+    client.responses[STATUS]["dispatches"] = [dispatch("running")]
+    settle(watcher, 270)
     settle(watcher, 300)
-    assert read(tmp_path)["checks"][0]["state"] == "FAILURE"
+    data = read(tmp_path)
+    assert data["checks"][0]["state"] == "FAILURE"
+    assert data["counts"]["activeRuns"] == 1
+    assert [e["type"] for e in data["recent"]] == ["stage"]
     assert not client.inputs
     client.commit(handoff("Judge", "- ad hoc | Verified checks at /private/path\n- ad hoc | api_key=test-marker"))
     settle(watcher, 305)
@@ -164,8 +168,7 @@ def test_only_settled_evidence_starts_one_bounded_call(tmp_path: Path, start_wat
     assert len(client.inputs) == 1
 
 
-@pytest.mark.parametrize("change", ["stage", "dispatch"])
-def test_reply_after_newer_batch_is_discarded(tmp_path: Path, start_watcher: Callable, client: Client, change: str) -> None:
+def test_reply_after_newer_batch_is_discarded(tmp_path: Path, start_watcher: Callable, client: Client) -> None:
     watcher = start_watcher()
     settle(watcher, 0)
     client.commit(handoff("Judge") + "## Open decisions\nPublish?\n")
@@ -174,17 +177,11 @@ def test_reply_after_newer_batch_is_discarded(tmp_path: Path, start_watcher: Cal
     try:
         settle(watcher, 20, slow="narrator")
         assert client.started.wait(3)
-        if change == "stage":
-            client.commit(handoff("Reflect"))
-        else:
-            client.responses[STATUS]["dispatches"] = [dispatch("running")]
+        client.commit(handoff("Reflect"))
         settle(watcher, 25, slow="narrator")
         settle(watcher, 55, slow="narrator")
         assert read(tmp_path)["updatedAt"] == stamp(55)
-        if change == "stage":
-            assert read(tmp_path)["work"]["stage"] == "Reflect"
-        else:
-            assert read(tmp_path)["counts"]["activeRuns"] == 1
+        assert read(tmp_path)["work"]["stage"] == "Reflect"
         assert len(client.inputs) == 1
     finally:
         client.block.set()
@@ -195,7 +192,7 @@ def test_reply_after_newer_batch_is_discarded(tmp_path: Path, start_watcher: Cal
     settle(watcher, 80)
     assert len(client.inputs) == 2
     assert "Judge" in client.inputs[0]
-    assert ("Reflect" in client.inputs[1]) == (change == "stage")
+    assert "Reflect" in client.inputs[1]
     assert read(tmp_path)["narratedThrough"] == read(tmp_path)["lastEvent"]["key"]
 
 
@@ -362,18 +359,3 @@ def test_history_rebuild_is_silent(tmp_path: Path, start_watcher: Callable, clie
     assert data["narratedAt"] is None
     assert not client.inputs
     assert not (tmp_path / ".legion/temp/narrator/state.json").exists()
-
-
-def test_dispatch_during_initial_replay_is_live(tmp_path: Path, start_watcher: Callable, client: Client) -> None:
-    client.gates[HEAD] = threading.Event()
-    watcher = start_watcher()
-    try:
-        settle(watcher, 0, slow="git")
-        client.responses[STATUS]["dispatches"] = [dispatch("done")]
-        settle(watcher, 5, slow="git")
-    finally:
-        client.gates[HEAD].set()
-    settle(watcher, 6)
-    settle(watcher, 21)
-    assert len(client.inputs) == 1
-    assert {event["type"] for event in read(tmp_path)["recent"]} == {"stage", "dispatched", "done"}

@@ -47,7 +47,7 @@ def empty_state(repo: Path) -> dict:
         "fields": {},
         "pr_refs": None,
         "accounts": None,
-        "runs": None,
+        "runs": [],
         "identity": {"repository": repo.name, "guardian": None},
         "counts": dict.fromkeys(("activeRuns", "finishedOpen", "openGoals", "backlog")),
         "roadmap": [],
@@ -101,7 +101,6 @@ class Watcher:
         sources.refuse_links(self.repo, self.folder / "data.json")
         self.folder.mkdir(parents=True, exist_ok=True)
         self.state = empty_state(self.repo)
-        self.seen_runs: set[str] = set()
         self.reported_failures: set[str] = set()
         self.pending: list[sources.Event] = []
         self.next_call = 0.0
@@ -164,7 +163,7 @@ class Watcher:
         s.update(cursor=result.cursor, fields=fields, pr_refs=refs)
         self.record(result.events, now, live=not result.rebuild)
 
-    def apply_status(self, result: sources.Status, now: float) -> None:
+    def apply_status(self, result: sources.Status) -> None:
         s = self.state
         if s["accounts"] is None or list(result.accounts) != list(s["accounts"]):
             self.replace_targets("usage", result.accounts)
@@ -173,9 +172,6 @@ class Watcher:
             self.select_login(result.accounts)
         s.update(identity=result.identity, accounts=result.accounts, runs=result.runs)
         s["counts"].update(activeRuns=result.active, finishedOpen=result.finished_open)
-        events = [e for e in result.events if e["key"] not in self.seen_runs]
-        self.seen_runs.update(e["key"] for e in events)
-        self.record(events, now, live=True)
 
     def select_login(self, accounts: dict) -> None:
         row = accounts.get(self.account, {})
@@ -219,7 +215,7 @@ class Watcher:
                 if result is not None:
                     self.apply_git(result, now)
             elif name == "status":
-                self.apply_status(result, now)
+                self.apply_status(result)
             elif name == "goals":
                 s["counts"]["openGoals"], s["roadmap"] = result
             elif name == "backlog":
@@ -304,7 +300,7 @@ class Watcher:
                 self.finish(name, self.jobs.pop(name), now)
                 changed = True
         self.poll("git", now, sources.read_handoff_history, s["cursor"])
-        self.poll("status", now, sources.read_status, s["runs"], stamp(now))
+        self.poll("status", now, sources.read_status, stamp(now))
         self.poll("goals", now, sources.read_goals)
         self.poll("backlog", now, sources.read_backlog)
         if s["pr_refs"]:
@@ -327,14 +323,13 @@ class Watcher:
         for goal in s["roadmap"]:
             milestones = [{**m, "stage": stage if m["id"] == work["milestoneId"] else None} for m in goal["milestones"]]
             roadmap.append({**goal, "milestones": milestones})
-        public = ("identity", "counts", "sourceHealth", "usage", "pr", "checks", "recent", "narrative", "narratedThrough", "narratedAt")
+        public = ("identity", "counts", "sourceHealth", "usage", "runs", "pr", "checks", "recent", "narrative", "narratedThrough", "narratedAt")
         return {
             "schemaVersion": 1,
             "updatedAt": stamp(now),
             "mode": "narration" if self.login else "metrics-only",
             "work": work,
             "roadmap": roadmap,
-            "runs": list((s["runs"] or {}).values()),
             "lastEvent": next(iter(s["recent"]), None),
             **{k: s[k] for k in public},
         }
