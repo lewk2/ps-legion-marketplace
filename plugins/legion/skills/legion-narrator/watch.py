@@ -252,25 +252,20 @@ class Watcher:
         self.obsolete.discard("narrator")
         try:
             reply = job.result()
-        except (narration.IsolationError, FileNotFoundError) as error:
+        except (narration.IsolationError, FileNotFoundError):
             self.account = self.login = None
             self.pending.clear()
             s["sourceHealth"]["narrator"] = health("unavailable", s["narratedAt"])
-            diagnostic = "Claude isolation could not be verified. Using metrics only until restart."
-            if isinstance(error, narration.IsolationError) and error.args:
-                diagnostic = f"Narration failed: {error}. {diagnostic}"
-            print(diagnostic, flush=True)
+            print("Claude isolation could not be verified. Using metrics only until restart.", flush=True)
             return
         except READ_ERRORS as error:
             s["sourceHealth"]["narrator"] = health("stale" if s["narratedAt"] else "unavailable", s["narratedAt"])
-            if isinstance(error, narration.NarrationError):
-                reason = str(error)
-            elif isinstance(error, json.JSONDecodeError):
-                reason = "the reply was not valid JSON"
-            elif isinstance(error, (subprocess.TimeoutExpired, TimeoutError)):
+            if isinstance(error, (subprocess.TimeoutExpired, TimeoutError)):
                 reason = "timed out"
+            elif isinstance(error, (narration.ProviderError, subprocess.CalledProcessError)):
+                reason = "the provider rejected the request"
             else:
-                reason = f"could not read the narration result ({type(error).__name__})"
+                reason = "the reply was malformed"
             if reason not in self.reported_failures:
                 self.reported_failures.add(reason)
                 print(f"Narration failed: {reason}", flush=True)

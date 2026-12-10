@@ -323,12 +323,11 @@ def test_watcher_refuses_provider_cwd_inside_repository(tmp_path: Path, start_wa
 
 
 def test_distinct_narration_failures_print_once(tmp_path: Path, start_watcher: Callable, client: Client, capsys: pytest.CaptureFixture) -> None:
-    login_error = "Not logged in · Please run /login"
-    replies = [login_error, "private malformed reply", None, login_error, None, "another malformed reply"]
+    replies = ["private rejection", "private malformed reply", None, "different rejection", None, "{}"]
     watcher = start_watcher()
     settle(watcher, 0)
     for i, reply in enumerate(replies):
-        client.is_error = reply == login_error
+        client.is_error = i in (0, 3)
         client.reply = reply
         client.commit(handoff("Judge" if i % 2 == 0 else "Reflect"))
         settle(watcher, 5 + 60 * i)
@@ -336,29 +335,10 @@ def test_distinct_narration_failures_print_once(tmp_path: Path, start_watcher: C
     assert len(client.inputs) == len(replies)
     assert read(tmp_path)["sourceHealth"]["narrator"]["state"] == "unavailable"
     assert capsys.readouterr().out.splitlines() == [
-        f"Narration failed: {login_error}",
-        "Narration failed: the reply was not valid JSON",
+        "Narration failed: the provider rejected the request",
+        "Narration failed: the reply was malformed",
         "Narration failed: timed out",
     ]
-
-
-@pytest.mark.parametrize(
-    ("detail", "expected"),
-    [
-        ("Not logged in\n" + "x" * 150, "Not logged in " + "x" * 106),
-        ("x" * 125 + " token=test-marker", "[redacted]"),
-        ("Rejected input: internal review detail", "[redacted]"),
-    ],
-)
-def test_client_diagnostic_is_bounded_and_safe(start_watcher: Callable, client: Client, capsys: pytest.CaptureFixture, detail: str, expected: str) -> None:
-    client.is_error = True
-    client.reply = detail
-    watcher = start_watcher()
-    settle(watcher, 0)
-    client.commit(handoff("Judge", activity="internal review detail"))
-    settle(watcher, 5)
-    settle(watcher, 20)
-    assert capsys.readouterr().out.splitlines() == [f"Narration failed: {expected}"]
 
 
 @pytest.mark.parametrize("rebuild", ["restart", "divergent"])
