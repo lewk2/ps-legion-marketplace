@@ -116,7 +116,7 @@ def test_local_haiku_invocation_requires_empty_init_tools_and_mcp(tmp_path: Path
     if init == [INIT]:
         assert data["mode"] == "narration"
         assert data["narrative"] == PROSE
-        assert data["narratedThrough"] == data["lastEvent"]["key"]
+        assert data["narratedThrough"] == data["recent"][0]["key"]
     else:
         assert data["mode"] == "metrics-only"
         assert data["sourceHealth"]["narrator"]["state"] == "unavailable"
@@ -141,7 +141,7 @@ def test_only_settled_evidence_starts_one_bounded_call(tmp_path: Path, start_wat
     settle(watcher, 270)
     settle(watcher, 300)
     data = read(tmp_path)
-    assert data["checks"][0]["state"] == "FAILURE"
+    assert data["pr"][0]["checks"][0]["state"] == "FAILURE"
     assert data["counts"]["activeRuns"] == 1
     assert [e["type"] for e in data["recent"]] == ["stage"]
     assert not client.inputs
@@ -190,7 +190,7 @@ def test_reply_after_newer_batch_is_discarded(tmp_path: Path, start_watcher: Cal
     assert len(client.inputs) == 2
     assert "Judge" in client.inputs[0]
     assert "Reflect" in client.inputs[1]
-    assert read(tmp_path)["narratedThrough"] == read(tmp_path)["lastEvent"]["key"]
+    assert read(tmp_path)["narratedThrough"] == read(tmp_path)["recent"][0]["key"]
 
 
 @pytest.mark.parametrize("opening", ["```", "```json"])
@@ -232,7 +232,7 @@ def test_invalid_reply_keeps_timestamped_prose(tmp_path: Path, start_watcher: Ca
     data = read(tmp_path)
     assert previous["narrative"] == data["narrative"] == PROSE
     assert previous["narratedAt"] == data["narratedAt"] == stamp(20)
-    assert previous["narratedThrough"] == data["narratedThrough"] != data["lastEvent"]["key"]
+    assert previous["narratedThrough"] == data["narratedThrough"] != data["recent"][0]["key"]
     assert data["sourceHealth"]["narrator"] == {"state": "stale", "observedAt": stamp(20)}
     settle(watcher, 180)
     assert len(client.inputs) == 2

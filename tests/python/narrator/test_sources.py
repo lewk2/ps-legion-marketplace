@@ -128,12 +128,14 @@ PR #9. [PR #1](https://github.com/example/elsewhere/pull/1)
     cli = ("gh", "pr", "view", "9", "--repo", "example/project", "--json", GH_FIELDS)
     commands[cli] = pr
     commands[(*cli[:3], "11", *cli[4:])] = {**pr, "number": 11, "statusCheckRollup": []}
-    prs, checks = sources.read_prs(tmp_path, refs)
+    prs = sources.read_prs(tmp_path, refs)
     assert [p["number"] for p in prs] == [9, 11]
-    assert checks == [{"pr": 9, "headRefOid": "a" * 40, "name": "lint", "state": "FAILURE"}]
+    assert prs[0]["headRefOid"] == "a" * 40
+    assert prs[0]["checks"] == [{"name": "lint", "state": "FAILURE"}]
+    assert prs[1]["checks"] == []
     commands[cli] = {**pr, "headRefOid": "b" * 40, "statusCheckRollup": [{"context": "test", "state": "PENDING"}]}
-    prs, checks = sources.read_prs(tmp_path, refs)
-    assert checks == [{"pr": 9, "headRefOid": prs[0]["headRefOid"], "name": "test", "state": "PENDING"}]
+    prs = sources.read_prs(tmp_path, refs)
+    assert prs[0]["checks"] == [{"name": "test", "state": "PENDING"}]
     assert prs[0]["headRefOid"] == "b" * 40
     commands[cli]["statusCheckRollup"] = None
     with pytest.raises(ValueError):
@@ -145,4 +147,4 @@ PR #9. [PR #1](https://github.com/example/elsewhere/pull/1)
     commands[origin] = "https://github.com/example/project.git"
     commands["git", "remote"] = "origin\n"
     commands[cli] = pr
-    assert sources.read_prs(tmp_path, refs)[0][0]["headRefOid"] == "a" * 40
+    assert sources.read_prs(tmp_path, refs)[0]["headRefOid"] == "a" * 40

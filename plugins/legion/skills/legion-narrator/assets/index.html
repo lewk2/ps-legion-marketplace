@@ -377,7 +377,8 @@ function roadmap(data) {
   if (milestone) {
     const line = add(head, "div", null, "line");
     add(line, "span", milestone.title, "clip grow mile-title");
-    add(line, "small", joined(milestone.stage || "stage unknown", milestone.waitingOn), "clip");
+    const stage = milestone.id === data.work.milestoneId ? data.work.stage : null;
+    add(line, "small", joined(stage || "stage unknown", milestone.waitingOn), "clip");
     const done = tasks.filter(t => t.status === "done").length;
     add(line, "small", done + "/" + tasks.length, "fixed");
     bar(line, done, tasks.length, done + " of " + tasks.length + " tasks done");
@@ -398,9 +399,8 @@ function pullRequests(data) {
   const closed = data.pr.filter(p => ["MERGED","CLOSED"].includes(p.state));
   strip("closed", closed, "Closed / merged", (row, p) => add(row, "span", "#" + p.number + " " + p.state.toLowerCase(), "chip"));
   const open = data.pr.filter(p => !["MERGED","CLOSED"].includes(p.state)).map(pr => {
-    const checks = data.checks.filter(c => c.pr === pr.number && c.headRefOid === pr.headRefOid);
     const counts = {failed:0, passed:0, pending:0, skipped:0, unknown:0};
-    for (const c of checks) {
+    for (const c of pr.checks) {
       if (/FAIL|ERROR|TIMED_OUT|CANCELLED|ACTION_REQUIRED|STARTUP_FAILURE|STALE/.test(c.state)) counts.failed++;
       else if (c.state === "SUCCESS") counts.passed++;
       else if (/SKIPPED|NEUTRAL/.test(c.state)) counts.skipped++;
@@ -429,7 +429,7 @@ function render(data) {
     add(stat, "b", data.counts[key] ?? "—");
     stat.append(label);
   }
-  const work = data.work, event = data.lastEvent, prose = data.narrative;
+  const work = data.work, event = data.recent[0], prose = data.narrative;
   const titles = new Map(data.roadmap.flatMap(goal => goal.milestones.map(m => [m.id,m.title])));
   const detail = text => text?.replace(/\b\d{8}-\d{6}-[0-9a-f]{4}\b/g, id => titles.get(id) || id);
   const narrated = data.mode === "narration" && data.narratedAt;
@@ -444,8 +444,7 @@ function render(data) {
   const sentences = text => text.split(/(?<=[.!?])\s+|\n+/).filter(Boolean);
   rows("stage", [...sentences(work.stage || "Stage unknown."), ...sentences(work.activity === "none" ? "Idle." : work.activity || "Activity unknown.")], "", (row,s) => add(row,"span",s,"clip"));
   rows("activity", data.recent, "No recorded activity.", (row,e) => {
-    const source = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(e.source) ? e.source.slice(0,7) : e.source;
-    add(row, "small", joined(when(e.time),e.type,source), "clip");
+    add(row, "small", joined(when(e.time),e.type,e.source.slice(0,7)), "clip");
     const full = detail(e.detail) || "";
     const span = add(row, "span", null, "clip detail");
     span.title = full;

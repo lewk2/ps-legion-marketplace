@@ -53,7 +53,6 @@ def empty_state(repo: Path) -> dict:
         "roadmap": [],
         "usage": [],
         "pr": [],
-        "checks": [],
         "sourceHealth": {name: health() for name in INTERVAL},
         "recent": [],
         "narrative": {"whatHappened": None},
@@ -122,7 +121,7 @@ class Watcher:
                 s["sourceHealth"]["narrator"] = health("stale", s["narratedAt"])
         if refs != s["pr_refs"]:
             self.replace_targets("github", refs)
-            s["pr"], s["checks"] = [], []
+            s["pr"] = []
         if s["cursor"] is not None and result.state_changed:
             self.refresh("goals")
             self.refresh("backlog")
@@ -187,7 +186,7 @@ class Watcher:
             elif name == "backlog":
                 s["counts"]["backlog"] = result
             elif name == "github":
-                s["pr"], s["checks"] = result
+                s["pr"] = result
             else:
                 self.apply_usage(result)
                 current = not any(row["state"] != "current" and row["reason"] for row in result)
@@ -285,18 +284,12 @@ class Watcher:
         milestone, _, stage = fields.get("stage", "").partition(" | ")
         work = {k: fields.get(k) for k in ("activity", "nextAction", "openDecision")}
         work.update(milestoneId=milestone if stage else None, stage=stage or None)
-        roadmap = []
-        for goal in s["roadmap"]:
-            milestones = [{**m, "stage": stage if m["id"] == work["milestoneId"] else None} for m in goal["milestones"]]
-            roadmap.append({**goal, "milestones": milestones})
-        public = ("identity", "counts", "sourceHealth", "usage", "runs", "pr", "checks", "recent", "narrative", "narratedThrough", "narratedAt")
+        public = ("identity", "counts", "sourceHealth", "usage", "runs", "roadmap", "pr", "recent", "narrative", "narratedThrough", "narratedAt")
         return {
             "schemaVersion": 1,
             "updatedAt": stamp(now),
             "mode": "narration" if self.login else "metrics-only",
             "work": work,
-            "roadmap": roadmap,
-            "lastEvent": next(iter(s["recent"]), None),
             **{k: s[k] for k in public},
         }
 

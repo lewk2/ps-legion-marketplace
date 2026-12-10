@@ -128,7 +128,7 @@ def test_metrics_publish_during_slow_read(tmp_path: Path, start_watcher: Callabl
         assert data["work"] == {"milestoneId": MILESTONE, "stage": "Tasks", "activity": "reviewing", "nextAction": "Read report.", "openDecision": None}
         assert data["sourceHealth"]["github"] == {"state": "idle", "observedAt": None}
         assert data["usage"][0]["account"] == "claude-a"
-        assert data["lastEvent"] == data["recent"][0]
+        assert "lastEvent" not in data
         assert data["narratedAt"] is data["narratedThrough"] is None
         assert not any(data["narrative"].values())
         assert "config_dir" not in json.dumps(data)
@@ -141,7 +141,7 @@ def test_metrics_publish_during_slow_read(tmp_path: Path, start_watcher: Callabl
     finally:
         commands.gates[GOALS].set()
     settle(watcher, 65)
-    assert read(tmp_path)["roadmap"][0]["milestones"][0]["stage"] == "Tasks"
+    assert "stage" not in read(tmp_path)["roadmap"][0]["milestones"][0]
     assert commands.calls[GOALS] <= 2
     assert commands.calls[BACKLOG] == 2
     assert commands.calls[LIMITS] == 1
@@ -177,13 +177,13 @@ def test_superseded_pr_response_is_discarded(tmp_path: Path, start_watcher: Call
         commands.commit(handoff("Judge") + "## Branch\nPR #2\n")
         settle(watcher, 65, slow="github")
         data = read(tmp_path)
-        assert data["pr"] == data["checks"] == []
+        assert data["pr"] == []
         assert data["sourceHealth"]["github"]["observedAt"] is None
         commands.gates[pr(1)].set()
         assert not wait([watcher.jobs["github"]], timeout=3).not_done
         settle(watcher, 66, slow="github")
         data = read(tmp_path)
-        assert data["pr"] == data["checks"] == []
+        assert data["pr"] == []
         assert data["sourceHealth"]["github"]["observedAt"] is None
     finally:
         for gate in commands.gates.values():
@@ -191,7 +191,8 @@ def test_superseded_pr_response_is_discarded(tmp_path: Path, start_watcher: Call
     settle(watcher, 67)
     data = read(tmp_path)
     assert [p["number"] for p in data["pr"]] == [2]
-    assert data["checks"] == [{"pr": 2, "name": "lint", "state": "FAILURE", "headRefOid": "2" * 40}]
+    assert "checks" not in data
+    assert data["pr"][0]["checks"] == [{"name": "lint", "state": "FAILURE"}]
     assert commands.calls[pr(2)] == 1
 
 

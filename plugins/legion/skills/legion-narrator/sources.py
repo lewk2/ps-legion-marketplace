@@ -311,27 +311,28 @@ def github_target(repo: Path) -> str:
     return match[1]
 
 
-def read_prs(repo: Path, refs: set[str]) -> tuple[list[dict], list[dict]]:
+def read_prs(repo: Path, refs: set[str]) -> list[dict]:
     if not refs:
-        return [], []
+        return []
     target = github_target(repo)
     numbers = []
     for ref in refs:
         owner_repo, _, digits = ref.rpartition("#")
         if not owner_repo or owner_repo.casefold() == target.casefold():
             numbers.append(int(digits))
-    prs, checks = [], []
+    prs = []
     for number in sorted(set(numbers)):
         fields = "number,title,state,headRefOid,statusCheckRollup"
         raw = json.loads(command(repo, "gh", "pr", "view", str(number), "--repo", target, "--json", fields))
         head = text_field(raw, "headRefOid")
         if raw["number"] != number or not re.fullmatch(r"[a-fA-F0-9]{40}|[a-fA-F0-9]{64}", head):
             raise ValueError("Unconfirmed pull request head")
-        prs.append({"number": number, "headRefOid": head, "state": text_field(raw, "state"), "title": raw["title"]})
+        checks = []
         for check in rows(raw["statusCheckRollup"]):
             name = check.get("name") or check.get("context")
             state = check.get("conclusion") or check.get("status") or check.get("state")
             if not name or not state:
                 raise ValueError("Incomplete check")
-            checks.append({"pr": number, "headRefOid": head, "name": name, "state": state})
-    return prs, checks
+            checks.append({"name": name, "state": state})
+        prs.append({"number": number, "headRefOid": head, "state": text_field(raw, "state"), "title": raw["title"], "checks": checks})
+    return prs
