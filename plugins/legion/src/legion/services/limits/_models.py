@@ -45,6 +45,10 @@ class LimitRow(BaseModel):
     limit_id: str | None = None
     window_role: Literal["primary", "secondary"] | None = None
     window_minutes: int | None = None
+    unit: str | None = None
+    used_amount: str | None = None
+    limit_amount: str | None = None
+    left_amount: str | None = None
 
     @computed_field
     @property

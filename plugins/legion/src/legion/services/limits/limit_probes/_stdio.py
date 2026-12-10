@@ -12,11 +12,11 @@ from queue import Empty, SimpleQueue
 from threading import Thread
 
 from legion.core import _run
+from legion.core._skill_limits import CLEANUP_SECONDS
 from legion.services.limits._models import CheckFailure
 
 
 MAX_REPLY = 256 * 1024
-CLEANUP_SECONDS = 0.2
 
 
 class ProbeError(Exception):

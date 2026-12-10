@@ -186,7 +186,16 @@ def test_mcp_status_equals_cli_and_writes_nothing(parity_home: tuple[Path, Path]
 
 
 def test_stdio_limits_equals_cli_explicit_accounts(bench: Bench, capsys: pytest.CaptureFixture[str]) -> None:
-    quota = copilot_quota("premium_interactions", budgetMetadata={"entitlement": 300, "remainingPercentage": 80})
+    quota = copilot_quota(
+        "premium_interactions",
+        budgetMetadata={
+            "entitlement": 300,
+            "remainingPercentage": 80,
+            "overage": 9,
+            "overageLimit": 60,
+            "overageAllowedWhenExhausted": True,
+        },
+    )
     bench.metadata("copilot", copilot_replies([quota]))
     assert run(["--home", str(bench.home), "limits", "--id", "copilot-a", "--id", "claude-a", "--json"]) == 0
     expected = json.loads(capsys.readouterr().out)
@@ -201,6 +210,9 @@ def test_stdio_limits_equals_cli_explicit_accounts(bench: Bench, capsys: pytest.
             # MCP structured output requires an object; the SDK wraps array results.
             assert result.structuredContent is not None
             reports = result.structuredContent["result"]
+            paid = reports[0]["rows"][-1]
+            assert (paid["window"], paid["left"], paid["unit"], paid["used_amount"], paid["limit_amount"]) == ("paid", "85%", "requests", "9", "60")
+            assert all(reports[1]["rows"][0][field] is None for field in ("unit", "used_amount", "limit_amount", "left_amount"))
             assert reports[0]["observed_at"] > expected[0]["observed_at"]
             assert reports == [expected[0] | {"observed_at": reports[0]["observed_at"]}, expected[1]]
 

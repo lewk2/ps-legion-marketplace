@@ -4,9 +4,11 @@ import os
 import re
 import time
 from datetime import datetime
+from decimal import Decimal
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from legion.services.limits._models import LimitRow
     from legion.services.limits.limit_probes._shared import Measurement
     from legion.services.limits.limit_probes._stdio import Stdio
 
@@ -29,6 +31,27 @@ def _window_name(minutes: int | None, fallback: str) -> str:
     if minutes % 60 == 0:
         return f"{minutes // 60}h"
     return f"{minutes}m"
+
+
+def _paid_usage(bucket: object) -> LimitRow:
+    from legion.services.limits._models import LimitRow  # noqa: PLC0415
+    from legion.services.limits.limit_probes._shared import amount_text, object_fields, paid_row  # noqa: PLC0415
+
+    fields = object_fields(bucket)
+    if fields.get("spendControlReached") is True:
+        return paid_row(status="spend limit reached", used_percent=100)
+    credits = object_fields(fields.get("credits"))
+    has_credits, unlimited, balance = credits.get("hasCredits"), credits.get("unlimited"), credits.get("balance")
+    if unlimited is True:
+        return LimitRow(window="paid", used="-", status="unlimited")
+    amount = None
+    if isinstance(balance, str) and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", balance):
+        amount = Decimal(balance)
+    if has_credits is False and (balance is None or amount == 0):
+        return LimitRow(window="paid", used="-", status="no credits")
+    if has_credits is True and amount is not None and amount > 0:
+        return LimitRow(window="paid", used="-", status="no cap", unit="credits", left_amount=amount_text(amount))
+    return paid_row()
 
 
 def read_pipe(pipe: Stdio) -> Measurement:
@@ -66,4 +89,6 @@ def read_pipe(pipe: Stdio) -> Measurement:
             rows.append(row)
             if used == 100 and (limit_id is None or model):
                 keep_block(blocks, None if limit_id == "codex" else model, row.reset_at)
+    if rows:
+        rows.append(_paid_usage(buckets.get("codex", data.get("rateLimits"))))
     return Measurement(rows, checked_at, blocks)

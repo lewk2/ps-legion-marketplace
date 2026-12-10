@@ -18,12 +18,15 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from legion.services.limits._models import LimitRow
     from legion.services.limits.limit_probes._shared import Measurement
     from legion.services.limits.limit_probes._stdio import Stdio
 
 CONFIG_ENV = "CLAUDE_CONFIG_DIR"
 ARGUMENTS = ("-I", __file__)
+RENEWAL_ARGUMENTS = ("-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config")
 FRAMED = False
 MAX_BODY = 64 * 1024
 
@@ -69,7 +72,7 @@ def _request(token: str, deadline: float) -> dict[str, object]:
         with closing(http.client.HTTPSConnection("api.anthropic.com", timeout=remaining, context=context)) as connection:
             connection.request(
                 "GET",
-                "/api/oauth/usage?skip_spend=1",
+                "/api/oauth/usage",
                 headers={
                     "Authorization": f"Bearer {token}",
                     "Content-Type": "application/json",
@@ -97,23 +100,60 @@ def _request(token: str, deadline: float) -> dict[str, object]:
     return {"error": "no limit readout"}
 
 
-def read_usage(config: str, deadline: float) -> dict[str, object]:
+def _login(config: str, deadline: float) -> dict[str, object]:
+    credentials = _credentials(config, deadline)
+    login = credentials.get("claudeAiOauth") if isinstance(credentials, dict) else None
+    return login if isinstance(login, dict) else {}
+
+
+def _token(login: dict[str, object]) -> str | None:
+    token = login.get("accessToken")
+    return token if isinstance(token, str) and re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token) else None
+
+
+def _expired(login: dict[str, object]) -> bool:
+    expiry = login.get("expiresAt")
+    return isinstance(expiry, (int, float)) and not isinstance(expiry, bool) and expiry <= time.time() * 1000
+
+
+def _renew_login(config: str, deadline: float, command: str | Sequence[str]) -> dict[str, object]:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        raise subprocess.TimeoutExpired(command, 0)
+    try:
+        result = subprocess.run(  # noqa: S603 - The caller selected the account program and fixed arguments.
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=remaining,
+            check=False,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        )
+        if result.returncode == 0:
+            return _login(config, deadline)
+    except (OSError, RecursionError, ValueError):
+        pass
+    return {}
+
+
+def read_usage(config: str, deadline: float, renewal_command: str | Sequence[str]) -> dict[str, object]:
     if not config:
         return {"error": "account identity unavailable"}
     try:
-        credentials = _credentials(config, deadline)
+        login = _login(config, deadline)
+        token = _token(login)
+        if token is None:
+            return {"error": "account identity unavailable"}
+        if _expired(login):
+            login = _renew_login(config, deadline, renewal_command)
+            token = _token(login)
+            if token is None or _expired(login):
+                return {"error": "account login expired"}
     except subprocess.TimeoutExpired:
         return {"error": "check timed out"}
     except (OSError, RecursionError, ValueError):
         return {"error": "account identity unavailable"}
-    login = credentials.get("claudeAiOauth") if isinstance(credentials, dict) else None
-    token = login.get("accessToken") if isinstance(login, dict) else None
-    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9._~+/-]+=*", token):
-        return {"error": "account identity unavailable"}
-    assert isinstance(login, dict)
-    expiry = login.get("expiresAt")
-    if isinstance(expiry, (int, float)) and not isinstance(expiry, bool) and expiry <= time.time() * 1000:
-        return {"error": "account login expired"}
     scopes = login.get("scopes")
     if scopes is not None and (not isinstance(scopes, list) or "user:profile" not in scopes):
         return {"error": "check access denied"}
@@ -126,8 +166,16 @@ CLAUDE_GROUPS = {"account", "model", "organization", "session", "subscription", 
 CLAUDE_MODEL = re.compile(r"(?:claude-)?(?:opus|sonnet|haiku|fable)(?:-[0-9]{1,2}){0,2}(?:-[0-9]{8})?")
 
 
-def probe_guest(_program: str, seconds: float) -> None:
-    os.execv("/usr/bin/timeout", ["timeout", "--signal=KILL", f"{seconds:.6f}s", sys.executable, *ARGUMENTS])  # noqa: S606 - The guest runs this packaged script.
+def probe_arguments(deadline: float, renewal_command: str | Sequence[str]) -> tuple[str, ...]:
+    return (*ARGUMENTS, str(deadline), json.dumps(renewal_command))
+
+
+def probe_guest(program: str, seconds: float) -> None:
+    from legion.core._skill_limits import CLEANUP_SECONDS  # noqa: PLC0415
+
+    # Leave time to emit the reply before timeout kills the reader.
+    arguments = probe_arguments(time.monotonic() + seconds - CLEANUP_SECONDS, [program, *RENEWAL_ARGUMENTS])
+    os.execv("/usr/bin/timeout", ["timeout", "--signal=KILL", f"{seconds:.6f}s", sys.executable, *arguments])  # noqa: S606 - The guest runs this packaged script.
 
 
 def _usage(data: dict[str, object]) -> dict[str, object]:
@@ -149,6 +197,53 @@ def _usage(data: dict[str, object]) -> dict[str, object]:
         return object_fields(json.loads(body, parse_float=Decimal))
     except (ArithmeticError, RecursionError, ValueError):
         raise ProbeError("check failed") from None
+
+
+def _money(value: object) -> tuple[str, Decimal] | None:
+    from legion.services.limits.limit_probes._shared import object_fields  # noqa: PLC0415
+
+    money = object_fields(value)
+    currency, exponent, minor = money.get("currency"), money.get("exponent"), money.get("amount_minor")
+    if not isinstance(currency, str) or not re.fullmatch(r"[A-Z]{3}", currency):
+        return None
+    if type(exponent) is not int or not 0 <= exponent <= 9 or type(minor) is not int or minor < 0:
+        return None
+    return currency, Decimal(f"{minor}e-{exponent}")
+
+
+def _paid_usage(usage: dict[str, object]) -> LimitRow:
+    from legion.services.limits._models import LimitRow  # noqa: PLC0415
+    from legion.services.limits.limit_probes._shared import budget_used_percent, object_fields, paid_row, percent  # noqa: PLC0415
+
+    extra = object_fields(usage.get("extra_usage"))
+    spend = object_fields(usage.get("spend"))
+    switches = (spend.get("enabled"), extra.get("is_enabled"))
+    if any(flag is False for flag in switches):
+        if any(flag is True for flag in switches):
+            return paid_row()
+        return LimitRow(window="paid", used="-", status="paid usage off")
+    if not any(flag is True for flag in switches):
+        return paid_row()
+    used = _money(spend.get("used"))
+    cap = _money(spend.get("limit"))
+    if used is not None and cap is not None and used[0] != cap[0]:
+        cap = None
+    money = used or cap
+    used_amount = used[1] if used else None
+    cap_amount = cap[1] if cap else None
+    reported_percent = percent(spend.get("percent"))
+    used_percent = budget_used_percent(used_amount, cap_amount)
+    if reported_percent is None or used_percent is None or abs(used_percent - reported_percent) > 1:
+        used_percent = None
+    if extra.get("spend_limit_reached") is True:
+        status = "spend limit reached"
+    elif used is None:
+        status = "paid usage unknown"
+    elif not cap_amount:
+        status = "limit unknown"
+    else:
+        status = "-" if used_percent is not None else "paid usage unknown"
+    return paid_row(money[0] if money else None, used_amount, cap_amount, status=status, used_percent=used_percent)
 
 
 def measurement(data: dict[str, object]) -> Measurement:
@@ -206,6 +301,7 @@ def measurement(data: dict[str, object]) -> Measurement:
         block_scope = None if account_wide else model or {"seven_day_sonnet": "sonnet", "seven_day_opus": "opus"}.get(name)
         if account_wide or block_scope is not None:
             keep_block(blocks, block_scope, row.reset_at)
+    rows.append(_paid_usage(usage))
     return Measurement(rows, checked_at, blocks)
 
 
@@ -214,5 +310,6 @@ def read_pipe(pipe: Stdio) -> Measurement:
 
 
 if __name__ == "__main__":
-    outcome = read_usage(os.environ.get(CONFIG_ENV, ""), time.monotonic() + 5)
+    _, deadline, command = sys.argv
+    outcome = read_usage(os.environ.get(CONFIG_ENV, ""), float(deadline), json.loads(command))
     sys.stdout.buffer.write(json.dumps(outcome, ensure_ascii=False).encode("utf-8") + b"\n")

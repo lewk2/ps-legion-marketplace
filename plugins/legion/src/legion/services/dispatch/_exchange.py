@@ -28,12 +28,14 @@ from legion.core import _home, _process, _stop_event
 from legion.core._attachment_inbox import DELIVERY_FAILED
 from legion.core._exchange_archive import (
     ARTIFACT_KEYS,
+    INPUT_BRIEF,
     INPUT_PACK,
     PROGRESS_BYTES,
     RESULT_BUNDLE,
     RESULT_KEYS,
     RESULT_LIMITS,
     RESULT_MANIFEST,
+    RESULT_REPORTS,
     RESULT_STDERR,
     RESULT_STDOUT,
 )
@@ -193,7 +195,7 @@ def pack_objects(target: _target_git.Target, path: Path) -> None:
 
 
 def pack(home: Path, archive: IO[bytes], brief: Path, objects: Path, *, inbox: Path | None = None, launch: Path | None = None) -> None:
-    files = {"brief.md": brief, INPUT_PACK: objects}
+    files = {INPUT_BRIEF: brief, INPUT_PACK: objects}
     if launch is not None:
         files["launch.json"] = launch
     with tarfile.open(fileobj=archive, mode="w") as outgoing:
@@ -218,13 +220,23 @@ def input_archive(home: Path, request: Mapping[str, str], launch: Launch) -> Ite
     if not _home.owner_path_safe(brief, target.worktree):
         raise DispatchError(_home.link_refusal(brief))
     with tempfile.TemporaryDirectory(dir=root, prefix="input-") as scratch:
-        spec = Path(scratch) / "launch.json"
+        directory = Path(scratch)
+        staged_brief = directory / INPUT_BRIEF
+        report_path = f"out/{RESULT_REPORTS[0]}"
+        header = (
+            "## Member report\n\n"
+            f"Write the report to `../{report_path}` from the root of the private checkout. "
+            f"This is the `{report_path}` file beside the staged brief named by `LEGION_TASK`. "
+            "This destination takes precedence over any report path in the task below.\n\n---\n\n"
+        )
+        staged_brief.write_bytes(header.encode() + brief.read_bytes())
+        spec = directory / "launch.json"
         spec.write_text(json.dumps({"args": launch["args"], "stdin": launch["stdin"], "mode": request["mode"], "author": _target_git.author(target)}), encoding="utf-8")
-        objects = Path(scratch) / INPUT_PACK
+        objects = directory / INPUT_PACK
         pack_objects(target, objects)
         inbox = _attachments.inbox_path(home, launch.get("attachment_directory"))
         with tempfile.TemporaryFile(dir=scratch) as archive:
-            pack(home, archive, brief, objects, inbox=inbox, launch=spec)
+            pack(home, archive, staged_brief, objects, inbox=inbox, launch=spec)
             yield archive
 
 

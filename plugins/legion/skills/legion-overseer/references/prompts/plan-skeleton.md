@@ -30,4 +30,4 @@ Give each remaining stage a rough expected wall time, counting parallel lanes.
 
 ## Dry-run rulings and self-review
 
-Keep the finished plan at {PLAN}; the overseer writes it there (it stays local and is never committed), then sends a read-only dry-run. This template is not a legion task and does not use {REPORT_FILE}.
+Keep the finished plan at {PLAN}; the overseer writes it there (it stays local and is never committed), then sends a read-only dry-run. This template is not a legion task.

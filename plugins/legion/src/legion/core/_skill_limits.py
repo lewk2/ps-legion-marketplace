@@ -7,6 +7,10 @@ from types import ModuleType
 from legion.core._plugin import PLUGIN_ROOT
 
 
+PROBE_SECONDS = 30
+CLEANUP_SECONDS = 0.2
+
+
 @cache
 def load_limits(tool: str) -> ModuleType:
     if tool not in ("claude", "codex", "copilot"):

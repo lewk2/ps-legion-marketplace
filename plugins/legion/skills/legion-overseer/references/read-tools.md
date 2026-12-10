@@ -10,9 +10,9 @@ Status lists this repository's active dispatches and finished dispatches until y
 
 ## Account limits
 
-For an owner's limits request, infer the account scope from the request, the roster and the owner's notes. Honor exclusions and ask only about scope or consent that remains unresolved. Use `legion limits --id <id>` for text or pass an explicit nonempty `accounts` list to the MCP `limits` tool. Report the window, percent left and reset from that check, and include the check time when available. `Running` counts live members on the account. A dash in Status means there is no additional message for that window. The text table rounds resets to the nearest minute in UTC, including the `out until` time for an account-wide block.
+For an owner's limits request, infer the account scope from the request, the roster and the owner's notes. Honor exclusions and ask only about scope or consent that remains unresolved. Use `legion limits --id <id>` for text or pass an explicit nonempty `accounts` list to the MCP `limits` tool. Report the window, percent left and reset from that check, and include the check time when available. Use the structured rows for paid amounts. `Running` counts live members on the account. A dash in Status means there is no additional message for that window. The text table rounds resets to the nearest minute in UTC, including the `out until` time for an account-wide block.
 
-Status and takeover omit quota. Use a live check whenever current capacity matters and report a failed check as unknown with its reason. If every window has unknown capacity, report capacity as unknown. An expired Claude sign-in stays expired until Claude Code renews it. [Account limits guide](../../../../../docs/reference.md#account-limits) · [JSON and MCP fields](../../../../../AI.md#cli)
+Status and takeover omit quota. Use a live check whenever current capacity matters and report a failed check as unknown with its reason. If every window has unknown capacity, report capacity as unknown. [Account limits guide](../../../../../docs/reference.md#account-limits) · [JSON and MCP fields](../../../../../AI.md#cli)
 
 ## Overseer account warnings
 

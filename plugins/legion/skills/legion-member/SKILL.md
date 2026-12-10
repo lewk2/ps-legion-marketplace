@@ -48,7 +48,7 @@ Finish the task without putting the owner's machine or accounts at risk. Local r
 
 ## Stop conditions
 
-Stop, put the question in the assigned report, and tell the overseer when a needed file is outside scope (affected current-contract docs are in scope unless the brief excludes them), a tool is missing or the wrong version, a new public API is not implied by the plan, or the plan appears wrong. Do not cross the boundary while waiting. Stop if the task prompt or report path is missing and cannot be resolved from the task file.
+Stop, put the question in the assigned report, and tell the overseer when a needed file is outside scope (affected current-contract docs are in scope unless the brief excludes them), a tool is missing or the wrong version, a new public API is not implied by the plan, or the plan appears wrong. Do not cross the boundary while waiting. Stop if the task prompt is missing or the report destination cannot be resolved from the staged brief.
 
 ## Verification
 

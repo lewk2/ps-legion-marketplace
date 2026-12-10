@@ -278,6 +278,12 @@ def dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.Fi
         '    subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "member result"], check=True)\n'
         'if (temp / "report").exists():\n'
         '    (Path(os.environ["LEGION_TASK"]).parent / "out" / "report.md").write_text("member report", encoding="utf-8")\n'
+        'if (temp / "follow-brief").exists():\n'
+        '    brief = record["stdin"] or Path(record["task"]).read_text(encoding="utf-8")\n'
+        '    instruction = next(line for line in brief.splitlines() if line.startswith("Write the report to `"))\n'
+        '    report = Path(instruction.split("`")[1])\n'
+        "    report.parent.mkdir(parents=True, exist_ok=True)\n"
+        '    report.write_text("member report", encoding="utf-8")\n'
         'raise SystemExit(3 if (temp / "fail").exists() else 0)\n',
         encoding="utf-8",
     )
@@ -564,7 +570,10 @@ def test_dispatch_runs_each_tool_and_persists_evidence(dispatch: DispatchBench, 
     assert Path(record["task"]) == dispatch.private / "brief.md"
     assert record["launch"] is None
     assert record["thread"] is None
-    assert record["stdin"] == ("" if tool == "copilot" else BRIEF_TEXT)
+    if tool == "copilot":
+        assert record["stdin"] == ""
+    else:
+        assert record["stdin"].endswith(BRIEF_TEXT)
     assert (
         record["args"]
         == {
@@ -649,6 +658,24 @@ def test_concurrent_repeat_and_changed_inputs(dispatch: DispatchBench) -> None:
     assert len((dispatch.temp / "starts").read_text(encoding="utf-8").splitlines()) == 1
 
 
+@pytest.mark.parametrize("tool", ["claude", "codex", "copilot"])
+def test_dispatch_collects_report_from_staged_brief(dispatch: DispatchBench, tool: str) -> None:
+    report = dispatch.temp / "lane" / "report.md"
+    report.parent.mkdir()
+    brief = dispatch.temp / "brief-é.md"
+    body = "Write the report to `.legion/temp/lane/report.md`.\n"
+    brief.write_text(body, encoding="utf-8")
+    (dispatch.temp / "follow-brief").touch()
+
+    dispatch.start("brief-report", tool=tool, report=str(report))
+    result = dispatch.wait("brief-report")
+
+    assert result.returncode == 0, result.stdout
+    assert f"report: {report} (present)" in result.stdout
+    assert report.read_text(encoding="utf-8") == "member report"
+    assert brief.read_text(encoding="utf-8") == body
+
+
 @pytest.mark.parametrize(("mode", "tool"), [("build", "claude"), ("review", "copilot")])
 def test_member_reads_private_attachment_copies(dispatch: DispatchBench, tmp_path: Path, mode: str, tool: str) -> None:
     binary = tmp_path / "binary.dat"
@@ -666,7 +693,10 @@ def test_member_reads_private_attachment_copies(dispatch: DispatchBench, tmp_pat
     assert dispatch.wait("first").returncode == 0
     (record,) = dispatch.member_records()
     assert record["task"] == str(dispatch.private / "brief.md")
-    assert record["stdin"] == (BRIEF_TEXT if mode == "build" else "")
+    if mode == "build":
+        assert record["stdin"].endswith(BRIEF_TEXT)
+    else:
+        assert record["stdin"] == ""
     inbox = Path(record["inbox"])
     assert inbox.is_absolute()
     assert inbox.parent == dispatch.private

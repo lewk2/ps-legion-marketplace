@@ -29,6 +29,7 @@ from legion.core._home import (
 from legion.core._process import process_started_at
 from legion.core._settings_models import Agent
 from legion.services.channels import _overseer
+from legion.services import limits as limit_service
 from legion.services.accounts._account_command import account_command
 from legion.services.limits.limit_probes import (
     LimitsError,
@@ -197,7 +198,7 @@ def test_cli_limits_help_describes_metadata_read(capsys: pytest.CaptureFixture[s
     for text in (
         "quota",
         "without a model turn",
-        "five seconds per account",
+        "one check per account",
         "--id",
         "--json",
         "bare text call selects all accounts",
@@ -247,6 +248,10 @@ def test_json_row_has_used_and_left() -> None:
         "limit_id": None,
         "window_role": None,
         "window_minutes": None,
+        "unit": None,
+        "used_amount": None,
+        "limit_amount": None,
+        "left_amount": None,
     }
 
 
@@ -266,6 +271,22 @@ def test_limits_table_rounds_resets_without_losing_json_precision() -> None:
     assert payload["reset_at"] == "2026-12-07T22:00:30Z"
     assert payload["rows"][0]["reset_at"] == "2026-12-07T09:59:59.549914Z"
     assert payload["rows"][0]["resets"] == "2026-12-07 09:59:59.549914+00:00"
+
+
+def test_limits_table_shows_paid_status_on_a_blocked_account() -> None:
+    reset = datetime(2026, 2, 1, 10, tzinfo=UTC)
+    report = AccountLimits(
+        account="codex-a",
+        tool="codex",
+        running=0,
+        state="current",
+        reset_at=reset,
+        rows=[LimitRow(window="5h", used="100%", reset_at=reset), LimitRow(window="paid", used="-", status="no cap")],
+    )
+
+    *_, window, paid = report_lines([report])
+    assert window.endswith("out until 2026-02-01 10:00 UTC")
+    assert paid.endswith("no cap")
 
 
 def test_account_folder_starts_at_the_home_root(tmp_path: Path) -> None:
@@ -349,6 +370,7 @@ def test_explicit_codex_reads_metadata_only(bench: Bench, capsys: pytest.Capture
         ("codex", "5h", "primary", 300, "88%"),
         ("codex", "7d", "secondary", 10080, "60%"),
         *([] if legacy else [("fast", "5h", "primary", 300, "25%")]),
+        (None, "paid", None, None, "unknown"),
     ]
     assert datetime.fromisoformat(result["rows"][0]["reset_at"]).timestamp() == reset
     assert result["rows"][0]["resets"] == datetime.fromtimestamp(reset, UTC).isoformat(sep=" ")
@@ -381,13 +403,68 @@ def direct_probe(bench: Bench, account: int, seconds: float = 5) -> Measurement:
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize(
+    ("credits", "spend_control", "left", "status", "balance"),
+    [
+        ({"hasCredits": True, "balance": "17.250"}, False, "-", "no cap", "17.25"),
+        ({"hasCredits": False, "unlimited": False, "balance": None}, False, "-", "no credits", None),
+        ({"hasCredits": False, "unlimited": False, "balance": "0"}, False, "-", "no credits", None),
+        ({"hasCredits": True, "balance": "17.25"}, True, "0%", "spend limit reached", None),
+        ({"hasCredits": True, "balance": "NaN"}, False, "unknown", "paid usage unknown", None),
+        (None, False, "unknown", "paid usage unknown", None),
+    ],
+)
+def test_codex_paid_balance_and_spend_control(bench: Bench, credits: object, spend_control: bool, left: str, status: str, balance: str | None) -> None:
+    write_settings(bench.home, ACCOUNTS)
+    reset = int(time.time()) + 600
+    bucket = {"primary": {"usedPercent": 100, "resetsAt": reset}, "credits": credits, "spendControlReached": spend_control}
+    bench.metadata("codex", codex_replies({"result": {"rateLimitsByLimitId": {"codex": bucket}}}))
+
+    [report] = limits(bench.home, ["codex-a"])
+    assert report.reset_at == datetime.fromtimestamp(reset, UTC)
+    window, paid = report.rows
+    assert window.left == "0%"
+    assert (paid.window, paid.left, paid.status) == ("paid", left, status)
+    assert (paid.unit, paid.used_amount, paid.limit_amount, paid.left_amount) == ("credits" if balance else None, None, None, balance)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("tool", ["codex", "copilot"])
+def test_paid_usage_cannot_make_unknown_windows_current(bench: Bench, tool: str) -> None:
+    write_settings(bench.home, ACCOUNTS)
+    if tool == "codex":
+        bucket = {"primary": {"windowDurationMins": 300}, "credits": {"hasCredits": True, "balance": "17.25"}}
+        bench.metadata(tool, codex_replies({"result": {"rateLimits": bucket}}))
+        paid_left = "-"
+    else:
+        budget = {"entitlement": 240, "overage": 16, "overageLimit": 320, "overageAllowedWhenExhausted": True}
+        bench.metadata(tool, copilot_replies([copilot_quota("premium_interactions", budgetMetadata=budget)]))
+        paid_left = "95%"
+
+    [report] = limits(bench.home, [f"{tool}-a"])
+    window, paid = report.rows
+    assert (window.left, paid.window, paid.left) == ("unknown", "paid", paid_left)
+    assert report.state == "unknown"
+
+
+@pytest.mark.integration
+def test_codex_paid_balance_alone_is_not_a_limit_readout(bench: Bench) -> None:
+    write_settings(bench.home, ACCOUNTS)
+    bench.metadata("codex", codex_replies({"result": {"rateLimits": {"credits": {"hasCredits": True, "balance": "17.25"}}}}))
+
+    [report] = limits(bench.home, ["codex-a"])
+    assert (report.state, report.reason) == ("unknown", "no limit readout")
+    assert all(row.window != "paid" for row in report.rows)
+
+
+@pytest.mark.integration
 def test_codex_changes_only_the_bucket_returned_by_each_call(bench: Bench) -> None:
     reset = int(time.time()) + 600
     for used in (100, 3):
         buckets = {"codex": {"primary": {"usedPercent": 12}}, "fast": {"primary": {"usedPercent": used, "resetsAt": reset}}}
         bench.metadata("codex", codex_replies({"result": {"rateLimitsByLimitId": buckets}}))
         result = direct_probe(bench, 1)
-        assert [(row.limit_id, row.used) for row in result.rows] == [("codex", "12%"), ("fast", f"{used}%")]
+        assert [(row.limit_id, row.used) for row in result.rows] == [("codex", "12%"), ("fast", f"{used}%"), (None, "unknown")]
         assert result.blocks == ({"fast": datetime.fromtimestamp(reset, UTC)} if used == 100 else {})
     bench.metadata("codex", codex_replies({"error": {"code": -32000}}))
     with pytest.raises(ProbeError, match=r"^check failed$"):
@@ -413,7 +490,7 @@ def test_successful_limits_rows_keep_private_diagnostics_out_of_output(bench: Be
         assert diagnostic not in text_output.out + text_output.err + json_output.out + json_output.err
     [result] = json.loads(json_output.out)
     assert result["state"] == "current"
-    assert [row["left"] for row in result["rows"]] == ["80%"] * (4 if tool == "codex" else 1)
+    assert [row["left"] for row in result["rows"]] == ["80%"] * (4 if tool == "codex" else 1) + ["unknown"]
 
 
 @pytest.mark.integration
@@ -459,7 +536,9 @@ def test_copilot_reads_fresh_quota_without_messages(
     )
     result = direct_probe(bench, 2)
     assert result.blocks == ({None: reset} if blocked else {})
-    [row] = result.rows
+    row, paid = result.rows
+    assert row.window == "included"
+    assert paid.left == ("unknown" if overage else "-")
     assert row.status == status
     assert row.left == ("0%" if entitlement == 300 else "unknown")
     assert row.reset_at == (None if estimated or entitlement == -1 else reset)
@@ -476,13 +555,91 @@ def test_copilot_reads_fresh_quota_without_messages(
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize(
+    ("unit", "cap", "snapshot", "left", "paid_status", "paid_limit"),
+    [
+        ("ai_credits", 320.0, False, "95%", "-", "320"),
+        ("requests", 320.0, True, "95%", "-", "320"),
+        ("ai_credits", 0, False, "unknown", "no budget set", None),
+        ("ai_credits", None, False, "unknown", "paid usage unknown", None),
+        ("ai_credits", "320", False, "unknown", "paid usage unknown", None),
+    ],
+)
+def test_copilot_paid_amounts_use_one_budget(
+    bench: Bench,
+    unit: str,
+    cap: float | str | None,
+    snapshot: bool,
+    left: str,
+    paid_status: str,
+    paid_limit: str | None,
+) -> None:
+    reset_ms = int((time.time() + 3600) * 1000)
+    if snapshot:
+        reply = copilot_replies(
+            [copilot_quota("premium_interactions", unit=unit)],
+            premium_interactions={
+                "entitlementRequests": 240,
+                "usedRequests": 240.0,
+                "remainingPercentage": 0,
+                "overage": 16.0,
+                "overageEntitlement": cap,
+                "overageAllowedWithExhaustedQuota": True,
+                "resetDateEpochMs": reset_ms,
+            },
+        )
+    else:
+        reply = copilot_replies(
+            [
+                copilot_quota(
+                    "premium_interactions",
+                    unit=unit,
+                    budgetMetadata={
+                        "entitlement": 240,
+                        "consumed": 240.0,
+                        "remainingPercentage": 0,
+                        "overage": 16.0,
+                        "overageLimit": cap,
+                        "overageAllowedWhenExhausted": True,
+                        "resetAtEpochMs": reset_ms,
+                    },
+                ),
+            ],
+            premium_interactions={"overageEntitlement": 640},
+        )
+    bench.metadata("copilot", reply)
+    write_settings(bench.home, ACCOUNTS)
+
+    [report] = limits(bench.home, ["copilot-a"])
+    included, paid = report.rows
+    assert report.reset_at is None
+    assert (included.window, included.left, included.status) == ("included", "0%", "overage enabled")
+    assert paid.reset_at is None
+    assert (included.unit, included.used_amount, included.limit_amount) == (unit, "240", "240")
+    assert (paid.window, paid.left, paid.status) == ("paid", left, paid_status)
+    assert (paid.unit, paid.used_amount, paid.limit_amount) == (unit, "16", paid_limit)
+    assert included.reset_at == datetime.fromtimestamp(reset_ms / 1000, UTC)
+
+
+@pytest.mark.integration
+def test_copilot_amounts_keep_integer_precision_and_expand_exponents(bench: Bench) -> None:
+    write_settings(bench.home, ACCOUNTS)
+    budget = {"entitlement": 9007199254740993, "consumed": 0, "remainingPercentage": 100, "overage": 1e-9, "overageAllowedWhenExhausted": True}
+    bench.metadata("copilot", copilot_replies([copilot_quota("premium_interactions", budgetMetadata=budget)]))
+
+    [report] = limits(bench.home, ["copilot-a"])
+    included, paid = report.rows
+    assert (included.limit_amount, included.used_amount, paid.used_amount) == ("9007199254740993", "0", "0.000000001")
+
+
+@pytest.mark.integration
 def test_copilot_rejects_retained_and_unproven_windows(bench: Bench) -> None:
     quota = {"entitlement": 100, "remainingPercentage": 31}
     plan = copilot_quota("premium_interactions", budgetMetadata=quota)
     session = copilot_quota("session", budgetMetadata=quota | {"remainingPercentage": 47})
     weekly = copilot_quota("weekly", budgetMetadata=quota | {"remainingPercentage": 59})
     bench.metadata("copilot", copilot_replies([plan, session, weekly]))
-    assert [(row.window, row.left) for row in direct_probe(bench, 2).rows] == [("premium_interactions", "31%"), ("session", "47%"), ("weekly", "59%")]
+    assert [(row.window, row.left) for row in direct_probe(bench, 2).rows] == [("included", "31%"), ("session", "47%"), ("weekly", "59%"), ("paid", "unknown")]
     stale_at = (datetime.now(UTC) - timedelta(minutes=1)).isoformat()
     bench.metadata(
         "copilot",
@@ -494,9 +651,9 @@ def test_copilot_rejects_retained_and_unproven_windows(bench: Bench) -> None:
             ]
         ),
     )
-    assert [(row.window, row.left) for row in direct_probe(bench, 2).rows] == [("session", "unknown"), ("weekly", "unknown")]
+    assert [(row.window, row.left) for row in direct_probe(bench, 2).rows] == [("session", "unknown"), ("weekly", "unknown"), ("paid", "unknown")]
     bench.metadata("copilot", copilot_replies([plan, session | {"observedAt": stale_at}, weekly | {"quantityKind": "advisory_balance"}]))
-    assert [(row.window, row.left) for row in direct_probe(bench, 2).rows] == [("premium_interactions", "31%"), ("session", "unknown"), ("weekly", "unknown")]
+    assert [(row.window, row.left) for row in direct_probe(bench, 2).rows] == [("included", "31%"), ("session", "unknown"), ("weekly", "unknown"), ("paid", "unknown")]
 
 
 @pytest.mark.integration
@@ -560,13 +717,51 @@ def test_explicit_provider_backoff_only_delays_the_next_check(bench: Bench, caps
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize(("expiry", "exit_code", "reason"), [(1, 0, "account login expired"), (1, 1, "account login expired"), (4102444800000, 0, "check access denied")])
+def test_explicit_claude_runs_only_the_selected_client_and_only_on_expiry(bench: Bench, capsys: pytest.CaptureFixture[str], expiry: int, exit_code: int, reason: str) -> None:
+    selected = write_executable(bench.path, "claude-selected", {"LEGION_FAKE_NAME": "selected", "LEGION_FAKE_EXIT": str(exit_code)})
+    write_settings(bench.home, [{**ACCOUNTS[0], "command": str(selected)}])
+    folder = bench.config("claude-a")
+    folder.mkdir(parents=True)
+    credentials = {"claudeAiOauth": {"accessToken": "test-fixture", "expiresAt": expiry, "scopes": []}}
+    (folder / ".credentials.json").write_text(json.dumps(credentials), encoding="utf-8")
+    assert explicit_limits(bench, capsys, "claude-a")["reason"] == reason
+    assert not bench.calls("claude")
+    if expiry == 1:
+        [call] = bench.calls("selected")
+        assert call["arguments"] == ["-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config"]
+        assert call["stdin"] == ""
+        assert same_path(Path(call["config"]["CLAUDE_CONFIG_DIR"]), folder)
+    else:
+        assert not bench.calls("selected")
+
+
+@pytest.mark.integration
+def test_copilot_answers_after_more_than_five_seconds_of_shared_budget(bench: Bench) -> None:
+    write_settings(bench.home, ACCOUNTS)
+    quota = copilot_quota("weekly", budgetMetadata={"entitlement": 100, "remainingPercentage": 42})
+    bench.metadata("copilot", copilot_replies([quota]))
+    agent = Agent.model_validate(ACCOUNTS[2])
+    monotonic = time.monotonic
+
+    def cold_probe(deadline: float) -> Measurement:
+        # Simulate six seconds spent before the client can answer, while running the fake exchange at normal speed.
+        bench.monkeypatch.setattr(time, "monotonic", lambda: monotonic() + 6)
+        return probe(agent.tool, account_command(agent, bench.home), bench.home, deadline)
+
+    reading = check_account(bench.home, agent, guest_probe=cold_probe)
+    assert (reading.state, reading.rows[0].left) == ("current", "42%")
+
+
+@pytest.mark.integration
 def test_explicit_metadata_timeout_ends_process_tree(bench: Bench, capsys: pytest.CaptureFixture[str]) -> None:
+    bench.monkeypatch.setattr(limit_service, "PROBE_SECONDS", 3)
     write_settings(bench.home, ACCOUNTS)
     bench.metadata("codex", codex_replies("hang"))
     start = time.monotonic()
     result = explicit_limits(bench, capsys, "codex-a")
     assert (result["reason"], result["state"], result["observed_at"]) == ("check timed out", "unknown", None)
-    assert 4.5 <= time.monotonic() - start < 6.5
+    assert 2.5 <= time.monotonic() - start < 4.5
     [call] = bench.calls("codex")
     assert process_started_at(call["pid"]) is None
     assert process_started_at(wait_for_fixture_pid(bench.logs / "grandchild.pid")) is None
@@ -863,5 +1058,5 @@ def test_copilot_keeps_a_reading_when_session_cleanup_fails(bench: Bench, cleanu
     quota = copilot_quota("weekly", budgetMetadata={"entitlement": 100, "remainingPercentage": 42})
     bench.metadata("copilot", copilot_replies([quota]) | {"session.delete": cleanup})
     reading = direct_probe(bench, 2)
-    assert [(row.window, row.left) for row in reading.rows] == [("weekly", "42%")]
+    assert [(row.window, row.left) for row in reading.rows] == [("weekly", "42%"), ("paid", "unknown")]
     assert bench.requests("copilot")[-1]["method"] == "session.delete"

@@ -59,7 +59,7 @@ class UsageEndpoint:
         assert host == 'api.anthropic.com'
         self.folder = Path(os.environ['CLAUDE_CONFIG_DIR'])
     def request(self, method, path, *, headers):
-        assert method == 'GET' and path == '/api/oauth/usage?skip_spend=1'
+        assert method == 'GET' and path == '/api/oauth/usage'
         assert headers['Authorization'] == 'Bearer worker-fixture'
     def getresponse(self):
         if (self.folder / 'offline').exists():
@@ -97,7 +97,8 @@ if sys.platform == 'darwin':
             return subprocess.CompletedProcess(words, 44)
         return run(words, **kwargs)
     subprocess.run = run_without_keychain
-runpy.run_path(sys.argv[1], run_name="__main__")
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name="__main__")
 """
 WORKER_CLI = """
 import sys
@@ -112,6 +113,15 @@ main()
 MEMBER = """
 import os, subprocess, sys, time
 from pathlib import Path
+
+if sys.argv[1:] == ["-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config"]:
+    config = Path(os.environ["CLAUDE_CONFIG_DIR"])
+    assert sys.stdin.read() == ""
+    assert os.environ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
+    if (config / "renew-login").exists():
+        (config / ".credentials.json").write_text('{"claudeAiOauth":{"accessToken":"worker-fixture"}}', encoding="utf-8")
+    print("private diagnostic")
+    sys.exit(0)
 
 root = Path(os.environ['LEGION_TASK']).parent
 attachment = Path(os.environ['LEGION_INBOX'], 'attachment.txt')
@@ -323,6 +333,19 @@ def test_cli_and_mcp_limits_probe_the_worker_and_keep_no_saved_evidence(bench: B
 
 
 @pytest.mark.integration
+def test_worker_renews_expired_claude_login_before_reading_limits(bench: Bench) -> None:
+    account = bench.worker_home / ".legion/agents" / ACCOUNT
+    (account / ".credentials.json").write_text('{"claudeAiOauth":{"accessToken":"stale-fixture","expiresAt":1}}', encoding="utf-8")
+    (account / "renew-login").touch()
+    result = bench.cli("limits", "--json", "--id", ACCOUNT)
+    assert result.exit_code == 0, result.output
+    (reading,) = json.loads(result.stdout)
+    assert (reading["state"], reading["rows"][0]["left"]) == ("current", "60%")
+    assert "private diagnostic" not in result.output
+    assert bench.verbs() == ["probe"]
+
+
+@pytest.mark.integration
 @pytest.mark.parametrize(
     ("signal", "reason"),
     [("expired", "account login expired"), ("unauthorized", "check unauthorized"), ("offline", "check offline"), ("null-windows", "no limit readout")],
@@ -407,7 +430,9 @@ def test_remote_dispatch_wait_collect_and_close(bench: Bench) -> None:
     waited = bench.cli("wait", ID, "--timeout", "45")
     assert waited.exit_code == 0, waited.output
     assert waited.stdout.startswith(f"done: {ID}"), waited.output
-    assert (output / "report.md").read_text(encoding="utf-8") == "brief contents + attachment contents"
+    report = (output / "report.md").read_text(encoding="utf-8")
+    assert "Write the report to `../out/report.md`" in report
+    assert report.endswith("brief contents + attachment contents")
     assert (worktree / "result.txt").read_text(encoding="utf-8") == "attachment contents"
     git = shutil.which("git")
     assert git is not None
@@ -589,7 +614,7 @@ def test_lost_start_reply_still_imports_checked_commit_and_attachment(bench: Ben
     assert bench.row()["state"] == "done"
     assert _journal.unsettled(bench.home) == []
     assert (bench.home / "wt/result.txt").read_text(encoding="utf-8") == "attachment contents"
-    assert (bench.home / "wt/.legion/temp/report.md").read_text(encoding="utf-8") == "brief contents + attachment contents"
+    assert (temp / "report.md").read_text(encoding="utf-8").endswith("brief contents + attachment contents")
     assert _target_git.capture(bench.home / "wt").commit != json.loads(bench.row()["launch"])["commit"]
 
 

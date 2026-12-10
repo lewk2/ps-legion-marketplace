@@ -962,7 +962,8 @@ def test_contained_dispatch_checks_the_container_before_running_the_guest(dispat
     assert report == "guest report\n"
     assert "guest fallback" in (dispatch.temp / "boxed.md.stdout.md").read_text(encoding="utf-8")
     assert f"session: {SESSION}" in result.stdout
-    assert member["stdin"] == member["brief"] == BRIEF_TEXT
+    assert member["stdin"] == member["brief"]
+    assert member["brief"].endswith(BRIEF_TEXT)
     assert str(dispatch.worktree) not in " ".join(member["argv"])
     assert dispatch.start("boxed", account="claude-g")["skip"]
     assert sum(call[:2] == ["devcontainer", "up"] for call in containers.calls()) == 1
@@ -1616,7 +1617,8 @@ def test_contained_codex_review_uses_guest_paths_and_can_resume(
     assert member["inbox_files"] == {"review.txt": b"next turn".hex()}
     assert member["container"] != container
     container = member["container"]
-    assert member["stdin"] == member["brief"] == second_brief.read_text(encoding="utf-8")
+    assert member["stdin"] == member["brief"]
+    assert member["brief"].endswith(second_brief.read_text(encoding="utf-8"))
     monkeypatch.setenv("LEGION_INBOX", member["inbox"])
     third_brief = dispatch.temp / "third-brief.md"
     third_brief.write_bytes(b"This turn uses the checkout only.")
@@ -2225,33 +2227,55 @@ def test_contained_guest_runs_its_packaged_reader(packaged_guest: Path, tmp_path
     (account / ".credentials.json").write_text('{"claudeAiOauth":{"accessToken":"guest-fixture","expiresAt":1}}', encoding="utf-8")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(account))
     driver = """import json, os, runpy, sys, subprocess
+import time as clock
+from pathlib import Path
 from time import time
+
+# The image installs psutil and pydantic with their dependencies.
+allowed_packages = {"legion", "psutil", "pydantic", "pydantic_core", "annotated_types", "typing_extensions", "typing_inspection"}
+
+class GuestImports:
+    def find_spec(self, fullname, path=None, target=None):
+        package = fullname.partition(".")[0]
+        # Python's platform build data is named per platform (for example _sysconfigdata__linux_x86_64-linux-gnu), so sys.stdlib_module_names omits it.
+        if package not in sys.stdlib_module_names and package not in allowed_packages and not package.startswith("_sysconfigdata_"):
+            raise ModuleNotFoundError(f"No module named {fullname!r} in the Contained image", name=fullname)
+
+sys.meta_path.insert(0, GuestImports())
 
 def check_argv(event, args):
     if event in ("subprocess.Popen", "os.exec"):
         assert "guest-fixture" not in repr(args[1])
 
 sys.addaudithook(check_argv)
-if sys.platform == "darwin":
-    def keychain_miss(words, **kwargs):
-        assert "guest-fixture" not in repr(words)
+def run(words, **kwargs):
+    if words[0] == "/usr/bin/security":
         return subprocess.CompletedProcess(words, 44)
-    subprocess.run = keychain_miss
+    assert words == ["/usr/local/bin/claude", "-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config"]
+    assert kwargs["stdin"] == kwargs["stdout"] == kwargs["stderr"] == subprocess.DEVNULL
+    assert kwargs["timeout"] > 5
+    (Path(os.environ["CLAUDE_CONFIG_DIR"]) / "renewal-attempted").touch()
+    return subprocess.CompletedProcess(words, 0)
+
+subprocess.run = run
 
 def exec_probe(program, words):
     assert program == "/usr/bin/timeout"
     assert words[:2] == ["timeout", "--signal=KILL"]
-    assert 0 < float(words[2].removesuffix("s")) <= 5
+    assert 5 < float(words[2].removesuffix("s")) <= 8
     if words[3] == sys.executable:
         assert words[4] == "-I"
+        assert abs(float(words[6]) - (clock.monotonic() + float(words[2].removesuffix("s")) - 0.2)) < 0.00001
+        sys.argv = words[5:]
         runpy.run_path(words[5], run_name="__main__")
     else:
         print(json.dumps(words[3:]))
 
 os.execv = exec_probe
 os.getuid = lambda: 1000
+clock.monotonic = lambda: 10.0
 
-sys.argv = [sys.argv[1], "probe", "a" * 32, str(time() + 5), "/usr/local/bin/" + sys.argv[2]]
+sys.argv = [sys.argv[1], "probe", "a" * 32, str(time() + 8), "/usr/local/bin/" + sys.argv[2]]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
     result = subprocess.run([sys.executable, "-I", "-B", "-c", driver, str(packaged_guest), tool], capture_output=True, timeout=10, creationflags=hidden_creation_flags(), check=False)
@@ -2259,6 +2283,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     reply = json.loads(result.stdout)
     if tool == "claude":
         assert reply == {"error": "account login expired"}
+        assert (account / "renewal-attempted").is_file()
     else:
         assert reply == ["/usr/local/bin/codex", "app-server", "--listen", "stdio://"]
     assert result.stderr == b""

@@ -7,6 +7,7 @@ import stat
 import subprocess
 import sys
 import tempfile
+import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
 from functools import partial
@@ -23,10 +24,10 @@ from legion.core import (
 from legion.core._attachment_inbox import INBOX
 from legion.core._run import _native_command, launch_environment
 from legion.core._settings_models import NAME_PATTERN, Agent, placement
-from legion.core._skill_limits import load_limits
 from legion.services.accounts import _accounts, _launchers, _remove
 from legion.services.accounts._account_command import AccountCommand
 from legion.services.limits.limit_probes import PROBE_SECONDS, probe_account_environment
+from legion.services.limits.limit_probes._shared import probe_words
 from legion.services.runs._entry import (
     RunContext,
     RunRefusalError,
@@ -143,20 +144,21 @@ def _account(home: Path, verb: str, account: str, requested_tool: str | None) ->
         raise RemoteRefusalError("account is not a stock worker account in its own folder")
     else:
         tool = _accounts.get_tool(agent.tool)
-        target = Path(sys.executable) if verb == "probe" and tool.id == "claude" else _launchers.target(agent, tool, home)
+        target = _launchers.target(agent, tool, home)
         program, prefix = _launchers.command_prefix(target)
         folder = _home.resolve_directory(_home.home_path(agent.config_dir, home))
         account_command = AccountCommand(program, prefix, {tool.config_env: str(folder)})
         if verb == "signin":
             return 0 if subprocess.run(_native_command(str(program), prefix), env=account_command.environment(), check=False).returncode == 0 else 1
-        reader = load_limits(tool.id)
-        command = _native_command(str(program), [*prefix, *reader.ARGUMENTS])
+        deadline = time.monotonic() + PROBE_SECONDS
+        executable, *arguments = probe_words(tool.id, account_command, deadline)
+        command = _native_command(executable, arguments)
         try:
             with tempfile.TemporaryDirectory(prefix="legion-limits-") as scratch:
                 cwd = Path(scratch)
                 environment = probe_account_environment(account_command, tool.config_env, cwd)
                 with _lifetime.own(command, cwd=cwd, env=environment, stdin=0, stdout=1) as owned:
-                    return 0 if _lifetime.wait_bounded(owned, timeout=PROBE_SECONDS) == 0 else 1
+                    return 0 if _lifetime.wait_bounded(owned, timeout=max(0, deadline - time.monotonic())) == 0 else 1
         except subprocess.TimeoutExpired:
             raise RemoteRefusalError("worker probe timed out") from None
     return 0

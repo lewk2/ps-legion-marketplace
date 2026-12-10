@@ -19,7 +19,7 @@ from legion.core._runtime_grants import (
     ContainerEnvironmentError,
     decode_runtime_grants,
 )
-from legion.core._skill_limits import load_limits
+from legion.core._skill_limits import PROBE_SECONDS, load_limits
 from legion.services.runs._entry import RunContext, RunRefusalError, run_entry, run_layout, supervise
 from legion.services.runs._named_run import Launch, MemberCommand, NamedRun
 
@@ -56,7 +56,7 @@ def member(root: Path, tool: str, launch: Launch, *, grants: dict[str, str]) -> 
 
 def probe(deadline: str, program: str) -> None:
     # Docker may lose its client before the exec exits. Bound the tool in the container too.
-    seconds = min(5, float(deadline) - time.time())
+    seconds = min(PROBE_SECONDS, float(deadline) - time.time())
     if seconds < 0.001:
         raise SystemExit(124)
     tool = next((tool for tool, command in _TOOLS.items() if program == command), None)

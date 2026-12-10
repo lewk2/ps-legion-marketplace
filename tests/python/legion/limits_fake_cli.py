@@ -125,6 +125,9 @@ def main() -> int:
     call["providers"] = providers.read_text(encoding="utf-8") if fixture_temp and providers.resolve().parent == fixture_temp.resolve() and providers.is_file() else None
     with (Path(setting("LOG")) / f"{name}.jsonl").open("a", encoding="utf-8") as log:
         log.write(json.dumps(call) + "\n")
+    if name == "claude" and sys.argv[1:3] == ["-p", "/usage"] and own_setting(name, "RENEW"):
+        credentials = Path(os.environ["CLAUDE_CONFIG_DIR"]) / ".credentials.json"
+        credentials.write_text('{"claudeAiOauth":{"accessToken":"renewed-fixture","expiresAt":4102444800000}}', encoding="utf-8")
     if fixture:
         return metadata(name, fixture)
     if native:

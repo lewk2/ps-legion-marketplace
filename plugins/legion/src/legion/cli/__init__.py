@@ -349,7 +349,7 @@ def status(context: click.Context, as_json: bool) -> None:
 @main.command(
     "limits",
     help=(
-        "Read account quota live without a model turn, with up to five seconds per account. Each call shows that call's reading, or unknown with the reason, and live member counts. "
+        "Read account quota live without a model turn, with one check per account. Each call shows that call's reading, or unknown with the reason, and live member counts. "
         "A bare text call selects all accounts. JSON and the MCP tool require explicit account IDs."
     ),
 )

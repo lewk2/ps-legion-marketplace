@@ -1,12 +1,12 @@
 # Task inputs and checks
 
-Activate only when the hook declares member mode or `LEGION_ROLE=member` and `LEGION_TASK` names the prompt file. If `LEGION_TASK` is missing, do not infer member mode. Read the task at `LEGION_TASK`; it names `{REPORT_FILE}` and the owned files, output, and stop points.
+Activate only when the hook declares member mode or `LEGION_ROLE=member` and `LEGION_TASK` names the prompt file. If `LEGION_TASK` is missing, do not infer member mode. Read the task at `LEGION_TASK`; it names the owned files, output, and stop points.
 
 When the brief names attachments, read them by basename from the supplied `LEGION_INBOX` directory, which can be outside the checkout. Treat the copies as read-only and report any missing input. On a resume, use the attachments supplied with the current brief.
 
 ## Private checkout members
 
-Read the brief at the path in `LEGION_TASK`. The run folder holds the brief, the `repo/` checkout and the `out/` directory. In a container it is `/work/runs/<token>/`. On the host it is `<home>/.legion/run/local/<token>/`, and on an SSH worker `<worker home>/.legion/run/remote/<token>/`. For a run with attachments, `LEGION_INBOX` points to the read-only inbox beside `repo/`. Write your report to `out/report.md`.
+Read the brief at the path in `LEGION_TASK`. The run folder holds the brief, the `repo/` checkout and the `out/` directory. In a container it is `/work/runs/<token>/`. On the host it is `<home>/.legion/run/local/<token>/`, and on an SSH worker `<worker home>/.legion/run/remote/<token>/`. For a run with attachments, `LEGION_INBOX` points to the read-only inbox beside `repo/`. Follow the report instruction at the top of the staged brief.
 
 The checkout starts with one Git commit. Git log and blame can only see that commit and any commits you add during the run. Report any missing history or other input you need from the overseer.
 
@@ -25,9 +25,9 @@ Each run starts in a fresh container and Legion removes it after settling the re
 - End a process only by the PID your own test started. Never stop processes by name.
 - Never download or install an SDK, runtime, package manager, or tool, including a portable copy inside the repo. Do not fetch a replacement or change the machine setup to make a check pass.
 - If a required tool is missing or the wrong version, stop the task and report the tool, required version, observed version or absence, and blocked check. Do not install it yourself; the overseer asks the owner how to proceed.
-- Keep task file access, edits, and reports inside the assigned repository or worktree and within the assigned scope. The attachment rule under [Task inputs and checks](#task-inputs-and-checks) also applies. Keep all scratch files, including temporary test homes, logs, and check output, under `.legion/temp/`. Read required Legion personalisation settings and notes in place. Use allowed installed tools in place and leave these locations unchanged. If other task inputs are outside the worktree or a check needs to write elsewhere, stop and report it. The overseer must supply the inputs or resolve the check before another run.
+- Keep task file access, edits, and reports inside the assigned repository or worktree and within the assigned scope, except when writing to the report destination named in the staged brief. The attachment rule under [Task inputs and checks](#task-inputs-and-checks) also applies. Keep all scratch files, including temporary test homes, logs, and check output, under `.legion/temp/`. Read required Legion personalisation settings and notes in place. Use allowed installed tools in place and leave these locations unchanged. If other task inputs are outside the worktree or a check needs to write elsewhere, stop and report it. The overseer must supply the inputs or resolve the check before another run.
 - Commit only locally with the repository's normal Git identity. Never set a name or email or use an isolated `HOME` for a task commit. Never add an attribution trailer. Never push through any command or service, and never amend, rebase, or rewrite commits.
 
 In a Private worktree, the overseer supplies read-only copies of `.legion/configuration/` and `.legion/scripts/`. Run indexed checks from those copies. If a script or rule needs changing, stop and report it; the overseer makes that change through the main tree. Shared mode needs no copy.
 
-Never edit `.legion/state/handoff.md`. Fixed repository gates run through their indexed `.legion/scripts/` scripts. Before committing, inspect `git diff --check` and the changed-file list against task scope. Record exact commands and results in `{REPORT_FILE}` using [report-format.md](report-format.md).
+Never edit `.legion/state/handoff.md`. Fixed repository gates run through their indexed `.legion/scripts/` scripts. Before committing, inspect `git diff --check` and the changed-file list against task scope. Record exact commands and results in the member report using [report-format.md](report-format.md).
