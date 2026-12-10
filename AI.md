@@ -188,6 +188,20 @@ The journal at `<home>/.legion/dispatch.sqlite3` keeps one row per reservation, 
 
 `set`, `move`, `close` and `pick_up` check the read `revision`. Every effective write creates one Git commit scoped to its own paths in the repository that owns state.
 
+## Narrator snapshot
+
+The watcher atomically publishes `.legion/temp/narrator/data.json` on change and at least every five seconds. Version 1 uses UTC timestamps and `null` for unknown scalars. In `metrics-only` mode it makes zero provider calls.
+
+| Fields | Meaning |
+| --- | --- |
+| `schemaVersion`, `updatedAt`, `mode` | Version number, publication time and operating mode. |
+| `sourceHealth` | Each of `git`, `status`, `goals`, `backlog`, `usage` and `github` has a `state` and `observedAt`. A successful read is `current`. A failed read keeps the last healthy value and time as `stale`, or reports `unavailable` before the first success. An empty set of PRs or accounts is `idle` for that source. |
+| `identity`, `work`, `roadmap` | Repository and Guardian names. The committed handoff supplies `milestoneId`, `stage`, `activity`, `nextAction` and `openDecision`. Ordered goals contain milestones and tasks with IDs, titles, status and `waitingOn`. The active stage joins by full milestone ID. |
+| `runs`, `counts`, `usage` | Listed dispatches carry `id`, `task`, `account`, `mode`, `state`, `startedAt` and `elapsedSeconds`. Counts are `activeRuns`, `finishedOpen`, `openGoals` and `backlog`. Account readings give availability, observation time and windows with `usedPercent` and `resetAt`. |
+| `pr`, `checks` | Each named PR has a number, title, state and `headRefOid`. Each check carries its PR number, observed head, name and state. |
+| `recent`, `lastEvent` | Newest-first facts and the latest entry. Each has a stable `key`, `type`, `time`, `detail` and `source` such as a commit or dispatch ID. A replay gap appears here. |
+| `narrative`, `narratedThrough`, `narratedAt` | The last validated `whatHappened`, `whatNext` and `waitingOnOwner`, the last event key covered by that reply and its completion time. |
+
 ## Configuration and guarantees
 
 - `<home>/.legion/configuration/personalisation.json` holds account, worker and channel settings and the knowledge choice. Each channel row names its owner in `channels[].guardian`. A Guardian can own one row per kind. `notes.md` in the same folder holds owner preferences in plain words. The default home is the login home. [Personalisation schema](plugins/legion/schemas/personalisation.schema.json)

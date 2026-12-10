@@ -72,6 +72,8 @@ What must stay true: members can read goals and backlog. The strategy service re
 
 Narrator reads `state/` from the inner Git repository in Private mode and `.legion/state/` from the outer repository in Shared mode. It compares each reachable state commit with its parents, starting with an empty record set at the root. New stages, outcomes, strategy changes and closure receipts carry their source commit, commit time and record identity. Only changes after the initial replay are eligible for narration. [Narrator](plugins/legion/skills/legion-narrator/SKILL.md)
 
+The watcher owns the private `.legion/temp/narrator/state.json` checkpoint in the host repository. It atomically saves the Git cursor, healthy observations and their times, event keys, recent activity, pending evidence, last call start and validated prose with its attribution. On restart it re-queues pending evidence and starts with no call in flight. An unreadable checkpoint or unreachable cursor triggers a silent rebuild from reachable commits and a visible replay gap. [Published snapshot](AI.md#narrator-snapshot)
+
 ### Takeover brief
 
 After an explicit lease take, the overseer reads one brief through the CLI or MCP. The collector verifies the repository-matched launch receipt and strict lease state before reading context and rechecks the lease before returning. MCP sends the request's Codex thread to the isolated CLI child and clears any inherited thread when the request has none.

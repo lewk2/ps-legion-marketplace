@@ -9,11 +9,14 @@ import stat
 import subprocess
 import sys
 from collections import Counter
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
+from time import monotonic
+from typing import Any
 
 type Record = tuple[str, str]
 type Event = dict[str, str]
@@ -57,8 +60,7 @@ def pr_references(line: str) -> list[Record]:
     return numbers + [("pr", f"{repo}#{n}") for repo, n in PR_URL.findall(line)]
 
 
-def handoff_records(body: str) -> list[Record]:
-    result = []
+def handoff_lines(body: str) -> Iterator[tuple[str, str]]:
     section = ""
     fence = ""
     for raw in re.sub(r"<!--.*?(?:-->|$)", "", body, flags=re.DOTALL).splitlines():
@@ -74,6 +76,15 @@ def handoff_records(body: str) -> list[Record]:
         if line.startswith("#"):
             section = line
             continue
+        yield section, line
+
+
+def handoff_records(body: str) -> list[Record]:
+    result = []
+    context = {"## Next action": [], "## Open decisions": []}
+    for section, line in handoff_lines(body):
+        if section in context:
+            context[section].append(line)
         if section in {"## Branch", "## State"}:
             result.extend(pr_references(line))
         if section == "## State" and line.startswith("Milestone stage: "):
@@ -89,6 +100,10 @@ def handoff_records(body: str) -> list[Record]:
             parts = [part.strip() for part in line[2:].split(" | ")]
             if len(parts) in (2, 3) and all(parts) and (len(parts) == 2 or re.fullmatch(r"commit [0-9a-f]{4,64}", parts[2])):
                 result.append(("outcome", " | ".join(parts)))
+    for heading, field in (("## Next action", "nextAction"), ("## Open decisions", "openDecision")):
+        value = "\n".join(context[heading]).strip()
+        if value and value not in {"none", "<exact next action>"}:
+            result.append((field, value))
     for field in ("stage", "activity"):
         if sum(kind == field for kind, _ in result) > 1:
             result = [record for record in result if record[0] != field]
@@ -153,7 +168,7 @@ def transitions(commit: str, time: str, path: str, current: list[Record], parent
     events = []
     for record, count in Counter(current).items():
         kind, detail = record
-        if kind in {"activity", "pr"} or (kind == "stage" and detail == "none" and not had_stage):
+        if kind in {"activity", "pr", "nextAction", "openDecision"} or (kind == "stage" and detail == "none" and not had_stage):
             continue
         for occurrence in range(inherited[record], count):
             identity = hashlib.sha256(f"{path}\0{kind}\0{detail}\0{occurrence}".encode()).hexdigest()
@@ -161,7 +176,23 @@ def transitions(commit: str, time: str, path: str, current: list[Record], parent
     return events
 
 
-def command(folder: Path, *args: str, timeout: int = 20) -> str:
+# Composite reads (history, goals and PRs) share a deadline across their commands.
+read_deadline: ContextVar[float | None] = ContextVar("read_deadline", default=None)
+
+
+def bounded_read[T](seconds: float, reader: Callable[..., T], *args: Any, **kwargs: Any) -> T:
+    token = read_deadline.set(monotonic() + seconds)
+    try:
+        return reader(*args, **kwargs)
+    finally:
+        read_deadline.reset(token)
+
+
+def command(folder: Path, *args: str, timeout: float = 20) -> str:
+    if (deadline := read_deadline.get()) is not None:
+        timeout = min(timeout, deadline - monotonic())
+        if timeout <= 0:
+            raise TimeoutError("Source read timed out")
     return subprocess.run(  # noqa: S603 - fixed source executables, argv only
         list(args),
         env={**os.environ, "GH_HOST": "github.com", "GH_PROMPT_DISABLED": "1"} if args[0] == "gh" else None,
@@ -212,17 +243,34 @@ class Replay:
     events: list[Event]
     pending: list[Event]
     handoff: list[Record]
+    changed_areas: set[str]
+    gap: bool
+
+
+def replay_range(folder: Path, cursor: str | None, head: str) -> tuple[str, bool]:
+    if cursor is None or cursor == head:
+        return head, False
+    if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", cursor):
+        return head, True
+    try:
+        git(folder, "merge-base", "--is-ancestor", cursor, head)
+    except subprocess.CalledProcessError as error:
+        if error.returncode == 1:
+            return head, True
+        # A pruned commit is also a gap. Other Git failures keep the last observation.
+        try:
+            git(folder, "rev-parse", "--verify", "--quiet", f"{cursor}^{{commit}}")
+        except subprocess.CalledProcessError as lookup:
+            if lookup.returncode == 1:
+                return head, True
+        raise
+    return f"{cursor}..{head}", False
 
 
 def replay(repo: Path, cursor: str | None = None, *, listed_reports: dict[str, str] | None = None) -> Replay:
     folder, prefix = state_repository(repo)
     head = git(folder, "rev-parse", "--verify", "HEAD").strip()
-    revision = head
-    if cursor is not None and cursor != head:
-        if not re.fullmatch(r"[0-9a-f]{40}|[0-9a-f]{64}", cursor):
-            raise ValueError("Invalid replay cursor")
-        git(folder, "merge-base", "--is-ancestor", cursor, head)
-        revision = f"{cursor}..{head}"
+    revision, gap = replay_range(folder, cursor, head)
     paths = [prefix + name for name in ("handoff.md", "goals", "backlog", "history")]
     log = "" if cursor == head else git(folder, "log", "--full-history", "--reverse", "--topo-order", "--format=%H %ct %P", revision, "--", *paths)
 
@@ -243,11 +291,16 @@ def replay(repo: Path, cursor: str | None = None, *, listed_reports: dict[str, s
         return files
 
     events = []
+    changed_areas = set()
     for line in log.splitlines():
         commit, seconds, *parents = line.split()
         time = datetime.fromtimestamp(int(seconds), UTC).isoformat()
         previous = [tree(parent) for parent in parents]
-        for path, oid in tree(commit).items():
+        current_tree = tree(commit)
+        for path in set(current_tree).union(*previous):
+            if STRATEGY.fullmatch(path) and all(parent.get(path) != current_tree.get(path) for parent in previous):
+                changed_areas.add(path.split("/", 1)[0])
+        for path, oid in current_tree.items():
             old = {files[path] for files in previous if path in files}
             if oid not in old:
                 events.extend(transitions(commit, time, path, blob(path, oid), (blob(path, parent_oid) for parent_oid in old)))
@@ -255,7 +308,7 @@ def replay(repo: Path, cursor: str | None = None, *, listed_reports: dict[str, s
     current = blob("handoff.md", handoff) if handoff else []
     work = dict(current)
     events = receipt_events(repo, events, listed_reports or {})
-    return Replay(head, work.get("stage"), work.get("activity"), events, events.copy() if cursor else [], current)
+    return Replay(head, work.get("stage"), work.get("activity"), events, events.copy() if cursor and not gap else [], current, changed_areas, gap)
 
 
 SUMMARY_UNAVAILABLE = "summary unavailable"
