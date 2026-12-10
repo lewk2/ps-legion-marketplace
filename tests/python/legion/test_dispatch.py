@@ -134,7 +134,7 @@ class DispatchBench:
         # A caller that makes several calls passes one connection and skips a server start-up per call.
         if connection is not None:
             send_dispatch(connection, self.arguments(id, **options), 3, thread=thread)
-            return connection.receive(3, timeout=25)["result"]
+            return connection.receive(3)["result"]
         with self.connect(server) as opened:
             return self.call(id, thread=thread, connection=opened, **options)
 
@@ -276,6 +276,12 @@ def dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.Fi
         '    Path("result.txt").write_text("member result", encoding="utf-8")\n'
         '    subprocess.run(["git", "add", "result.txt"], check=True)\n'
         '    subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "member result"], check=True)\n'
+        'if (temp / "hold-after-commit").exists():\n'
+        '    (temp / "committed").touch()\n'
+        "    for _ in range(1500):\n"
+        '        if not (temp / "hold-after-commit").exists():\n'
+        "            break\n"
+        "        time.sleep(0.02)\n"
         'if (temp / "report").exists():\n'
         '    (Path(os.environ["LEGION_TASK"]).parent / "out" / "report.md").write_text("member report", encoding="utf-8")\n'
         'if (temp / "follow-brief").exists():\n'
@@ -510,7 +516,7 @@ def test_mcp_eof_leaves_the_runner_running(dispatch: DispatchBench) -> None:
     hold.touch()
     with dispatch.connect() as connection:
         send_dispatch(connection, dispatch.arguments("disconnected"), 3)
-        receipt = connection.receive(3, timeout=25)["result"]
+        receipt = connection.receive(3)["result"]
         assert not receipt["isError"], receipt["content"]
         dispatch.wait_for_start()
         connection.eof()

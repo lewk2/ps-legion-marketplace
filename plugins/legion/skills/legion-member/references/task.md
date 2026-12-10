@@ -10,7 +10,7 @@ Read the brief at the path in `LEGION_TASK`. The run folder holds the brief, the
 
 The checkout starts with one Git commit. Git log and blame can only see that commit and any commits you add during the run. Report any missing history or other input you need from the overseer.
 
-For a build, commit on `legion-result`. Legion packages that branch after a successful build and refuses to import changes under `.legion/`, new paths ignored by the host worktree, or changes to paths with `~` followed by a digit in any component. If the task needs no changes, leave the branch at the admitted commit and explain the result in your report.
+For a build, commit on `legion-result`. Legion packages that branch after the build's writers stop and refuses to import changes under `.legion/`, new paths ignored by the host worktree, or changes to paths with `~` followed by a digit in any component. If the task needs no changes, leave the branch at the admitted commit and explain the result in your report.
 
 A review starts at the requested commit. Write its findings or evidence into the report, which Legion collects with any report fallback.
 

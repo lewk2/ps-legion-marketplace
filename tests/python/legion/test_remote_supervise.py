@@ -147,7 +147,7 @@ def sealed(home: Path, identity: str) -> tuple[dict[str, object], dict[str, byte
 @pytest.mark.integration
 @pytest.mark.parametrize(
     ("mode", "action", "code", "bundle"),
-    [("build", "pass", 0, True), ("review", "pass", 0, False), ("build", "fail", 3, False), ("build", "quota", 0, False), ("build", "noise", 0, True), ("build", "unchanged", 0, False)],
+    [("build", "pass", 0, True), ("review", "pass", 0, False), ("build", "fail", 3, True), ("build", "quota", 0, True), ("build", "noise", 0, True), ("build", "unchanged", 0, False)],
 )
 def test_worker_seals_repeatable_results(worker: tuple[Path, str, Path], mode: str, action: str, code: int, bundle: bool) -> None:
     home, identity, _ = worker

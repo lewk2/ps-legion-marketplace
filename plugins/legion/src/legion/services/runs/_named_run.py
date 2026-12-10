@@ -321,7 +321,8 @@ def _seal(root: Path, *, code: int | None, stopped: bool = False, session: str |
                 errors.write(b"could not package the result commits\n")
             error_tail = _tail(stderr, exchange.RESULT_LIMITS[exchange.RESULT_STDERR])[1]
             stderr.write_bytes(error_tail)
-            code = 1
+            if code == 0 and not stopped and hit is None:
+                code = 1
     artifacts = {}
     for name in exchange.RESULT_LIMITS:
         if name == exchange.RESULT_MANIFEST:
@@ -416,5 +417,4 @@ def _run(root: Path, prepare: Callable[[Launch], MemberCommand]) -> None:
     if claude is not None and claude.session_id and valid_session_id(claude.session_id):
         session = claude.session_id
     reset = (hit.reset_at.isoformat() if hit.reset_at else "unknown") if hit else None
-    eligible = launch.mode == "build" and code == 0 and not stopped and hit is None
-    _seal(root, code=code, stopped=stopped, session=session, hit=reset, admitted=admitted if eligible else None)
+    _seal(root, code=code, stopped=stopped, session=session, hit=reset, admitted=admitted if launch.mode == "build" else None)

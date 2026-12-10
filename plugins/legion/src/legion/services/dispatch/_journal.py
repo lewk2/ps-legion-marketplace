@@ -261,16 +261,22 @@ def account_dispatch(home: Path, account: str, folder: Path, *, contained_only: 
     return None
 
 
+def unimported_bundle(report: Path, id: str) -> Path:
+    return report.with_name(f"{report.name}.{id}.unimported.bundle")
+
+
 def reserved_outputs(home: Path) -> set[Path]:
     with _transaction(home, create=False) as connection:
         if connection is None:
             return set()
-        rows = connection.execute("SELECT request FROM dispatches WHERE state IN ('starting', 'running') OR json_extract(launch, '$.remote') IS NOT NULL").fetchall()
+        rows = connection.execute("SELECT id, request, mode FROM dispatches WHERE state IN ('starting', 'running') OR json_extract(launch, '$.remote') IS NOT NULL").fetchall()
     outputs = set()
     for row in rows:
         request = json.loads(row["request"])
         outputs.update(Path(request[key]) for key in ("report", "stdout", "log", "fallback"))
         outputs.update(Path(path) for path in request.get("streams", {}))
+        if row["mode"] == "build":
+            outputs.add(unimported_bundle(Path(request["report"]), row["id"]))
     return outputs
 
 

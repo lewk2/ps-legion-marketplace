@@ -422,7 +422,6 @@ def _clear_publication(staged: Path, root: Path) -> None:
 def publish_file(source: Path, destination: Path, *, root: Path, id: str | None = None) -> None:
     if not _home.owner_path_safe(destination, root):
         raise DispatchError(_home.link_refusal(destination))
-    data = source.read_bytes()
     key = hashlib.sha256(os.fsencode(f"{id or ''}/{os.path.normcase(destination.name)}")).hexdigest()[:24]
     folder = destination.parent / f".publish-{key}"
     staged = folder / "file"
@@ -430,8 +429,8 @@ def publish_file(source: Path, destination: Path, *, root: Path, id: str | None 
     if not destination.exists():
         folder.mkdir(mode=0o700)
         try:
-            with staged.open("xb") as outgoing:
-                outgoing.write(data)
+            with source.open("rb") as incoming, staged.open("xb") as outgoing:
+                shutil.copyfileobj(incoming, outgoing)
                 outgoing.flush()
                 os.fsync(outgoing.fileno())
             try:
@@ -447,8 +446,9 @@ def publish_file(source: Path, destination: Path, *, root: Path, id: str | None 
         finally:
             _clear_publication(staged, root)
     if _home.owner_path_safe(destination, root) and destination.is_file():
-        with destination.open("rb") as existing:
-            if existing.read(len(data) + 1) == data:
+        with source.open("rb") as incoming, destination.open("rb") as existing:
+            chunks = iter(partial(incoming.read, 65536), b"")
+            if all(existing.read(len(chunk)) == chunk for chunk in chunks) and not existing.read(1):
                 return
     retry = f", then legion collect {id}" if id is not None else ""
     raise DispatchError(f"{destination} already exists with other content; move it aside{retry}.")
@@ -563,9 +563,12 @@ def settle(
                 result.publish_outputs(worktree, report=request["report"], fallback=request["fallback"], stdout=request["stdout"], streams=streams, id=id)
                 stopped = row["state"] == "stopped" or stop_requested()
                 bundle = result.folder / RESULT_BUNDLE
-                if outcome.succeeded and not stopped and row["mode"] == "build" and bundle.is_file():
-                    tip = import_checked(_target_git.Target(worktree, launch["commit"], launch["ref"]), bundle, stop_requested=stop_requested)
-                    stopped = tip is None
+                if row["mode"] == "build" and bundle.is_file():
+                    if outcome.succeeded and not stopped:
+                        tip = import_checked(_target_git.Target(worktree, launch["commit"], launch["ref"]), bundle, stop_requested=stop_requested)
+                        stopped = tip is None
+                    if stopped or not outcome.succeeded:
+                        publish_file(bundle, _journal.unimported_bundle(Path(request["report"]), id), root=worktree, id=id)
                 if not record(outcome, stopped):
                     raise DispatchError(f"dispatch {id} changed during collection")
         recorded = _journal.get(home, id)

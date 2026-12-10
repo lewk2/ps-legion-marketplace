@@ -4,6 +4,7 @@ import sys
 import time
 from collections.abc import Iterator
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from ssh_fake import ECHO_LEGION, Workers, windows_executable
@@ -12,6 +13,7 @@ from fake_cli import write_shim
 
 from legion.services.workers import (
     WorkerError,
+    _ssh,
     check_config,
     connect,
     run,
@@ -256,3 +258,45 @@ def test_an_exhausted_ssh_deadline_refuses_before_reading_config(workers: Worker
     with pytest.raises(WorkerError, match="worker build-box did not answer before the SSH deadline"):
         run("build-box", "account", timeout=15, deadline=time.monotonic() - 1)
     assert workers.calls() == []
+
+
+@pytest.mark.parametrize("config", [True, False], ids=["config", "command"])
+@pytest.mark.parametrize("shared_limit", [True, False], ids=["deadline", "call-limit"])
+@pytest.mark.usefixtures("workers")
+def test_ssh_timeout_reports_the_limit_selected_before_waiting(monkeypatch: pytest.MonkeyPatch, config: bool, shared_limit: bool) -> None:
+    deadline = 105.0 if shared_limit else 120.0
+    now = 100.0
+    reads: list[float] = []
+
+    def monotonic() -> float:
+        reads.append(now)
+        return now
+
+    def wait(command: list[str], *, timeout: float, **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        nonlocal now
+        checking = "-G" in command
+        assert timeout == (5 if shared_limit else 15 if checking else 10)
+        if checking and not config:
+            return subprocess.CompletedProcess(command, 0, b"", b"")
+        # When the deadline limits the wait, the process can time out just before it.
+        # When the call limits the wait, reporting can still be delayed past the deadline.
+        now = deadline - 0.001 if shared_limit else deadline + 0.001
+        raise subprocess.TimeoutExpired(command, timeout)
+
+    def invoke() -> _ssh.Reply | None:
+        if config:
+            return check_config("build-box", deadline=deadline)
+        return run("build-box", "hello", timeout=10, deadline=deadline)
+
+    monkeypatch.setattr(_ssh, "time", SimpleNamespace(monotonic=monotonic))
+    monkeypatch.setattr(subprocess, "run", wait)
+    if shared_limit or config:
+        with pytest.raises(WorkerError) as error:
+            invoke()
+        expected = "worker build-box did not answer before the SSH deadline." if shared_limit else "worker build-box: ssh failed to read your SSH config."
+        assert str(error.value) == expected
+    else:
+        reply = invoke()
+        assert reply is not None
+        assert (reply.code, reply.out, reply.failure) == (255, b"", "ssh failed")
+    assert reads == [100.0] * (1 if config else 2)
