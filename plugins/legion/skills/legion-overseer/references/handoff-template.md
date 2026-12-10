@@ -5,7 +5,7 @@
 Milestone stage: none
 Activity: none
 
-<!-- With a current milestone, write `Milestone stage: <milestone-id> | <stage>` using its full strategy ID and the stage spelling in milestone-flow.md. Use `Activity: <current activity>` while busy and `Activity: none` when idle. -->
+<!-- With a current milestone, write `Milestone stage: <milestone-id> | <stage>`. Use the full strategy ID and the stage spelling in `milestone-flow.md`. Set `Activity:` to the current work or `none`. -->
 
 ## Legion running
 none

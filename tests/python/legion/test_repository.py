@@ -190,7 +190,7 @@ def test_setup_handoff_rewrite_keeps_git_diff_small(repo: Path, template_root: P
     handoff.write_text(text.replace("## Legion running\nnone", "## Legion running\nmember-a: slugify"), encoding="utf-8", newline="\n")
     git(repo, "commit", "-am", "Record running task")
 
-    assert b"\r" not in seed
+    assert seed == text.encode("utf-8")
     assert git(repo, "show", "--format=", "--numstat", "HEAD", "--", relative) == f"1\t1\t{relative}"
 
 

@@ -1,4 +1,4 @@
-You are one legion member for the task in {TASK_FILE}. The overseer launched this process with `LEGION_ROLE=member` and `LEGION_TASK={TASK_FILE}`. Load `legion-member` and its report format. Read {RULES_FILE}, the task, {PLAN}, and relevant sections of {SPEC}. Base commit: {BASE}. Write the member report. In the `## Summary` section of the legion-member report format, say what changed and in which files, or why work stopped, and the decisive check or blocker.
+You are one legion member for the task in {TASK_FILE}. The overseer launched this process with `LEGION_ROLE=member` and `LEGION_TASK={TASK_FILE}`. Load `legion-member` and its report format. Read {RULES_FILE}, the task, {PLAN}, and relevant sections of {SPEC}. Base commit: {BASE}. In the legion-member report’s `## Summary`, say what changed and where, or why work stopped. Give the decisive check or blocker.
 
 **Attachments** {ATTACHMENT_BASENAMES}
 
