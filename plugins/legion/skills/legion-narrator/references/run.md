@@ -6,7 +6,7 @@ From the host repository root, run the installed skill with Python 3.12. Replace
 uv run --no-project --python 3.12 <skill>/watch.py
 ```
 
-Open the printed loopback address for the page or append `data.json` for the snapshot. The default port is 8765. Pass `--port 8766` to select a port or `--port 0` to use a free one. If the port is busy, choose another. Press Ctrl+C in the watcher's terminal to stop it.
+Open the printed loopback address for the page or append `data.json` for the snapshot. The default port is 8765. Pass `--port 8766` to select a port or `--port 0` to use a free one. If the port is busy, choose another. Each watcher follows the repository it starts in, so run one per repository on its own port. Press Ctrl+C in the watcher's terminal to stop it.
 
 The default is metrics only. Pass `--account claude-a` at startup to use a local Claude account for Haiku narration.
 
