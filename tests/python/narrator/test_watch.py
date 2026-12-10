@@ -152,7 +152,10 @@ def test_metrics_publish_during_slow_read(tmp_path: Path, start_watcher: Callabl
     data = read(tmp_path)
     assert data["sourceHealth"]["status"] == {"state": "stale", "observedAt": stamp(65)}
     assert data["counts"]["activeRuns"] == 0
+    commands.responses[GOALS].update(problems=["partial"], goals=[], counts={"goal": 0})
     settle(watcher, 299)
+    assert read(tmp_path)["roadmap"] == data["roadmap"]
+    assert read(tmp_path)["sourceHealth"]["goals"] == {"state": "stale", "observedAt": stamp(65)}
     assert commands.calls[LIMITS] == 1
     commands.responses[LIMITS][0].update(state="unknown", reason="check timed out", observed_at=None)
     settle(watcher, 300)
