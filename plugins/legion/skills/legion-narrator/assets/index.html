@@ -465,14 +465,13 @@ function render(data) {
     add(row, "span", r.state, "badge fixed");
   });
   pullRequests(data);
-  const windows = data.usage.flatMap(a => (a.windows.length ? a.windows : [null]).map(w => ({a,w})));
+  const windows = data.usage.flatMap(a => a.windows.filter(w => w.usedPercent != null).map(w => ({a,w})));
   rows("usage", windows, "No account readings.", (row,{a,w}) => {
-    const label = joined(a.account, w?.window?.replaceAll("_"," "), a.state !== "current" && a.state);
+    const label = joined(a.account, w.window?.replaceAll("_"," "), a.state !== "current" && a.state);
     add(row, "span", label, "clip grow").title = joined(label, a.reason, a.observedAt && when(a.observedAt));
-    const used = w?.usedPercent;
-    add(row, "small", used == null ? "Usage unknown" : used + "%", used == null ? "fixed" : "fixed pct");
-    if (used != null) bar(row, used, 100, label + " used", true);
-    add(row, "small", "Resets " + when(w?.resetAt || a.resetAt), "fixed");
+    add(row, "small", w.usedPercent + "%", "fixed pct");
+    bar(row, w.usedPercent, 100, label + " used", true);
+    add(row, "small", "Resets " + when(w.resetAt || a.resetAt), "fixed");
   });
   const names = {git:"Work", status:"Dispatches", goals:"Goals", backlog:"Backlog", github:"PRs", usage:"Usage", narrator:"Narration"};
   strip("health", Object.entries(data.sourceHealth), "", (row,[name,source]) => {
