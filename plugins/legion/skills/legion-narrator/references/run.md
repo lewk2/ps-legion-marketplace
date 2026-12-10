@@ -20,6 +20,6 @@ The client’s init event must report both `tools: []` and `mcp_servers: []`. Th
 
 If a narration call fails, the terminal reports the reason once per distinct failure during that watch. The dashboard keeps the last successful narration and its timestamp.
 
-The page shows the current stage and activity, with dated transitions and outcomes from the committed handoff. The [handoff template](../../legion-repository/references/handoff-template.md) defines the lines the overseer records. Check the header for the age of the snapshot and the footer for each source's health. A stale source retains its last healthy reading. Dispatches that pass between polls appear only if there is committed evidence.
+The page shows the current stage and activity, with dated transitions and outcomes from the committed handoff. The legion-overseer handoff template defines the lines the overseer records. Check the header for the age of the snapshot and the footer for each source's health. A stale source retains its last healthy reading. Dispatches that pass between polls appear only if there is committed evidence.
 
 The watcher serves the page at `/` and the snapshot at `/data.json`. It writes the snapshot beside the configuration. Each start silently rebuilds the feed from Git and takes the first healthy dispatch list as its baseline.
