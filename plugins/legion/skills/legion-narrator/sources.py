@@ -65,7 +65,8 @@ def handoff_records(body: str) -> list[Record]:
             result.append(("activity", line.removeprefix("Activity: ")))
         elif section == "## Recent evidence" and line.startswith("- "):
             parts = [part.strip() for part in line[2:].split(" | ")]
-            if len(parts) in (2, 3) and all(parts) and (len(parts) == 2 or re.fullmatch(r"commit [0-9a-f]{4,64}", parts[2])):
+            outcome_parts = parts[1:-1] if re.fullmatch(r"commit [0-9a-f]{4,64}", parts[-1]) else parts[1:]
+            if parts[0] and any(outcome_parts):
                 result.append(("outcome", " | ".join(parts)))
     for heading, field in (("## Next action", "nextAction"), ("## Open decisions", "openDecision")):
         value = "\n".join(context[heading]).strip()
@@ -321,17 +322,14 @@ def read_limits(repo: Path, accounts: list[str]) -> list[dict]:
 
 def github_target(repo: Path) -> str:
     remotes = git(repo, "remote").splitlines()
-    targets = {}
-    for remote in ("upstream", "origin"):
-        if remote in remotes:
-            url = git(repo, "remote", "get-url", "--all", remote).strip()
-            match = re.fullmatch(r"(?:https?://github\.com/|ssh://git@github\.com/|git@github\.com:)([\w.-]+/[\w.-]+?)(?:\.git)?/?", url, re.IGNORECASE | re.ASCII)
-            if not match or any(part in {".", ".."} for part in match[1].split("/")):
-                raise ValueError("Unknown GitHub upstream")
-            targets[remote] = match[1]
-    if not targets:
+    remote = "upstream" if "upstream" in remotes else "origin"
+    if remote not in remotes:
         raise ValueError("Missing GitHub upstream")
-    return next(iter(targets.values()))
+    url = git(repo, "remote", "get-url", "--all", remote).strip()
+    match = re.fullmatch(r"(?:https?://github\.com/|ssh://git@github\.com/|git@github\.com:)([\w.-]+/[\w.-]+?)(?:\.git)?/?", url, re.IGNORECASE | re.ASCII)
+    if not match or any(part in {".", ".."} for part in match[1].split("/")):
+        raise ValueError("Unknown GitHub upstream")
+    return match[1]
 
 
 def read_prs(repo: Path, references: list[Record]) -> tuple[list[dict], list[dict]]:

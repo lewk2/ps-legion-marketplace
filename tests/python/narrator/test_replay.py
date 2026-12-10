@@ -50,6 +50,14 @@ def test_free_form_and_unchanged_records_emit_no_transition(sources: ModuleType)
     assert sources.handoff_records(handoff("Reflect", evidence).replace(" | Reflect", "  |  Reflect")) == records
 
 
+@pytest.mark.parametrize("citation", ["", " | commit abc1234"])
+def test_replays_outcome_containing_pipes(sources: ModuleType, citation: str) -> None:
+    detail = f"dispatch run-2 | Merged PR #4 | done{citation}"
+    records = sources.handoff_records(f"## Recent evidence\n- {detail}\n")
+    events = sources.transitions("f", DATE, records, [])
+    assert [(event["type"], event["detail"]) for event in events] == [("outcome", detail)]
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize("private", [True, False], ids=["Private", "Shared"])
 def test_git_replay_in_both_layouts(tmp_path: Path, sources: ModuleType, private: bool, monkeypatch: pytest.MonkeyPatch) -> None:
