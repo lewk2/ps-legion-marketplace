@@ -222,15 +222,15 @@ function render(data) {
   const headline = narrated && prose.whatHappened;
   const current = narrated && data.narratedThrough === event?.key && data.sourceHealth.narrator?.state === "current";
   put(get("at"), headline ? joined(current ? "Narrated" : "Stale narration", when(data.narratedAt)) : (event ? when(event.time) : ""));
-  put(get("headline"), headline || event?.summary || detail(event?.detail) || "Awaiting a recorded work update.");
-  put(get("next"), (current && work.nextAction && prose.whatNext) || work.nextAction || "No recorded next action.");
-  put(get("owner"), (current && work.openDecision && prose.waitingOnOwner) || work.openDecision || "No recorded request.");
+  put(get("headline"), headline || detail(event?.detail) || "Awaiting a recorded work update.");
+  put(get("next"), work.nextAction || "No recorded next action.");
+  put(get("owner"), work.openDecision || "No recorded request.");
   const sentences = text => text.split(/(?<=[.!?])\s+|\n+/).filter(Boolean);
   rows("stage", [...sentences(work.stage || "Stage unknown."), ...sentences(work.activity === "none" ? "Idle." : work.activity || "Activity unknown.")], "", (row,s) => add(row,"span",s,"clip"));
   rows("activity", data.recent, "No recorded activity.", (row,e) => {
     const source = /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(e.source) ? e.source.slice(0,7) : e.source;
     add(row, "small", joined(when(e.time),e.type,source), "clip");
-    add(row, "span", joined(detail(e.detail),e.summary), "clip detail");
+    add(row, "span", detail(e.detail), "clip detail");
   });
   roadmap(data);
   rows("runs", data.runs, data.counts.activeRuns === null ? "Dispatch status unknown." : "No open dispatches.", (row,r) => {

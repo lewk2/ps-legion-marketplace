@@ -1,5 +1,4 @@
-import importlib.util
-import json
+import importlib
 import shutil
 import subprocess
 from pathlib import Path
@@ -9,79 +8,51 @@ import pytest
 from conftest import REPO
 
 MILESTONE = "20260101-090000-aaaa"
-GOAL = "20260101-080000-bbbb"
 DATE = "2026-01-01T09:00:00+00:00"
 
 
 @pytest.fixture
-def watch() -> ModuleType:
-    spec = importlib.util.spec_from_file_location("narrator_watch", REPO / "plugins/legion/skills/legion-narrator/watch.py")
-    assert spec is not None
-    assert spec.loader is not None
-    module = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(module)
-    return module
+def sources(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    monkeypatch.syspath_prepend(str(REPO / "plugins/legion/skills/legion-narrator"))
+    return importlib.import_module("sources")
 
 
 def handoff(stage: str, evidence: str = "none", activity: str = "none") -> str:
     return f"## State\nMilestone stage: {MILESTONE} | {stage}\nActivity: {activity}\n\n## Recent evidence\n{evidence}\n"
 
 
-def test_replays_intermediate_stages_in_commit_order(watch: ModuleType) -> None:
+def test_replays_intermediate_stages_in_commit_order(sources: ModuleType) -> None:
     parents = []
     events = []
-    for sha, stage in zip(("a", "b", "c"), ("Tasks", "Judge", "Tasks"), strict=True):
-        records = watch.records("handoff.md", handoff(stage))
-        events.extend(watch.transitions(sha, DATE, "handoff.md", records, [parents]))
+    for sha, stage in zip(("a", "b", "c"), ("Tasks", "Review evidence", "Tasks"), strict=True):
+        records = sources.handoff_records(handoff(stage))
+        events.extend(sources.transitions(sha, DATE, records, [parents]))
         parents = records
-    assert [event["detail"] for event in events] == [f"{MILESTONE} | {stage}" for stage in ("Tasks", "Judge", "Tasks")]
+    assert [event["detail"] for event in events] == [f"{MILESTONE} | {stage}" for stage in ("Tasks", "Review evidence", "Tasks")]
     assert [event["source"] for event in events] == ["a", "b", "c"]
     assert len({event["key"] for event in events}) == 3
 
 
-def test_side_work_receipt_survives_removal(watch: ModuleType) -> None:
-    path = f"goals/{GOAL}/milestones/{MILESTONE}/tasks/2.json"
-    task = {"id": "2", "title": "Fix caption", "goalId": GOAL, "milestoneId": MILESTONE, "status": "done", "revision": 3}
-    previous = watch.records(path, json.dumps(task))
-    assert any("Fix caption" in e["detail"] for e in watch.transitions("c", DATE, path, previous, []))
-    receipt = "| 2 | task | Fix caption | Small requests | 2026-01-01 | done | Verified A \\| B. | - |\n"
-    records = watch.records("history/goals-2026.md", receipt)
-    events = watch.transitions("d", DATE, "history/goals-2026.md", records, [])
-    assert len(events) == 1
-    assert events[0]["type"] == "closure"
-    assert all(value in events[0]["detail"] for value in ("task 2", "Small requests", "Fix caption", "done", "Verified A | B."))
-    assert events[0]["time"] == DATE
-    assert watch.transitions("e", DATE, path, [], [previous]) == []
-    another = watch.records("history/goals-2026.md", receipt + receipt)
-    assert len(watch.transitions("e", DATE, "history/goals-2026.md", another, [records])) == 1
-
-
-def test_free_form_and_unchanged_records_emit_no_transition(watch: ModuleType) -> None:
+def test_free_form_and_unchanged_records_emit_no_transition(sources: ModuleType) -> None:
     legacy = "## State\nReviewing reports after Judge.\n## Legion running\n- dispatch run-17 | report expected\n"
-    assert watch.records("handoff.md", legacy) == []
+    assert sources.handoff_records(legacy) == []
     example = f"```markdown\n{handoff('Judge')}```\n"
-    assert watch.records("handoff.md", example) == []
+    assert sources.handoff_records(example) == []
     evidence = "- ad hoc | Fixed the typo. | commit abc1234\n- dispatch run-17 | Collected the report."
-    records = watch.records("handoff.md", handoff("Reflect", evidence))
-    events = watch.transitions("f", DATE, "handoff.md", records, [])
+    records = sources.handoff_records(handoff("Reflect", evidence))
+    events = sources.transitions("f", DATE, records, [])
     assert [event["type"] for event in events] == ["stage", "outcome", "outcome"]
     assert "abc1234" in events[1]["detail"]
     assert len({event["key"] for event in events}) == 3
     reordered = "\n".join(reversed(evidence.splitlines())) + "\n"
-    following = watch.records("handoff.md", handoff("Reflect", reordered, "reviewing reports"))
-    assert watch.transitions("g", DATE, "handoff.md", following, [records]) == []
-    assert watch.records("handoff.md", handoff("Reflect", evidence).replace(" | Reflect", "  |  Reflect")) == records
-    path = f"backlog/{GOAL}.json"
-    item = {"id": GOAL, "title": "Monitor", "status": "open", "reason": "Requested", "origin": "owner", "revision": 1}
-    before = watch.records(path, json.dumps(item))
-    assert before
-    assert watch.records(path, json.dumps({**item, "revision": 2}, indent=2)) == before
-    assert watch.records(path, json.dumps({**item, "status": "planned"})) != before
+    following = sources.handoff_records(handoff("Reflect", reordered, "reviewing reports"))
+    assert sources.transitions("g", DATE, following, [records]) == []
+    assert sources.handoff_records(handoff("Reflect", evidence).replace(" | Reflect", "  |  Reflect")) == records
 
 
 @pytest.mark.integration
 @pytest.mark.parametrize("private", [True, False], ids=["Private", "Shared"])
-def test_git_replay_in_both_layouts(tmp_path: Path, watch: ModuleType, private: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_git_replay_in_both_layouts(tmp_path: Path, sources: ModuleType, private: bool, monkeypatch: pytest.MonkeyPatch) -> None:
     git = shutil.which("git")
     assert git is not None
     state = tmp_path / ".legion/state"
@@ -104,52 +75,56 @@ def test_git_replay_in_both_layouts(tmp_path: Path, watch: ModuleType, private: 
         run(owner, "commit", "-qm", "Update handoff")
         return run(owner, "rev-parse", "HEAD")
 
-    small_requests = "20260101-080000-cccc"
-    side_task = state / f"goals/{GOAL}/milestones/{small_requests}/tasks/2.json"
-    side_task.parent.mkdir(parents=True)
-    task = {"id": "2", "title": "Fix caption", "status": "done", "milestoneId": small_requests, "goalId": GOAL, "revision": 3}
-    side_task.write_text(json.dumps(task), encoding="utf-8")
     root = commit("Research")
-    first = watch.replay(tmp_path)
+    first = sources.read_handoff_history(tmp_path)
     assert first.cursor == root
-    assert {(e["type"], e["source"]) for e in first.events} == {("strategy", root), ("stage", root)}
-    assert first.pending == []
-    assert first.stage == f"{MILESTONE} | Research"
+    assert {(e["type"], e["source"]) for e in first.events} == {("stage", root)}
+    assert first.rebuild
+    assert dict(first.handoff).get("stage") == f"{MILESTONE} | Research"
     middle = commit("Spec")
     tip = commit("Research", "reviewing reports")
     (state / "handoff.md").write_text(handoff("Judge"), encoding="utf-8")
     (owner / "unrelated.txt").write_text("change", encoding="utf-8")
     run(owner, "add", "unrelated.txt")
     run(owner, "commit", "-qm", "Unrelated")
-    live = watch.replay(tmp_path, root)
+    live = sources.read_handoff_history(tmp_path, root)
     assert [e["source"] for e in live.events] == [middle, tip]
     assert [e["detail"] for e in live.events] == [f"{MILESTONE} | Spec", f"{MILESTONE} | Research"]
     assert all(e["time"] == DATE for e in live.events)
-    assert live.stage == f"{MILESTONE} | Research"
-    assert live.activity == "reviewing reports"
-    assert live.pending == live.events
-    assert watch.replay(tmp_path, live.cursor).events == []
+    assert dict(live.handoff).get("stage") == f"{MILESTONE} | Research"
+    assert dict(live.handoff).get("activity") == "reviewing reports"
+    assert not live.rebuild
+    assert sources.read_handoff_history(tmp_path, live.cursor) is None
     (state / "handoff.md").write_text("## State\nTasks are in review.\n", encoding="utf-8")
     run(owner, "add", ".")
     run(owner, "commit", "-qm", "Free-form state")
-    unknown = watch.replay(tmp_path, live.cursor)
-    assert unknown.stage is None
+    unknown = sources.read_handoff_history(tmp_path, live.cursor)
+    assert dict(unknown.handoff).get("stage") is None
     assert unknown.events == []
 
-    # Two branches settle different work. The merge inherits both records.
-    run(owner, "checkout", "-qb", "side-work")
-    side_task.unlink()
-    (state / "history").mkdir()
-    (state / "history/goals-2026.md").write_text("| 2 | task | Fix caption | Small requests | 2026-01-01 | done | Owner verified. | - |\n", encoding="utf-8")
+    # A strategy-only commit refreshes the roadmap without adding a feed entry.
+    (state / "backlog").mkdir()
+    (state / "backlog/order.json").write_text("[]", encoding="utf-8")
     run(owner, "add", ".")
-    run(owner, "commit", "-qm", "Close Side work")
-    receipt = run(owner, "rev-parse", "HEAD")
-    run(owner, "checkout", "-qb", "milestone", unknown.cursor)
+    run(owner, "commit", "-qm", "Update backlog")
+    strategy = sources.read_handoff_history(tmp_path, unknown.cursor)
+    assert strategy.state_changed
+    assert strategy.events == []
+    (owner / "unrelated.txt").write_text("another change", encoding="utf-8")
+    run(owner, "add", "unrelated.txt")
+    run(owner, "commit", "-qm", "Code only")
+    assert not sources.read_handoff_history(tmp_path, strategy.cursor).state_changed
+
+    # Both sides edit different sections. The merge inherits their events.
+    base = commit("Simplify")
+    run(owner, "checkout", "-qb", "side-work")
+    body = handoff("Simplify", "- ad hoc | Closed Side work.")
+    (state / "handoff.md").write_text(body, encoding="utf-8")
+    run(owner, "commit", "-qam", "Settle Side work")
+    outcome = run(owner, "rev-parse", "HEAD")
+    run(owner, "checkout", "-qb", "milestone", base)
     final_stage = commit("Close-out")
     run(owner, "merge", "-q", "--no-edit", "side-work")
-    merged = watch.replay(tmp_path, unknown.cursor)
-    assert sorted((e["type"], e["source"]) for e in merged.events) == [("closure", receipt), ("stage", final_stage)]
-    assert merged.stage == f"{MILESTONE} | Close-out"
-    history = watch.replay(tmp_path)
-    assert [(e["source"], e["detail"]) for e in history.events if "Owner verified." in e["detail"]] == [(receipt, "task 2 (Fix caption) in Small requests | done | Owner verified.")]
-    assert history.stage == f"{MILESTONE} | Close-out"
+    merged = sources.read_handoff_history(tmp_path, base)
+    assert sorted((e["type"], e["source"]) for e in merged.events) == [("outcome", outcome), ("stage", final_stage)]
+    assert dict(merged.handoff)["stage"] == f"{MILESTONE} | Close-out"

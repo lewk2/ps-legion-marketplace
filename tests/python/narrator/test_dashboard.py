@@ -15,8 +15,8 @@ from unittest.mock import patch
 import psutil
 import pytest
 from conftest import REPO
-from test_replay import watch as watch_fixture
 from test_watch import Commands
+from test_watch import watch as watch_fixture
 
 watch = watch_fixture
 SKILL = REPO / "plugins/legion/skills/legion-narrator"
@@ -49,7 +49,7 @@ def start_watcher(repo: Path, stop: Event) -> None:
 def test_watcher_binds_loopback_publishes_and_stops(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     folder = tmp_path / ".legion/temp/narrator"
     folder.mkdir(parents=True)
-    (folder / "config.json").write_text('{"provider":"none","port":0}', encoding="utf-8")
+    (folder / "config.json").write_text('{"port":0}', encoding="utf-8")
     monkeypatch.chdir(tmp_path)
     ctx = multiprocessing.get_context("spawn")
     stop = ctx.Event()

@@ -61,6 +61,11 @@ frame.onload = () => {
       const other = {...event, source:"run-17", detail:unknown + " task 1 | Review complete."};
       win.render({...data, lastEvent:other, recent:[other]});
       check(get("headline").textContent === other.detail && get("activity").textContent.includes("run-17"), "unknown milestone or dispatch label changed");
+      const work = {...data.work, openDecision:"Publish this milestone?"};
+      win.render({...data, work, mode:"narration", narrative:{whatHappened:"Review finished."}, narratedAt:time, narratedThrough:event.key,
+        sourceHealth:{...data.sourceHealth, narrator:{state:"current"}}});
+      check(get("headline").textContent === "Review finished.", "narrated headline missing");
+      check(get("next").textContent === work.nextAction && get("owner").textContent === work.openDecision, "handoff text changed");
       results.textContent += width + "×" + height + " " + (errors.join(", ") || "PASS") + "\n";
     }
   } catch (error) { results.textContent += String(error); }
