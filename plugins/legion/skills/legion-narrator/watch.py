@@ -10,12 +10,14 @@ import subprocess
 import sys
 from collections import Counter
 from collections.abc import Callable, Iterable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from functools import lru_cache
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
-from time import monotonic
+from time import monotonic, time
 from typing import Any
 
 type Record = tuple[str, str]
@@ -602,12 +604,76 @@ def read_prs(repo: Path, references: list[Record]) -> tuple[list[dict], list[dic
     return prs, checks
 
 
-if __name__ == "__main__":
-    print("Reading committed Legion history...", flush=True)
+def route(path: str, page: Path, data: Path) -> tuple[Path, str] | None:
+    """Select a public resource by its exact request target."""
+    if path == "/":
+        return page, "text/html; charset=utf-8"
+    if path == "/data.json":
+        return data, "application/json"
+    return None
+
+
+def configured_port(repo: Path) -> int:
+    path = repo / ".legion/temp/narrator/config.json"
+    refuse_links(repo, path)
     try:
-        history = replay(Path.cwd())
-    except (OSError, ValueError, subprocess.SubprocessError) as error:
-        sys.exit(f"Replay unavailable ({type(error).__name__}).")
-    for event in history.events:
-        print(f"{event['time']}  {event['source'][:12]}  {event['detail']}")
-    print(f"{history.cursor[:12]}  {history.stage or 'stage unknown'}  |  Activity: {history.activity or 'unknown'}")
+        config = json.loads(path.read_text(encoding="utf-8"))
+        port = config.get("port", 8765)
+        if type(port) is not int or not 0 <= port <= 65535:
+            raise ValueError("Invalid port")
+    except FileNotFoundError:
+        return 8765
+    except (ValueError, AttributeError):
+        print("Invalid Narrator configuration. Using metrics only on port 8765.", flush=True)
+        return 8765
+    return port
+
+
+def serve(repo: Path) -> None:
+    from snapshot import Watcher  # noqa: PLC0415 - snapshot uses this module's source readers.
+
+    page = Path(__file__).with_name("assets") / "index.html"
+    data = repo / ".legion/temp/narrator/data.json"
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self) -> None:
+            resource = route(self.path, page, data)
+            if resource is None:
+                self.send_error(404)
+                return
+            path, content_type = resource
+            try:
+                if path == data:
+                    refuse_links(repo, path)
+                body = path.read_bytes()
+            except (OSError, ValueError):
+                self.send_error(503)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", content_type)
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, format: str, *args: object) -> None:
+            pass  # Periodic browser refreshes should leave the operator's console quiet.
+
+    with ThreadingHTTPServer(("127.0.0.1", configured_port(repo)), Handler) as server, ThreadPoolExecutor(max_workers=6) as pool:
+        watcher = Watcher(repo, pool)
+        server.timeout = 0.25
+        print(f"Watching {repo.name} · metrics only · http://127.0.0.1:{server.server_port}/", flush=True)
+        try:
+            while True:
+                watcher.step(time())
+                server.handle_request()
+        except KeyboardInterrupt:
+            print("Stopping watcher. Finishing active reads.", flush=True)
+    print("Watcher stopped.")
+
+
+if __name__ == "__main__":
+    try:
+        serve(Path.cwd())
+    except (OSError, ValueError) as error:
+        sys.exit(f"Watcher could not start or publish ({type(error).__name__}).")

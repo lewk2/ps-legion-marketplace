@@ -2,7 +2,6 @@ import importlib.util
 import json
 import shutil
 import subprocess
-import sys
 from pathlib import Path
 from types import ModuleType
 
@@ -151,8 +150,6 @@ def test_git_replay_in_both_layouts(tmp_path: Path, watch: ModuleType, private: 
     merged = watch.replay(tmp_path, unknown.cursor)
     assert sorted((e["type"], e["source"]) for e in merged.events) == [("closure", receipt), ("stage", final_stage)]
     assert merged.stage == f"{MILESTONE} | Close-out"
-    assert watch.__file__
-    result = subprocess.run([sys.executable, watch.__file__], cwd=tmp_path, capture_output=True, encoding="utf-8", check=True)
-    assert result.stdout.count("Owner verified.") == 1
-    assert f"{receipt[:12]}  task 2 (Fix caption) in Small requests | done | Owner verified." in result.stdout
-    assert "Close-out" in result.stdout.splitlines()[-1]
+    history = watch.replay(tmp_path)
+    assert [(e["source"], e["detail"]) for e in history.events if "Owner verified." in e["detail"]] == [(receipt, "task 2 (Fix caption) in Small requests | done | Owner verified.")]
+    assert history.stage == f"{MILESTONE} | Close-out"
