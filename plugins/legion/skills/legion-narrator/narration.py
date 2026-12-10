@@ -89,6 +89,15 @@ def validate_reply(raw: str) -> dict:
     return obj
 
 
+def result_text(event: dict) -> str:
+    if event.get("is_error") is True:
+        raise ProviderError
+    result = event.get("result")
+    if event.get("subtype") != "success" or event.get("is_error") is not False or not isinstance(result, str):
+        raise ValueError("Invalid narration result")
+    return result
+
+
 def stream_reply(output: bytes) -> dict:
     initialized = False
     result = None
@@ -113,13 +122,9 @@ def stream_reply(output: bytes) -> dict:
         elif event.get("type") == "result":
             if not initialized:
                 raise IsolationError
-            if event.get("is_error") is True:
-                raise ProviderError
             if result is not None:
                 raise ValueError("duplicate narration result")
-            result = event.get("result")
-            if event.get("subtype") != "success" or event.get("is_error") is not False or not isinstance(result, str):
-                raise ValueError("Invalid narration result")
+            result = result_text(event)
     if not initialized:
         raise IsolationError
     if result is None:
