@@ -9,7 +9,13 @@ from typing import Any
 import pytest
 from test_replay import handoff
 from test_sources import GH_FIELDS, STATUS, dispatch
-from test_watch import LIMITS, Commands, read, settle, stamp
+from test_watch import (
+    LIMITS,
+    Commands,
+    read,
+    settle,
+    stamp,
+)
 from test_watch import snapshot as snapshot_fixture
 
 snapshot = snapshot_fixture

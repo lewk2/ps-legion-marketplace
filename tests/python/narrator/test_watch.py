@@ -12,7 +12,12 @@ from typing import Any
 import pytest
 from conftest import REPO
 from test_replay import MILESTONE, handoff
-from test_sources import GH_FIELDS, STATUS, dispatch, status
+from test_sources import (
+    GH_FIELDS,
+    STATUS,
+    dispatch,
+    status,
+)
 
 GOALS = ("legion", "goals", "list", "--json")
 BACKLOG = ("legion", "backlog", "list", "--json")
@@ -25,9 +30,8 @@ def stamp(seconds: int) -> str:
     return datetime.fromtimestamp(START + seconds, UTC).isoformat()
 
 
+# Only the external tools are simulated. All reads use the real worker pool.
 class Commands:
-    """Only the external tools are simulated. All reads use the real worker pool."""
-
     def __init__(self, root: Path) -> None:
         (root / ".legion/.git").mkdir(parents=True)
         self.history = [handoff("Tasks", activity="reviewing") + "## Next action\nRead report.\n## Open decisions\nnone\n"]
