@@ -7,7 +7,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
 from legion.core import _settings_io
-from legion.core._apply import Plan, Say, Step, StepResult
+from legion.core._apply import (
+    Plan,
+    Say,
+    Step,
+    StepResult,
+)
 from legion.services.accounts import _launchers
 from legion.core._home import (
     full_path,
@@ -231,6 +236,7 @@ def remote_add_plan(home: Path, settings: PersonalisationSettings, tool: ToolDes
         changes.summary = f"skip: account {name} (already done)"
         return name
 
+    changes.notices.extend(target.preparation_notices if prepare else ())
     lines = [target.line()] if prepare else []
     profile = f"the {tool.id.capitalize()} profile {name} on {alias}"
     profile_plan = {

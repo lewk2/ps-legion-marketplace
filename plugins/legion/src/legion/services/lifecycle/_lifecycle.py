@@ -528,6 +528,7 @@ def remote_deploy(home: Path, alias: str, tools: list[str], ref: str, *, yes: bo
         version = target.before.version or "unavailable"
         protocol = target.protocol if target.protocol is not None else "unavailable"
         changes = Plan("deploy", notices=[f"Prepare SSH worker {alias} ({target.probe.system}, Legion {version}, protocol {protocol})."])
+        changes.notices.extend(target.preparation_notices)
 
         def prepare(say: Say) -> StepResult:
             with target.locked(home, tools):

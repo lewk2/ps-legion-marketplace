@@ -52,6 +52,11 @@ class Target:
     tools: list[str]
     ref: str
 
+    preparation_notices = (
+        "Worker preparation requires a standard SSH user. Any installs go into that user's home without elevation.",
+        "New dispatches on this machine pause during worker preparation.",
+    )
+
     @property
     def protocol(self) -> int | None:
         return self.before.protocol
@@ -87,7 +92,7 @@ class Target:
 
     def line(self) -> str:
         before = self.before
-        lines = ["Worker preparation requires a standard SSH user. Any installs go into that user's home without elevation."]
+        lines = []
         if self.record is None:
             lines.append("Record a new shared Legion verification ID on the worker and this machine.")
         elif self.record.os is None:
@@ -110,8 +115,7 @@ class Target:
             elif tool in before.programs:
                 lines.append(f"Install {name} with its official installer.")
             else:
-                lines.append(f"Use the official {name} installer to refresh it if present or install it if missing.")
-        lines.append("New dispatches on this machine pause during worker preparation.")
+                lines.append(f"Install or refresh {name} with its official installer.")
         return "\n".join(lines)
 
     @contextmanager
@@ -136,10 +140,7 @@ class Target:
         pending = Worker.model_validate({"id": alias, "identity": record.identity if record is not None else uuid4().hex})
         _record(home, self, record, pending)
         say(f"Preparing {alias} (this can take several minutes)...")
-        try:
-            reply = _ssh.send_bootstrap(alias, system, script, pending.identity, "verify" if self.accounts else "enroll", self.tools, self.ref, progress=lambda line: _say_step(self, line, say))
-        except _ssh.WorkerConfigError as error:
-            raise WorkerError(f"{error} {_RECOVERY}") from None
+        reply = _ssh.send_bootstrap(alias, system, script, pending.identity, "verify" if self.accounts else "enroll", self.tools, self.ref, progress=lambda line: _say_step(self, line, say))
         try:
             installed = _read_reply(home, self, reply)
         except GuardRefusalError:
@@ -149,7 +150,9 @@ class Target:
             after = _setup.deploy_hello(alias, system, recorded=True)
             if after.identity == pending.identity and self.tools:
                 after = _setup.with_versions(alias, system, after)
-        except (_setup.WorkerConnectionError, _ssh.WorkerConfigError) as error:
+        except _ssh.WorkerConfigError:
+            raise
+        except _setup.WorkerConnectionError as error:
             raise WorkerError(f"{error} {_RECOVERY}") from None
         except WorkerError:
             raise WorkerError(_INCOMPLETE.format(w=alias)) from None
@@ -222,7 +225,9 @@ def _record(home: Path, target: Target, previous: Worker | None, entry: Worker |
 
 def _read_reply(home: Path, target: Target, reply: _ssh.Reply) -> bool:
     alias = target.alias
-    if reply.failure in ("cannot connect", "host key not trusted", "ssh timeout"):
+    if reply.failure == "host key not trusted":
+        raise WorkerError(_ssh.setup_failure(alias, "preparing the worker", reply.failure))
+    if reply.failure in ("cannot connect", "ssh timeout", "ssh failed", "bootstrap timeout"):
         diagnostic = _ssh.setup_failure(alias, "preparing the worker", reply.failure)
         raise WorkerError(f"{diagnostic} The worker may still be finishing. {_RECOVERY}")
     if len(reply.out) > _ssh.BOOTSTRAP_LIMIT or reply.failure is not None:

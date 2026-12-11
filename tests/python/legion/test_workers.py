@@ -281,6 +281,11 @@ def test_fresh_add_applies_the_printed_id_with_one_yes(home: Path, transport: Tr
     runner = CliRunner()
     preview = runner.invoke(main, args, input="n\n")
     assert preview.stdout.count("Apply? [y/N]") == 1
+    preview_lines = preview.stdout.splitlines()
+    assert "Worker preparation requires a standard SSH user. Any installs go into that user's home without elevation." in preview_lines
+    assert "New dispatches on this machine pause during worker preparation." in preview_lines
+    assert "1. Record a new shared Legion verification ID on the worker and this machine." in preview_lines
+    assert "4. Install or refresh Claude Code with its official installer." in preview_lines
     assert "Plan left unapplied. Nothing changed." in preview.stdout
     assert "account signin" not in preview.stdout
     assert not (home / ".legion").exists()
@@ -998,6 +1003,7 @@ def test_add_remote_refusals_call_nothing(home: Path, transport: Transport) -> N
     [
         ("drop", "The SSH connection failed while checking Legion on the worker."),
         ("timeout", "SSH timed out while checking Legion on the worker."),
+        ("os-error", "SSH failed while checking Legion on the worker."),
         ("host-key", "the host key is not trusted; check it yourself with ssh build-box"),
         ("config", "your SSH config sets SetEnv for this host; remove it for Host build-box."),
         ("malformed", "the worker gave an answer this Legion does not understand."),
@@ -1014,6 +1020,8 @@ def test_remote_add_reports_safe_ssh_diagnostics(home: Path, monkeypatch: pytest
         if len(calls) == 1:
             return subprocess.CompletedProcess(command, 0, b"legion-os Linux\ngit version 2.43.0\n", b"")
         private = MARKER.encode()
+        if case == "os-error":
+            raise OSError(MARKER)
         if case == "timeout":
             raise subprocess.TimeoutExpired(command, 30, stderr=private)
         if case == "malformed":
@@ -1028,9 +1036,76 @@ def test_remote_add_reports_safe_ssh_diagnostics(home: Path, monkeypatch: pytest
     assert message in result.stderr
     if case in ("drop", "timeout"):
         assert "Check network reachability, the firewall and the worker's SSH service." in result.stderr
+    if case == "os-error":
+        assert result.stderr.strip() == f"worker build-box: {message}"
     assert MARKER not in result.output
     assert len(calls) == (0 if case == "config" else 2)
     assert not _home.settings_path(home).exists()
+
+
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("timeout", "Worker preparation timed out. The worker may still be finishing. Wait a few minutes, then run the same command again."),
+        (
+            "drop",
+            (
+                "The SSH connection failed while preparing the worker. Check network reachability, the firewall and the worker's SSH service. "
+                "The worker may still be finishing. Wait a few minutes, then run the same command again."
+            ),
+        ),
+        ("host-key", "the host key is not trusted; check it yourself with ssh build-box, then run this again."),
+        ("os-error", "SSH failed while preparing the worker. The worker may still be finishing. Wait a few minutes, then run the same command again."),
+        ("config-refusal", "your SSH config sets SetEnv for this host; remove it for Host build-box."),
+        ("config-error", "ssh failed to read your SSH config."),
+    ],
+)
+def test_deploy_reports_bootstrap_transport_failures_and_keeps_pending_enrollment(home: Path, monkeypatch: pytest.MonkeyPatch, case: str, message: str) -> None:
+    remote_calls = []
+    private = MARKER.encode()
+    bootstrap_started = False
+
+    def run(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        if "-G" in command:
+            if len(remote_calls) == 4:
+                if case == "config-refusal":
+                    return subprocess.CompletedProcess(command, 0, b"setenv TOKEN=" + private, b"")
+                if case == "config-error":
+                    raise OSError(MARKER)
+            return subprocess.CompletedProcess(command, 0, b"", b"")
+        remote_calls.append(command)
+        if len(remote_calls) in (1, 3):
+            return subprocess.CompletedProcess(command, 0, b"legion-os Linux\ngit version 2.43.0\n", b"")
+        return subprocess.CompletedProcess(command, 127, b"", b"")
+
+    def receive(command: list[str], _environment: dict[str, str], output: IO[bytes], *, timeout: float, progress: Callable[[bytes], None], **_kwargs: object) -> tuple[int, bytes]:
+        nonlocal bootstrap_started
+        bootstrap_started = True
+        assert timeout == 1800
+        if case == "os-error":
+            raise OSError(MARKER)
+        if case == "timeout":
+            progress(b"legion-step uv installed\n")
+            progress(private + b"\n")
+            output.write(b"legion-step python ready\n" + private)
+            raise subprocess.TimeoutExpired(command, timeout, stderr=private)
+        diagnostic = b"Host key verification failed." if case == "host-key" else b"Connection reset by peer"
+        return 255, diagnostic + b"\n" + private
+
+    monkeypatch.setattr(_ssh.shutil, "which", lambda command, **_kwargs: "fake-ssh" if command in ("ssh", "ssh.exe") else None)
+    monkeypatch.setattr(_ssh.subprocess, "run", run)
+    monkeypatch.setattr(_ssh, "receive_bytes", receive)
+    result = deploy(home, "--yes")
+    assert result.exit_code == 1, result.output
+    assert result.stderr.strip() == f"worker build-box: {message}"
+    assert MARKER not in result.output
+    assert ("build-box: uv installed" in result.stdout) == (case == "timeout")
+    assert "Python ready" not in result.stdout
+    assert bootstrap_started == (not case.startswith("config-"))
+    assert len(remote_calls) == 4
+    [pending] = stored(home).workers or []
+    assert pending.id == "build-box"
+    assert pending.os is None
 
 
 @pytest.mark.parametrize("verification", [account("mismatch"), Reply(2, b"worker identity does not match", None)])

@@ -15,7 +15,7 @@ from typing import Literal
 from legion.core._run import TransferLimitError, hidden_creation_flags, receive_bytes
 from legion.core._settings_models import NAME_PATTERN, WorkerSystem
 
-Failure = Literal["host key not trusted", "cannot connect", "legion not found", "ssh failed", "ssh timeout"]
+Failure = Literal["host key not trusted", "cannot connect", "legion not found", "ssh failed", "ssh timeout", "bootstrap timeout"]
 
 CONNECT_SECONDS = 15
 CONFIG_SECONDS = 15
@@ -110,10 +110,13 @@ FAILURES = {
     "legion not found": "worker {w}: Legion was not found at its worker path; run legion remote deploy {w}.",
     "ssh failed": "worker {w}: ssh failed; check Host {w} in your SSH config.",
     "ssh timeout": "worker {w}: SSH timed out. Check network reachability, the firewall and the worker's SSH service.",
+    "bootstrap timeout": "worker {w}: Worker preparation timed out.",
 }
 
 
 def setup_failure(worker: str, step: str, failure: Failure) -> str:
+    if failure == "ssh failed":
+        return f"worker {worker}: SSH failed while {step}."
     if failure in ("cannot connect", "ssh timeout"):
         diagnosis = "SSH timed out" if failure == "ssh timeout" else "The SSH connection failed"
         return f"worker {worker}: {diagnosis} while {step}. Check network reachability, the firewall and the worker's SSH service."
@@ -308,7 +311,7 @@ def send_bootstrap(worker: str, system: WorkerSystem, script: str, identity: str
             progress=progress,
         )
     except subprocess.TimeoutExpired:
-        return Reply(_CONNECTION_FAILED, b"", "ssh timeout")
+        return Reply(_CONNECTION_FAILED, b"", "bootstrap timeout")
     except (TransferLimitError, OSError):
         return Reply(_CONNECTION_FAILED, b"", "ssh failed")
     return _reply(code, output.getvalue(), stderr)
