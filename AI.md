@@ -193,6 +193,20 @@ The journal at `<home>/.legion/dispatch.sqlite3` keeps one row per reservation, 
 
 `set`, `move`, `close` and `pick_up` check the read `revision`. Every effective write creates one Git commit scoped to its own paths in the repository that owns state.
 
+## Narrator snapshot
+
+The watcher atomically publishes `.legion/temp/narrator/data.json` on change and at least every five seconds. Version 1 uses UTC timestamps and `null` for unknown scalars.
+
+| Fields | Meaning |
+| --- | --- |
+| `schemaVersion`, `updatedAt`, `mode` | Version number, publication time and operating mode. |
+| `sourceHealth` | Each of `git`, `status`, `goals`, `backlog`, `usage`, `github` and `narrator` has a `state` and `observedAt`. A successful read is `current`. A failed read keeps the last healthy value and time as `stale`, or reports `unavailable` before the first success. An empty set of PRs or accounts is `idle` for that source. In `metrics-only` mode, `narrator` is `idle` when narration was left off and `unavailable` when the account or isolation check failed. For `narrator`, `observedAt` dates the last validated prose. |
+| `identity`, `work`, `roadmap` | Repository and Guardian names. The current committed handoff supplies `activity`, `nextAction` and `openDecision`. The goals list supplies `milestoneId` and its optional `stage` from the first active or waiting milestone under the first active or waiting goal in Legion's list order. Ordered goals contain milestones and tasks with IDs, titles, status and `waitingOn`. |
+| `runs`, `counts`, `usage` | Open dispatches carry `id`, `task`, `intent`, `account`, `mode`, `state`, `startedAt` and `elapsedSeconds`. Counts are `activeRuns`, `finishedOpen`, `openGoals` and `backlog`. Account readings give availability, observation time and windows with `usedPercent` and `resetAt`. |
+| `pr` | Each named PR has a number, title, state, `headRefOid` and a `checks` list. Check names and states come from the same observation as the head. |
+| `recent` | Closed dispatches in status order, newest end time first. When a dispatch appears in both status lists, the open row takes precedence for that snapshot. Each closed row has `id`, `task`, `intent`, `account`, `mode`, `state`, `endedAt` and a redacted `summary` when the exact report has a readable leading one- or two-line Summary. Otherwise `summary` is null and the task, intent and outcome provide the context. |
+| `narrative`, `narratedThrough`, `narratedAt` | The reply has one field, `whatHappened`, containing a sentence of up to 240 characters or `null`. The other fields give the newest dispatch ID in the batch and when narration finished. |
+
 ## Configuration and guarantees
 
 - `<home>/.legion/configuration/personalisation.json` holds account, worker and channel settings and the knowledge choice. Each channel row names its owner in `channels[].guardian`. A Guardian can own one row per kind. `notes.md` in the same folder holds owner preferences in plain words. The default home is the login home. [Personalisation schema](plugins/legion/schemas/personalisation.schema.json)
