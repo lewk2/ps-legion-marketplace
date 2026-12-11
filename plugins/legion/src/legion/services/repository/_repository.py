@@ -83,8 +83,8 @@ def read_optional(path: Path) -> str:
     return _validate.read_text(path) if path.exists() else ""
 
 
-def reference(name: str, skill: str = "legion-repository") -> str:
-    path = PLUGIN_ROOT / "skills" / skill / "references" / name
+def reference(name: str) -> str:
+    path = PLUGIN_ROOT / "skills/legion-repository/references" / name
     if not path.is_file():
         raise RepositoryError(f"Required repository template is missing: {name}")
     text = _validate.read_text(path)
@@ -288,7 +288,7 @@ def _scaffold(legion: Path, mode: str, rules: Optional[str], gate: Optional[str]
     create("configuration/project.json", reference("project-template.json"))
     create("configuration/workflow.md", _workflow(rules, has_gate, mode == "private"))
     create("scripts/index.md", _index(has_gate, gate if matches_gate else None))
-    create("state/handoff.md", reference("handoff-template.md", "legion-overseer"))
+    create("state/handoff.md", reference("handoff-template.md"))
     create("state/history/.gitkeep", "")
     for folder in SCAFFOLD_FOLDERS:
         (legion / folder).mkdir(parents=True, exist_ok=True)
@@ -331,9 +331,8 @@ def _check_file_destinations(repo: Path, paths: list[Path]) -> None:
 
 
 def _check_templates() -> None:
-    for name in ("project-template.json", "workflow-template.md", "scripts-index-template.md", "rules-file-lines.md"):
+    for name in ("project-template.json", "workflow-template.md", "scripts-index-template.md", "handoff-template.md", "rules-file-lines.md"):
         reference(name)
-    reference("handoff-template.md", "legion-overseer")
     _index(False, None)
 
 

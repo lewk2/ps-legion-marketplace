@@ -19,6 +19,7 @@ from legion.core._apply import (
     Say,
     Step,
     StepResult,
+    _approved,
     apply,
 )
 from legion.core import (
@@ -68,7 +69,8 @@ from legion.services.lifecycle._catalog import (
 )
 from legion.services.repository._footprints import FootprintError
 from legion.services.dispatch._security import SecurityError, container_folder
-from legion.services.workers import WorkerError, _container
+from legion.services.dispatch import DispatchError
+from legion.services.workers import WorkerError, _container, _deploy
 
 Intent = Literal["setup", "install", "update"]
 Copy = tuple[str, Path]
@@ -98,9 +100,11 @@ ERRORS = (
 
 
 @contextmanager
-def saved_path() -> Iterator[None]:
+def saved_path(*first: Path) -> Iterator[None]:
     before = os.environ.get("PATH")
     try:
+        if first:
+            os.environ["PATH"] = os.pathsep.join([*(str(folder) for folder in first), *filter(None, (before or "").split(os.pathsep))])
         _add_saved_folders()
         yield
     finally:
@@ -454,7 +458,7 @@ def _command_step(home: Path, roots: list[Copy], changes: Plan, *, fallback: boo
 
 
 def add_account(home: Path, tool_id: str, account: str | None, worker: str, *, yes: bool, source: str | None, legion: str = "legion", approval: str | None = None) -> int:
-    errors = (*ERRORS, WorkerError, SecurityError, ValueError)
+    errors = (*ERRORS, WorkerError, DispatchError, SecurityError, ValueError)
     options = f" --source {_generated.owner_shell_literal(source)}" if source is not None else ""
 
     def operand(value: str) -> str:
@@ -482,13 +486,21 @@ def add_account(home: Path, tool_id: str, account: str | None, worker: str, *, y
             tool = _accounts.get_tool(tool_id)
             settings = _settings_io.load_or_empty(home)
             if alias is not None:
-                click.echo(f"Checking SSH worker {alias}...")
-                account = _accounts.remote_add_plan(home, settings, tool, account, alias, changes, binding)
-            else:
-                account = account or _accounts.next_id(home, settings, tool_id)
-                agent = _accounts.profile_request(home, settings, tool_id, account, worker if destination == "container" else None)
-                binding.append(agent.model_dump_json())
-                _profile_add_steps(changes, home, settings, tool, agent, source)
+                if source is not None:
+                    raise WorkerError("SSH workers install Legion from the release or main archive.")
+                if not yes:
+                    click.echo(f"Checking SSH worker {alias}...")
+                existing = _accounts.ssh_add_target(settings, account, tool.id, alias)
+                target = _deploy.inspect(home, settings, alias, [tool.id], account_tool=tool.id)
+                account = _accounts.remote_add_plan(home, settings, tool, account, existing, target, changes, binding)
+                if changes.summary and changes.summary.startswith("Sign in: legion "):
+                    changes.summary = changes.summary.replace("Sign in: legion ", f"Sign in: {legion} ", 1)
+                retry = add_command(account)
+                return _apply_account_plan(changes, retry, binding, yes=yes, approval=approval, errors=errors, remote=True)
+            account = account or _accounts.next_id(home, settings, tool_id)
+            agent = _accounts.profile_request(home, settings, tool_id, account, worker if destination == "container" else None)
+            binding.append(agent.model_dump_json())
+            _profile_add_steps(changes, home, settings, tool, agent, source)
             if changes.summary and changes.summary.startswith("Sign in: legion "):
                 changes.summary = changes.summary.replace("Sign in: legion ", f"Sign in: {legion} ", 1)
             _notes_step(changes, home)
@@ -497,17 +509,45 @@ def add_account(home: Path, tool_id: str, account: str | None, worker: str, *, y
         click.echo(str(error), err=True)
         retry = add_command(None)
         code = 1
+    except _accounts.RemoteProvisionError as error:
+        click.echo(" ".join(str(error).split()), err=True)
+        click.echo(f"Retry: {retry}", err=True)
+        return 1
     except errors as error:
         click.echo(" ".join(str(error).split()), err=True)
         code = 1
-    if code:
+    if code and alias is None:
         click.echo(f"Retry: {retry}", err=True)
     return code
 
 
-def _apply_account_plan(changes: Plan, apply_command: str, binding: list[str], *, yes: bool, approval: str | None, errors: tuple[type[Exception], ...]) -> int:
+def remote_deploy(home: Path, alias: str, tools: list[str], ref: str, *, yes: bool, legion: str, approval: str | None) -> int:
+    errors = (*ERRORS, DispatchError, WorkerError, ValueError)
+    try:
+        target = _deploy.inspect(home, _settings_io.load_or_empty(home), alias, tools, ref)
+        version = target.before.version or "unavailable"
+        protocol = target.protocol if target.protocol is not None else "unavailable"
+        changes = Plan("deploy", notices=[f"Update SSH worker {alias} ({target.probe.system}, Legion {version}, protocol {protocol})."])
+
+        def prepare(say: Say) -> StepResult:
+            with target.locked(home, tools):
+                after = target.prepare(home, say)
+            return StepResult("verified", target.summary(after))
+
+        changes.steps.append(Step(target.line(), alias, home, prepare))
+        tool_flags = "".join(f" --tool {tool}" for tool in sorted(set(tools)))
+        ref_flag = " --ref main" if ref == "main" else ""
+        return _apply_account_plan(changes, f"{legion} remote deploy {alias}{tool_flags}{ref_flag}", target.binding(), yes=yes, approval=approval, errors=errors, remote=True)
+    except errors as error:
+        click.echo(" ".join(str(error).split()), err=True)
+        return 1
+
+
+def _apply_account_plan(changes: Plan, apply_command: str, binding: list[str], *, yes: bool, approval: str | None, errors: tuple[type[Exception], ...], remote: bool = False) -> int:
     lines = [step.line for step in changes.steps]
     fingerprint = hashlib.sha256(json.dumps([apply_command, *binding, *changes.notices, *lines]).encode()).hexdigest()
+    if remote:
+        return _apply_remote_plan(changes, f"{apply_command} --approval {fingerprint} --yes", yes=yes, changed=approval is not None and approval != fingerprint)
     if changes.steps:
         changes.notices.append(f"Apply with: {apply_command} --approval {fingerprint} --yes")
     if approval is not None and approval != fingerprint:
@@ -519,6 +559,37 @@ def _apply_account_plan(changes: Plan, apply_command: str, binding: list[str], *
         step.needs_yes = True
         step.stop_on_failure = True
     return apply(changes, yes=yes, errors=errors).exit_code
+
+
+def _apply_remote_plan(changes: Plan, command: str, *, yes: bool, changed: bool) -> int:
+    step = next(iter(changes.steps), None)
+    if changed:
+        click.echo("The add plan changed. Review the current plan before applying.", err=True)
+    if changed or not yes:
+        for line in changes.notices:
+            click.echo(line)
+        if step is not None:
+            for number, line in enumerate(step.line.splitlines(), 1):
+                click.echo(f"{number}. {line}")
+        if changes.summary:
+            click.echo(changes.summary)
+        if step is not None:
+            click.echo(f"Apply with: {command}")
+    if changed:
+        return 1
+    if step is None:
+        if yes and changes.summary:
+            click.echo(changes.summary)
+        return 0
+    if not yes and not _approved():
+        click.echo("Nothing changed. Run again with the apply line above.")
+        return 0
+    outcome = step.run(click.echo)
+    if isinstance(outcome, StepResult):
+        click.echo(outcome.summary)
+    elif changes.summary:
+        click.echo(changes.summary.replace("Sign in:", "Ready to sign in:", 1))
+    return 0
 
 
 def _provision_container(prerequisites: list[_container.Prerequisite], _say: Say) -> str:

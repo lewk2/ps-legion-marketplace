@@ -67,6 +67,7 @@ BUSY = "dispatch journal is busy; try again"
 class Dispatch:
     id: str
     task: str | None
+    intent: str | None
     account: str
     mode: str
     state: str
@@ -74,6 +75,11 @@ class Dispatch:
     report: str
     runner_pid: int | None
     runner_started: float | None
+    ended_at: float | None = None
+
+    @property
+    def ended(self) -> str | None:
+        return _utc_timestamp(self.ended_at)
 
 
 # A regular file where the journal folder should be is unreadable, not a link; real links keep their refusal.
@@ -87,7 +93,28 @@ def _journal_path(home: Path) -> Path:
         raise
 
 
+def _utc_timestamp(value: float | None) -> str | None:
+    return datetime.fromtimestamp(value, UTC).isoformat().replace("+00:00", "Z") if value is not None else None
+
+
 def read_dispatches(home: Path, *, repo: Path | None = None, include_finished: bool = False, include_update_stopped: bool = False, busy_seconds: float = BUSY_SECONDS) -> list[Dispatch]:
+    query = "SELECT * FROM dispatches WHERE state IN ('starting', 'running')"
+    if include_finished:
+        query += " OR closed_at IS NULL"
+    parameters = ()
+    if include_update_stopped:
+        query += " OR (state = 'stopped' AND reason LIKE ? || '%')"
+        parameters = (UPDATE_FORCE_STOP,)
+    return _query_dispatches(home, repo, query + " ORDER BY requested_at, id", parameters, busy_seconds=busy_seconds)
+
+
+def read_recent_dispatches(home: Path, repo: Path) -> list[Dispatch]:
+    now = time.time()
+    query = "SELECT * FROM dispatches WHERE closed_at IS NOT NULL AND ended_at BETWEEN ? AND ? ORDER BY ended_at DESC, requested_at, id"
+    return _query_dispatches(home, repo, query, (now - 24 * 60 * 60, now), limit=20)
+
+
+def _query_dispatches(home: Path, repo: Path | None, query: str, parameters: tuple[str | float, ...], *, busy_seconds: float = BUSY_SECONDS, limit: int | None = None) -> list[Dispatch]:
     path = _journal_path(home)
     if not path.exists():
         return []
@@ -99,14 +126,8 @@ def read_dispatches(home: Path, *, repo: Path | None = None, include_finished: b
                 return []
             if not _current_format(connection, version):
                 raise DispatchError(f"{path} has another format; move it aside")
-            query = "SELECT * FROM dispatches WHERE state IN ('starting', 'running')"
-            if include_finished:
-                query += " OR closed_at IS NULL"
-            parameters = ()
-            if include_update_stopped:
-                query += " OR (state = 'stopped' AND reason LIKE ? || '%')"
-                parameters = (UPDATE_FORCE_STOP,)
-            rows = connection.execute(query + " ORDER BY requested_at, id", parameters).fetchall()
+            rows = connection.execute(query, parameters)
+            return _dispatches_for_repo(rows, repo, path, limit)
     except sqlite3.DatabaseError as error:
         # A read-only reader cannot recover a rollback journal left by a crashed writer.
         if getattr(error, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_READONLY:
@@ -116,6 +137,9 @@ def read_dispatches(home: Path, *, repo: Path | None = None, include_finished: b
         raise DispatchError(UNREADABLE.format(path)) from error
     except OSError as error:
         raise DispatchError(UNREADABLE.format(path)) from error
+
+
+def _dispatches_for_repo(rows: sqlite3.Cursor, repo: Path | None, path: Path, limit: int | None) -> list[Dispatch]:
     repository = _home.resolve_directory(repo) if repo is not None else None
     dispatches = []
     try:
@@ -125,22 +149,28 @@ def read_dispatches(home: Path, *, repo: Path | None = None, include_finished: b
             if repository is not None and not _home.same_path(repository, _home.resolve_directory(row_repo)):
                 continue
             task, account, report = request.get("task"), request["account"], request["report"]
+            intent = request.get("intent")
             if not isinstance(account, str) or not isinstance(report, str) or not (task is None or isinstance(task, str)):
                 raise DispatchError(UNREADABLE.format(path))
-            started = row["started_at"]
+            if intent is not None and not isinstance(intent, str):
+                raise DispatchError(UNREADABLE.format(path))
             dispatches.append(
                 Dispatch(
                     id=row["id"],
                     task=task,
+                    intent=intent,
                     account=account,
                     mode=row["mode"],
                     state=row["state"],
-                    started=datetime.fromtimestamp(started, UTC).isoformat().replace("+00:00", "Z") if started is not None else None,
+                    started=_utc_timestamp(row["started_at"]),
+                    ended_at=row["ended_at"],
                     report=report,
                     runner_pid=row["runner_pid"],
                     runner_started=row["runner_started"],
                 )
             )
+            if len(dispatches) == limit:
+                break
     except (KeyError, TypeError, ValueError, OverflowError) as error:
         raise DispatchError(UNREADABLE.format(path)) from error
     return dispatches
@@ -306,6 +336,7 @@ def reserve(
     worktree_key: str,
     brief: str,
     task: str | None,
+    intent: str,
     report: str,
     stdout: str,
     log: str,
@@ -328,6 +359,7 @@ def reserve(
         "worktree": worktree,
         "brief": brief,
         "task": task,
+        "intent": intent,
         "report": report,
         "stdout": stdout,
         "log": log,

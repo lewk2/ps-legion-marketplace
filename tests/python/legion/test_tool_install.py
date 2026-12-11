@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import subprocess
 import sys
 import zipfile
 from collections.abc import Callable
@@ -30,6 +31,7 @@ SOURCES: dict[str, Any] = json.loads((REPO / "tests/fixtures/install/sources.jso
 FOURTH: dict[str, Any] = json.loads((REPO / "tests/fixtures/tools/legion-fourth/tool.json").read_text(encoding="utf-8"))["install"]
 CHOICE = "choose --method msi (official installer, needs admin) or --method zip (user folder, no admin)"
 HASH = "1" * 64
+VENDOR_PREFIX = "exec </dev/null; set -o pipefail; "
 WINGET_FLAGS = " --source winget --accept-source-agreements --accept-package-agreements"
 
 
@@ -193,37 +195,37 @@ def test_installed_tool_without_yes_only_reports_its_version(bench: Bench) -> No
 
 
 def test_preview_names_prerequisite_and_exact_command(bench: Bench) -> None:
-    assert bench.run("codex", "linux") == 0
+    assert bench.run("copilot", "linux") == 0
     assert bench.commands == []
     assert "node" in bench.text()
-    assert "npm install -g @openai/codex" in bench.text()
+    assert "npm install -g @github/copilot" in bench.text()
 
 
 def test_prerequisite_runs_before_the_tool_and_a_repeat_skips(bench: Bench) -> None:
     bench.available = {"npm", "brew"}
 
     def mark(command: list[str]) -> None:
-        if "@openai/codex" in command:
-            bench.installed.add("codex")
+        if "@github/copilot" in command:
+            bench.installed.add("copilot")
 
     bench.on_execute = mark
     bench.installed = {"node"}
-    assert bench.run("codex", "macos", yes=True) == 0
-    assert [" ".join(command) for command in bench.commands] == ["npm install -g @openai/codex"]
-    assert bench.run("codex", "windows", yes=True) == 0
+    assert bench.run("copilot", "macos", yes=True) == 0
+    assert [" ".join(command) for command in bench.commands] == ["npm install -g @github/copilot"]
+    assert bench.run("copilot", "windows", yes=True) == 0
     assert len(bench.commands) == 1
-    assert "skip: codex already installed" in bench.text()
+    assert "skip: copilot already installed" in bench.text()
 
 
 def test_missing_node_installs_first_in_the_consent_order(bench: Bench) -> None:
     bench.available = {"npm", "brew"}
 
     def mark(command: list[str]) -> None:
-        bench.installed.add("node" if command[0] == "brew" else "codex")
+        bench.installed.add("node" if command[0] == "brew" else "copilot")
 
     bench.on_execute = mark
-    assert bench.run("codex", "macos", yes=True) == 0
-    assert "; ".join(" ".join(command) for command in bench.commands) == "brew install node; npm install -g @openai/codex"
+    assert bench.run("copilot", "macos", yes=True) == 0
+    assert "; ".join(" ".join(command) for command in bench.commands) == "brew install node; npm install -g @github/copilot"
 
 
 def test_docs_only_tool_prints_its_link_and_runs_nothing(bench: Bench) -> None:
@@ -233,8 +235,8 @@ def test_docs_only_tool_prints_its_link_and_runs_nothing(bench: Bench) -> None:
 
 
 def test_docs_only_prerequisite_blocks_the_tool(bench: Bench) -> None:
-    with pytest.raises(ToolInstallError, match="codex needs node"):
-        bench.run("codex", "linux", yes=True)
+    with pytest.raises(ToolInstallError, match="copilot needs node"):
+        bench.run("copilot", "linux", yes=True)
     assert bench.commands == []
 
 
@@ -787,15 +789,16 @@ def test_the_saved_user_folders_honor_the_test_path_file(bench: Bench) -> None:
 
 
 def test_hints_list_a_missing_prerequisite_before_the_tool(bench: Bench) -> None:
-    assert _tool_install.install_hints("codex", "macos") == ["brew install node", "npm install -g @openai/codex"]
+    assert _tool_install.install_hints("copilot", "macos") == ["brew install node", "npm install -g @github/copilot"]
     bench.installed.add("node")
-    assert _tool_install.install_hints("codex", "macos") == ["npm install -g @openai/codex"]
+    assert _tool_install.install_hints("copilot", "macos") == ["npm install -g @github/copilot"]
 
 
 def test_hints_follow_the_platform_recipe(bench: Bench) -> None:
     quote = '"' if sys.platform == "win32" else "'"
     for platform in ("linux", "macos"):
-        assert _tool_install.install_hints("claude", platform) == [f"bash -c {quote}curl -fsSL https://claude.ai/install.sh | bash{quote}"]
+        assert _tool_install.install_hints("claude", platform) == [f"bash -c {quote}{VENDOR_PREFIX}curl -fsSL https://claude.ai/install.sh | bash{quote}"]
+        assert _tool_install.install_hints("codex", platform) == [f"bash -c {quote}{VENDOR_PREFIX}curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh{quote}"]
     assert _tool_install.install_hints("copilot", "windows") == [f"winget install --id GitHub.Copilot -e{WINGET_FLAGS}"]
     bench.available.add("node")
     assert _tool_install.install_hints("copilot", "windows") == ["npm install -g @github/copilot"]
@@ -833,3 +836,72 @@ def test_a_download_that_is_not_https_is_a_tool_install_error(tmp_path: Path) ->
     installer = ToolInstaller(tmp_path, "windows", True, lambda _line: None)
     with pytest.raises(ToolInstallError, match="not https"):
         installer.fetch_text("http://vendor.test/metadata.json")
+
+
+# --- the vendor recipes on macOS and Linux ---
+
+
+@pytest.mark.parametrize("tool", ["claude", "codex"])
+def test_vendor_recipes_need_no_node_and_run_one_bash_command(tool: str) -> None:
+    for platform in (recipe(tool).macos, recipe(tool).linux):
+        assert platform.needs == []
+        [command] = platform.commands
+        assert command[:2] == ["bash", "-c"]
+        assert command[2].startswith(VENDOR_PREFIX)
+
+
+def fake_bin(folder: Path, curl: str) -> dict[str, str]:
+    folder.mkdir()
+    script = folder / "curl"
+    script.write_text(f"#!/bin/sh\n{curl}\n", encoding="utf-8")
+    script.chmod(0o755)
+    return {**os.environ, "PATH": f"{folder}{os.pathsep}{os.environ['PATH']}"}
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(sys.platform == "win32", reason="the vendor recipes run on macOS and Linux")
+@pytest.mark.parametrize("tool", ["claude", "codex"])
+def test_a_failed_download_fails_the_recipe(tool: str, tmp_path: Path) -> None:
+    command = recipe(tool).linux.commands[0]
+    environment = fake_bin(tmp_path / "bin", "exit 22")
+    assert subprocess.run(command, env=environment, input=b"", capture_output=True, check=False).returncode != 0
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(sys.platform == "win32", reason="the vendor recipes run on macOS and Linux")
+@pytest.mark.parametrize("tool", ["claude", "codex"])
+def test_the_recipe_never_reads_the_callers_stdin(tool: str, tmp_path: Path) -> None:
+    command = recipe(tool).linux.commands[0]
+    seen = tmp_path / "seen.txt"
+    environment = fake_bin(tmp_path / "bin", f"cat > {seen}; echo true")
+    assert subprocess.run(command, env=environment, input=b"typed text", capture_output=True, check=False).returncode == 0
+    assert seen.read_text(encoding="utf-8") == ""
+
+
+# --- reinstall and explicit methods ---
+
+
+@pytest.mark.parametrize("platform", ["linux", "macos"])
+def test_reinstall_reruns_the_recipe_of_an_installed_tool(bench: Bench, platform: str) -> None:
+    bench.installed = {"codex"}
+    installer = bench.installer(platform, yes=True)
+    assert installer.install("codex") == 0
+    assert bench.commands == []
+    assert installer.install("codex", reinstall=True) == 0
+    assert [command[:2] for command in bench.commands] == [["bash", "-c"]]
+
+
+def test_reinstall_on_windows_runs_the_vendor_script_not_winget(bench: Bench) -> None:
+    bench.installed = {"claude"}
+    assert bench.installer("windows", yes=True).install("claude", reinstall=True) == 0
+    assert [command[0] for command in bench.commands] == ["powershell"]
+    assert bench.requests == ["https://claude.ai/install.ps1"]
+
+
+@pytest.mark.parametrize("tool", ["claude", "codex"])
+@pytest.mark.parametrize("method", ["msi", "zip"])
+def test_an_explicit_windows_method_never_reaches_winget(bench: Bench, tool: str, method: str) -> None:
+    bench.available = {"winget"}
+    assert bench.run(tool, "windows", yes=True, method=method) == 0
+    assert all(command[0] != "winget" for command in bench.commands)
+    assert CHOICE not in bench.text()

@@ -7,7 +7,10 @@ param(
     [switch]$Update,
     [switch]$Uninstall,
     [switch]$Purge,
-    [string]$HomeRoot
+    [string]$HomeRoot,
+    [string]$Worker,
+    [string]$Identity,
+    [string[]]$Tool
 )
 
 # The Windows bootstrap runs in the built-in Windows PowerShell 5.1 (or PowerShell 7).
@@ -30,6 +33,77 @@ function Get-InstallLegionPath {
     return Join-Path (Join-Path (Get-InstallHome) '.legion') $Path
 }
 
+function Write-WorkerStep {
+    param([string]$Name, [string]$Result)
+    Write-Host "legion-step $Name $Result"
+}
+
+function Test-InstallAdministrator {
+    $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
+    return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+function Test-WorkerIdentity {
+    param([IO.FileSystemInfo]$File, [string]$Worker)
+    return $File -is [IO.FileInfo] -and
+        -not ($File.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
+        $File.Length -eq 33 -and [IO.File]::ReadAllText($File.FullName) -ceq "$Worker`n"
+}
+
+function Initialize-InstallWorker {
+    param([Collections.IDictionary]$Parameters)
+    $step = 'guard'
+    try {
+        if ($Parameters.Worker -cnotmatch '\A[0-9a-f]{32}\z' -or $Parameters.Identity -cnotin @('enroll', 'verify') -or
+                $Parameters.DryRun -or $Parameters.Update -or $Parameters.Uninstall -or $Parameters.Purge -or
+                ($Parameters.Source -and $Parameters.Source -ne 'BlackGad/ps-legion-marketplace')) {
+            throw 'Worker setup was refused.'
+        }
+        if (Test-InstallAdministrator) {
+            $step = 'admin'
+            throw 'Worker setup was refused.'
+        }
+        foreach ($name in $Parameters.Tool) {
+            if ($name -cnotin @('claude', 'codex')) { throw 'Unknown worker tool.' }
+        }
+        $remote = Get-InstallLegionPath 'run/remote'
+        $identityFile = Join-Path $remote 'identity'
+        $existing = Get-Item -LiteralPath $identityFile -Force -ErrorAction SilentlyContinue
+        $step = 'identity'
+        if ($existing) {
+            if (-not (Test-WorkerIdentity -File $existing -Worker $Parameters.Worker)) { throw 'Worker identity differs.' }
+        } elseif ($Parameters.Identity -eq 'verify') {
+            throw 'Worker identity is missing.'
+        }
+        if (Test-Path -LiteralPath $remote) {
+            $step = 'runs'
+            foreach ($folder in (Get-ChildItem -LiteralPath $remote -Force -Directory -ErrorAction Stop)) {
+                if ($folder.Name -match '\A[0-9a-f]{32}\z') { throw 'Worker holds runs.' }
+            }
+        }
+        $step = 'identity'
+        if (-not $existing) {
+            [IO.Directory]::CreateDirectory($remote) | Out-Null
+            try {
+                $file = [IO.File]::Open($identityFile, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
+            } catch [IO.IOException] {
+                $existing = Get-Item -LiteralPath $identityFile -Force -ErrorAction SilentlyContinue
+                if (-not (Test-WorkerIdentity -File $existing -Worker $Parameters.Worker)) { throw }
+            }
+            if ($file) {
+                try {
+                    $bytes = [Text.Encoding]::ASCII.GetBytes("$($Parameters.Worker)`n")
+                    $file.Write($bytes, 0, $bytes.Length)
+                } finally { $file.Dispose() }
+            }
+        }
+    } catch {
+        Write-WorkerStep $step refused
+        throw
+    }
+    Write-WorkerStep guard ready
+}
+
 # uv's own default folder, where its installer puts it and `uv tool` puts commands.
 function Get-InstallUvFolder {
     foreach ($folder in @($env:UV_INSTALL_DIR, $env:XDG_BIN_HOME)) {
@@ -40,6 +114,12 @@ function Get-InstallUvFolder {
 
 # uv is found on PATH, or in the folder its own installer uses.
 function Get-InstallUv {
+    param([switch]$Worker)
+    if ($Worker) {
+        $path = Join-Path (Get-InstallUvFolder) 'uv.exe'
+        if (Test-Path -LiteralPath $path -PathType Leaf) { return $path }
+        return
+    }
     $found = Get-Command uv -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($found) { return $found.Source }
     foreach ($folder in @($env:UV_INSTALL_DIR, $env:XDG_BIN_HOME, (Join-Path (Join-Path (Get-InstallHome) '.local') 'bin'))) {
@@ -142,10 +222,18 @@ function Install-InstallUvRelease {
 
 # Returns the path of uv, or $null when the owner has to act first (dry run, or no consent).
 function Ensure-InstallUv {
-    param([switch]$DryRun, [switch]$Yes, [switch]$Cleanup)
-    $uv = Get-InstallUv
+    param([switch]$DryRun, [switch]$Yes, [switch]$Cleanup, [switch]$Worker)
+    $uv = Get-InstallUv -Worker:$Worker
     if ($uv) {
-        Write-Host 'skip: uv (already done)'
+        if ($Worker) { Write-WorkerStep uv skip }
+        else { Write-Host 'skip: uv (already done)' }
+        return $uv
+    }
+    if ($Worker) {
+        Install-InstallUvRelease
+        $uv = Get-InstallUv -Worker
+        if (-not $uv) { throw 'uv was installed but could not be found.' }
+        Write-WorkerStep uv installed
         return $uv
     }
     Write-Host 'uv is missing.'
@@ -235,10 +323,11 @@ function Get-InstallArguments {
 }
 
 function Invoke-InstallUv {
-    param([string]$Uv, [string[]]$Arguments)
+    param([string]$Uv, [string[]]$Arguments, [switch]$Worker)
     # Inherit all three standard streams, including prompts written without a newline.
     $start = [Diagnostics.ProcessStartInfo]::new($Uv)
     $start.UseShellExecute = $false
+    $start.RedirectStandardInput = $Worker.IsPresent
     $start.WorkingDirectory = (Get-Location -PSProvider FileSystem).ProviderPath
     $start.EnvironmentVariables['LEGION_BOOTSTRAP_POWERSHELL'] = '1'
     # Windows PowerShell 5.1 has no ArgumentList property. Escape arguments for the native parser.
@@ -249,6 +338,7 @@ function Invoke-InstallUv {
     $start.Arguments = $quoted -join ' '
     $process = [Diagnostics.Process]::Start($start)
     try {
+        if ($Worker) { $process.StandardInput.Close() }
         # Wait only for uv. A detached update or uninstall helper can outlive the installer.
         $process.WaitForExit()
         return $process.ExitCode
@@ -269,22 +359,49 @@ function Invoke-InstallBootstrap {
     $savedEnvironment = $env:UV_PROJECT_ENVIRONMENT
     $savedPath = $env:PATH
     $cleanup = [bool]$Parameters.Uninstall -or [bool]$Parameters.Purge
+    $worker = $Parameters.Keys -contains 'Worker'
+    $step = ''
+    $savedBins = @{}
     try {
-        $uv = Ensure-InstallUv -DryRun:$dryRun -Yes:([bool]$Parameters.Yes) -Cleanup:$cleanup
+        if ($worker) {
+            Initialize-InstallWorker -Parameters $Parameters
+            $step = 'uv'
+            $bin = Join-Path (Get-InstallHome) '.local/bin'
+            foreach ($name in @('UV_INSTALL_DIR', 'UV_TOOL_BIN_DIR', 'XDG_BIN_HOME')) {
+                $savedBins[$name] = [Environment]::GetEnvironmentVariable($name)
+                [Environment]::SetEnvironmentVariable($name, $bin)
+            }
+        }
+        $uv = Ensure-InstallUv -DryRun:$dryRun -Yes:([bool]$Parameters.Yes) -Cleanup:$cleanup -Worker:$worker
         if (-not $uv) { return }
         $folder = Split-Path $uv -Parent
-        if (($env:PATH -split [regex]::Escape([string][IO.Path]::PathSeparator)) -notcontains $folder) {
+        if ($worker -or ($env:PATH -split [regex]::Escape([string][IO.Path]::PathSeparator)) -notcontains $folder) {
             $env:PATH = $folder + [IO.Path]::PathSeparator + $env:PATH
         }
-        if (-not (Confirm-InstallPython -Uv $uv -DryRun:$dryRun -Yes:([bool]$Parameters.Yes))) { return }
-        if (-not $dryRun) { Write-Host 'Preparing legion (first run can take a minute)...' }
+        if ($worker) {
+            $step = 'python'
+            if (-not (Test-InstallPython -Uv $uv)) {
+                $script:bootstrapExitCode = Invoke-InstallUv -Uv $uv -Arguments @('python', 'install', '>=3.12.4') -Worker
+                if ($script:bootstrapExitCode) { throw 'Python installation failed.' }
+            }
+            Write-WorkerStep python ready
+            $step = 'legion'
+            $CheckoutRoot = ''
+            $installArguments = @('--home', (Get-InstallHome), '_worker-apply')
+            if ($Parameters.Tool) { $installArguments += $Parameters.Tool }
+            if ($Parameters.Ref -eq 'main') { $installArguments += @('--ref', 'main') }
+        } else {
+            if (-not (Confirm-InstallPython -Uv $uv -DryRun:$dryRun -Yes:([bool]$Parameters.Yes))) { return }
+            if (-not $dryRun) { Write-Host 'Preparing legion (first run can take a minute)...' }
+        }
         $temporary = New-InstallTemporary
         $branch = 'stable'
         if ($Parameters.Ref -eq 'main') { $branch = 'main' }
         $project = Get-InstallProject -CheckoutRoot $CheckoutRoot -Branch $branch -Temporary $temporary
         # The project environment lives beside the downloaded copy and goes with it.
         $env:UV_PROJECT_ENVIRONMENT = Join-Path $temporary 'env'
-        $arguments = @('run', '--project', $project, '--frozen', '--quiet', 'legion') + @(Get-InstallArguments -Parameters $Parameters)
+        if (-not $worker) { $installArguments = @(Get-InstallArguments -Parameters $Parameters) }
+        $arguments = @('run', '--project', $project, '--frozen', '--quiet', 'legion') + $installArguments
         $previousEncoding = $null
         if ($env:OS -eq 'Windows_NT') {
             try {
@@ -295,20 +412,34 @@ function Invoke-InstallBootstrap {
             } catch {}
         }
         try {
-            $script:bootstrapExitCode = Invoke-InstallUv -Uv $uv -Arguments $arguments
+            $script:bootstrapExitCode = Invoke-InstallUv -Uv $uv -Arguments $arguments -Worker:$worker
         } finally {
             if ($previousEncoding) {
                 try { Set-InstallConsoleEncoding $previousEncoding } catch {}
             }
         }
         $global:LASTEXITCODE = $script:bootstrapExitCode
+        if ($worker) {
+            if ($script:bootstrapExitCode) { Write-WorkerStep legion failed }
+            else {
+                Write-WorkerStep legion installed
+                Write-Host 'legion-deploy done'
+            }
+        }
+    } catch {
+        if (-not $worker) { throw }
+        if ($step) { Write-WorkerStep $step failed }
+        if (-not $script:bootstrapExitCode) { $script:bootstrapExitCode = 1 }
+        $global:LASTEXITCODE = $script:bootstrapExitCode
     } finally {
         $env:UV_PROJECT_ENVIRONMENT = $savedEnvironment
-        if ($cleanup) { $env:PATH = $savedPath }
+        if ($cleanup -or $worker) { $env:PATH = $savedPath }
+        foreach ($name in $savedBins.Keys) { [Environment]::SetEnvironmentVariable($name, $savedBins[$name]) }
         if ($temporary) { Remove-InstallTemporary -Path $temporary }
     }
 }
 
+# Keep the final brace as the last byte so a partial payload cannot enter the bootstrap.
 if (-not $NoRun) {
     Invoke-InstallBootstrap -Parameters $PSBoundParameters
     if ($script:bootstrapExitCode) { exit $script:bootstrapExitCode }

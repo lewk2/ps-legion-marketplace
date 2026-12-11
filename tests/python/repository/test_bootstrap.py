@@ -34,6 +34,11 @@ WINDOWS_ONLY = pytest.mark.skipif(not ON_WINDOWS, reason="Windows PowerShell 5.1
 POSIX_ONLY = pytest.mark.skipif(ON_WINDOWS, reason="install.sh runs on macOS and Linux")
 
 
+@pytest.fixture(autouse=True)
+def confine_powershell_cache(fence: Fence, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PSModuleAnalysisCachePath", str(fence.home / "module-cache"))
+
+
 @pytest.fixture(params=["pwsh", pytest.param("powershell", marks=WINDOWS_ONLY)])
 def runtime(request: pytest.FixtureRequest, pwsh_path: Path) -> str:
     if request.param == "pwsh":
@@ -77,6 +82,7 @@ class Scratch:
         if ON_WINDOWS:
             lines = [
                 "@echo off",
+                'if "%~1"=="python" exit /b %FAKE_UV_EXIT%',
                 'del "%FAKE_UV_LOG%" 2>nul',
                 ":loop",
                 'if "%~1"=="" goto done',
@@ -123,7 +129,7 @@ class Scratch:
         if uv_on_path:
             env["PATH"] = str(self.bin) + os.pathsep + env["PATH"]
         # Closed standard input: the bootstrap must never wait on it.
-        done = subprocess.run(self.command(runtime, mode), env=env, input="", capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT, check=False)
+        done = subprocess.run(self.command(runtime, mode), cwd=self.root, env=env, input="", capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=TIMEOUT, check=False)
         return Result(done.returncode, (done.stdout + done.stderr).splitlines())
 
 
@@ -151,6 +157,101 @@ def scratch(fence: Fence) -> Scratch:
 
 def uv_words(result: Result) -> list[str]:
     return [line[3:] for line in result.lines if line.startswith("uv:")]
+
+
+WORKER_ID = "0123456789abcdef0123456789abcdef"
+IDENTITY_STATES = [
+    pytest.param(None, id="missing"),
+    pytest.param(f"{WORKER_ID}\n", id="matching"),
+    pytest.param(f"{'f' * 32}\n", id="different"),
+    pytest.param(f"{WORKER_ID}\nextra\n", id="malformed"),
+]
+
+
+def seed_identity(home: Path, contents: str | None) -> Path:
+    path = home / ".legion/run/remote/identity"
+    if contents is not None:
+        path.parent.mkdir(parents=True)
+        path.write_bytes(contents.encode("ascii"))
+    return path
+
+
+@pytest.mark.parametrize("contents", IDENTITY_STATES)
+@pytest.mark.parametrize("intent", ["enroll", "verify"])
+@pytest.mark.integration
+def test_windows_worker_identity_and_handoff(runtime: str, scratch: Scratch, intent: str, contents: str | None) -> None:
+    identity = seed_identity(scratch.root, contents)
+    result = scratch.run(runtime, f"worker-{intent}")
+    if contents != f"{WORKER_ID}\n" and (contents is not None or intent == "verify"):
+        assert "legion-step identity refused" in result.lines, result.text
+        assert result.exit_code != 0 or result.value("exit") != "0", result.text
+        assert result.value("downloads") == ""
+        assert not scratch.log.exists()
+        assert not (scratch.root / ".local").exists()
+        assert not identity.exists() if contents is None else identity.read_bytes() == contents.encode("ascii")
+        return
+
+    assert result.exit_code == 0, result.text
+    assert result.lines[:5] == ["legion-step guard ready", "legion-step uv installed", "legion-step python ready", "legion-step legion installed", "legion-deploy done"]
+    assert identity.read_bytes() == f"{WORKER_ID}\n".encode("ascii")
+    assert Path(result.value("uvUsed")) == scratch.root / ".local/bin/uv.exe"
+    assert result.value("downloads").endswith(f"{REPO_URL}/main.zip")
+    assert uv_words(result)[5:13] == ["legion", "--home", str(scratch.root), "_worker-apply", "claude", "codex", "--ref", "main"]
+
+
+@pytest.mark.parametrize("fault", ["admin", "runs", "intent", "uv", "python", "archive", "apply"])
+@pytest.mark.integration
+def test_windows_worker_reports_failed_stage(runtime: str, scratch: Scratch, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
+    outcomes = {
+        "admin": "admin refused",
+        "runs": "runs refused",
+        "intent": "guard refused",
+        "uv": "uv failed",
+        "python": "python failed",
+        "archive": "legion failed",
+        "apply": "legion failed",
+    }
+    remote = scratch.root / ".legion/run/remote"
+    if fault == "runs":
+        (remote / ("F" * 32)).mkdir(parents=True)
+    monkeypatch.setenv("FAKE_WORKER_FAULT", fault)
+    result = scratch.run(runtime, "worker-unknown" if fault == "intent" else "worker-enroll")
+    assert f"legion-step {outcomes[fault]}" in result.lines, result.text
+    assert result.value("exit") != "0"
+    assert "legion-deploy done" not in result.lines
+    if fault in {"admin", "runs", "intent"}:
+        assert not (remote / "identity").exists()
+        assert result.value("downloads") == ""
+
+
+def test_packaged_bootstraps_match_root() -> None:
+    for path in (BOOTSTRAP, SHELL_BOOTSTRAP):
+        copy = REPO / "plugins/legion/bootstrap" / path.name
+        assert copy.read_text(encoding="utf-8") == path.read_text(encoding="utf-8")
+
+
+@pytest.mark.integration
+def test_windows_worker_truncated_script_does_not_enter_guard(runtime: str, scratch: Scratch) -> None:
+    text = BOOTSTRAP.read_text(encoding="utf-8")
+    script = scratch.root / "payload.ps1"
+    for end in (len(text), len(text) // 2, len(text) - 2, len(text) - 1):
+        script.write_text(text[:end], encoding="utf-8")
+        done = subprocess.run(
+            [runtime, "-NoProfile", "-NonInteractive", "-File", str(script), "-HomeRoot", str(scratch.root), "-Worker", WORKER_ID, "-Identity", "verify", "-DryRun"],
+            cwd=scratch.root,
+            env={**os.environ, "PATH": str(scratch.tmp), "UV_INSTALL_DIR": str(scratch.tmp), "XDG_BIN_HOME": str(scratch.tmp)},
+            input="",
+            capture_output=True,
+            text=True,
+            timeout=TIMEOUT,
+            check=False,
+        )
+        if end == len(text):
+            assert done.returncode != 0
+            assert "legion-step guard refused" in done.stdout.splitlines(), done.stdout + done.stderr
+        else:
+            assert "legion-step " not in done.stdout
+        assert not (scratch.root / ".legion").exists()
 
 
 @pytest.mark.integration
@@ -461,11 +562,14 @@ class Shell:
             folder.mkdir(parents=True)
         (self.home / "checkout/plugins/legion/pyproject.toml").write_text("[project]\n", encoding="utf-8")
         uv = (
-            '#!/bin/sh\n[ "$1" != python ] || exit "${FAKE_UV_PYTHON:-0}"\n: > "$FAKE_UV_LOG"\n'
+            '#!/bin/sh\n[ "$1" != --version ] || exit 0\n'
+            '[ "$1:$2" != python:find ] || exit "${FAKE_UV_PYTHON:-0}"\n: > "$FAKE_UV_LOG"\n'
             'for word in "$@"; do echo "$word" >> "$FAKE_UV_LOG"; done\n'
             'echo "env=$UV_PROJECT_ENVIRONMENT" >> "$FAKE_UV_LOG"\necho "uv=$(command -v uv)" >> "$FAKE_UV_LOG"\nexit "${FAKE_UV_EXIT:-0}"\n'
         )
         self.write_tool(self.bin / "uv", uv)
+        self.write_tool(self.bin / "id", '#!/bin/sh\nprintf "%s\\n" "${FAKE_WORKER_UID:-1000}"\n')
+        self.write_tool(self.bin / "git", '#!/bin/sh\n[ -z "$FAKE_GIT_MISSING" ] && echo "git version 2.43.0"\n')
         # A fake curl serves the source archive, uv release and checksum, and logs the URLs.
         source = root / "archive/legion-stable/plugins/legion"
         source.mkdir(parents=True)
@@ -501,7 +605,7 @@ class Shell:
         # Only the fake tools and required system utilities go on the bootstrap's PATH.
         self.system_bin = root / "systembin"
         self.system_bin.mkdir()
-        for utility in ("uname", "mktemp", "tar", "gzip", "rm", "mkdir", "cp", "mv", "dirname", "tr", "head", "sed", "sha256sum", "shasum"):
+        for utility in ("uname", "mktemp", "tar", "gzip", "rm", "mkdir", "cp", "mv", "dirname", "tr", "head", "sed", "sha256sum", "shasum", "wc"):
             found = shutil.which(utility)
             if found:
                 (self.system_bin / utility).symlink_to(found)
@@ -558,6 +662,85 @@ class Shell:
 @pytest.fixture
 def shell(fence: Fence) -> Shell:
     return Shell(fence.home / "shell-bootstrap")
+
+
+@pytest.mark.parametrize("contents", IDENTITY_STATES)
+@pytest.mark.parametrize("intent", ["enroll", "verify"])
+@POSIX_ONLY
+def test_posix_worker_identity_and_handoff(shell: Shell, intent: str, contents: str | None) -> None:
+    identity = seed_identity(shell.home, contents)
+    custom = str(shell.root / "custom")
+    shell.extra.update(UV_INSTALL_DIR=custom, UV_TOOL_BIN_DIR=custom, XDG_BIN_HOME=custom)
+    code, output = shell.run("--worker", WORKER_ID, "--identity", intent, "--tool", "claude", "--tool", "codex", "--main", piped=True)
+    if contents != f"{WORKER_ID}\n" and (contents is not None or intent == "verify"):
+        assert "legion-step identity refused" in output.splitlines(), output
+        assert code != 0
+        assert not shell.log.exists()
+        assert not shell.curl_log.exists()
+        assert not identity.exists() if contents is None else identity.read_bytes() == contents.encode("ascii")
+        return
+
+    assert code == 0, output
+    assert output.splitlines() == [
+        "legion-step git ready",
+        "legion-step guard ready",
+        "legion-step uv installed",
+        "legion-step python ready",
+        "legion-step legion installed",
+        "legion-deploy done",
+    ]
+    assert identity.read_bytes() == f"{WORKER_ID}\n".encode("ascii")
+    assert shell.installed_uv.exists()
+    assert not Path(custom).exists()
+    assert shell.curl_urls()[-1] == f"{REPO_URL}/main.tar.gz"
+    assert shell.uv_log()[5:13] == ["legion", "--home", str(shell.home), "_worker-apply", "claude", "codex", "--ref", "main"]
+
+
+@pytest.mark.parametrize("fault", ["root", "git", "runs", "intent", "uv", "python", "archive", "apply"])
+@POSIX_ONLY
+def test_posix_worker_reports_failed_stage(shell: Shell, fault: str) -> None:
+    intent = "enroll"
+    outcomes = {
+        "root": "admin refused",
+        "git": "git missing",
+        "runs": "runs refused",
+        "intent": "guard refused",
+        "uv": "uv failed",
+        "python": "python failed",
+        "archive": "legion failed",
+        "apply": "legion failed",
+    }
+    if fault == "runs":
+        (shell.home / ".legion/run/remote" / ("f" * 32)).mkdir(parents=True)
+    if fault == "intent":
+        intent = "bad"
+    shell.extra.update(
+        FAKE_WORKER_UID="0" if fault == "root" else "1000",
+        FAKE_GIT_MISSING="1" if fault == "git" else "",
+        FAKE_UV_DIGEST="0" * 64 if fault == "uv" else shell.digest,
+        FAKE_UV_PYTHON="1" if fault == "python" else "0",
+        FAKE_CURL_FAIL="1" if fault == "archive" else "",
+        FAKE_UV_EXIT="3" if fault in {"python", "apply"} else "0",
+    )
+    code, output = shell.run("--worker", WORKER_ID, "--identity", intent, piped=True)
+    assert code != 0
+    lines = output.splitlines()
+    assert f"legion-step {outcomes[fault]}" in lines
+    assert "legion-deploy done" not in lines
+    if fault in {"root", "git", "runs", "intent"}:
+        assert not (shell.home / ".legion/run/remote/identity").exists()
+        assert not shell.curl_log.exists()
+
+
+@POSIX_ONLY
+def test_posix_worker_truncated_script_does_not_enter_guard(shell: Shell) -> None:
+    full = shell.script
+    for end in (len(full) // 2, *range(len(full) - 12, len(full))):
+        shell.script = full[:end]
+        _, output = shell.run("--worker", WORKER_ID, "--identity", "enroll", piped=True)
+        assert "legion-step " not in output
+        assert not (shell.home / ".legion").exists()
+        assert not shell.curl_log.exists()
 
 
 def same(first: str | Path, second: str | Path) -> bool:

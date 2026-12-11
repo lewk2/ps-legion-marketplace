@@ -391,10 +391,17 @@ def limits(context: click.Context, accounts: tuple[str, ...], as_json: bool) -> 
 
 def _probe_worker_account(worker: "ResolvedWorker", agent: "Agent", deadline: float) -> "Measurement":
     from legion.services.dispatch._remote_run import probe_account
+    from legion.services.limits import LimitsError
+    from legion.services.workers._ssh import WorkerError, require_system
 
     assert worker.identity is not None
+    assert worker.alias is not None
+    try:
+        system = require_system(worker.alias, worker.system)
+    except WorkerError as error:
+        raise LimitsError(str(error)) from None
     with tempfile.TemporaryDirectory(prefix="legion-limits-") as folder:
-        return probe_account(worker.selector, worker.identity, agent, Path(folder), deadline)
+        return probe_account(worker.selector, system, worker.identity, agent, Path(folder), deadline)
 
 
 def _print_strategy(read: Callable[[], Any], lines: Callable[[Any], list[str]], as_json: bool) -> None:
@@ -751,14 +758,19 @@ def remote() -> None:
     pass
 
 
-@remote.command("setup", help="Check and enroll an SSH alias")
+@remote.command("deploy", help="Prepare or update an SSH worker")
 @click.argument("alias")
-@click.option("--yes", is_flag=True, help="Apply the remote setup plan.")
+@click.option("--tool", type=click.Choice(["claude", "codex"]), multiple=True)
+@click.option("--ref", type=click.Choice(["release", "main"]), default="release")
+@click.option("--yes", is_flag=True, help="Apply the worker deployment plan.")
+@click.option("--approval", hidden=True, help="Apply a specific preview.")
 @click.pass_context
-def remote_setup(context: click.Context, alias: str, yes: bool) -> None:
-    from legion.services.workers import _setup
+def remote_deploy(context: click.Context, alias: str, tool: tuple[str, ...], ref: str, yes: bool, approval: str | None) -> None:
+    from legion.core._generated import owner_shell_literal
+    from legion.services.lifecycle import _lifecycle
 
-    _report_worker(context, lambda: _setup.setup(_home.legion_home(context.obj), alias, yes))
+    legion = f"legion --home {owner_shell_literal(str(context.obj))}" if context.obj is not None else "legion"
+    context.exit(_lifecycle.remote_deploy(_home.legion_home(context.obj), alias, list(tool), ref, yes=yes, legion=legion, approval=approval))
 
 
 @remote.command("remove", help="Remove an SSH enrollment from local settings")
@@ -1041,7 +1053,7 @@ def forget_container_command(context: click.Context, dispatch_id: str) -> None:
 
 
 # Starts an account's program with its config folder: `legion run --account <id> -- <tool arguments>`.
-@main.command("run", hidden=True, context_settings={"ignore_unknown_options": True, "allow_interspersed_args": False})
+@main.command("run", help="Run an account's tool with that account's folder", context_settings={"ignore_unknown_options": True, "allow_interspersed_args": False})
 @click.option("--account", required=True)
 @click.argument("arguments", nargs=-1, type=click.UNPROCESSED)
 @click.pass_context
@@ -1084,9 +1096,23 @@ main.add_command(_launch_command("pick"))
 @click.argument("words", nargs=-1, type=click.UNPROCESSED)
 @click.pass_context
 def remote_command(context: click.Context, words: tuple[str, ...]) -> None:
+    from legion.services.lifecycle._lifecycle import saved_path
     from legion.services.workers._remote import main as worker_main
 
-    context.exit(worker_main(words, home=context.meta["session_home"]))
+    home = _home.legion_home(context.meta["session_home"])
+    own_bin = Path(sys.argv[0]).absolute().parent
+    with saved_path(own_bin, home / ".local" / "bin"):
+        context.exit(worker_main(words, home=home))
+
+
+@main.command("_worker-apply", hidden=True)
+@click.argument("tools", nargs=-1, type=click.Choice(["claude", "codex"]))
+@click.option("--ref", type=click.Choice(["main"]), default=None)
+@click.pass_context
+def worker_apply_command(context: click.Context, tools: tuple[str, ...], ref: str | None) -> None:
+    from legion.services.workers._worker_apply import apply_worker
+
+    context.exit(apply_worker(_home.legion_home(context.meta["session_home"]), tools, ref or "release"))
 
 
 @main.command("_dispatch-run", hidden=True)

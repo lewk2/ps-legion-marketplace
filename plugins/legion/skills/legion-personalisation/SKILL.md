@@ -31,9 +31,9 @@ Read both the owner's settings and notes before applying another Legion skill. U
 
 ## Add an account
 
-Read the placement from the owner's words. “Secured”, “isolated”, “sandboxed”, “safe” and “contained” mean a local container. “Remote” means SSH. Use the named SSH worker or the single enrolled SSH worker. If several are enrolled and the owner has not chosen, show the names and ask which to use. For a new SSH worker, get its alias and have the owner verify its host key and prepare a dedicated login. “Simple”, “generic”, “default” and an unqualified account request mean local.
+“Secured”, “isolated”, “sandboxed”, “safe” and “contained” mean a local container. “Simple”, “generic”, “default” and an unqualified account request mean local. Preview the add for either placement. Ask once if the plan includes an install. Use the owner's add request to apply a plan with no installs. Reuse the printed ID. Tell the owner what opens and where the login stays, then put the sign-in command on its own line. Share the provider sign-in instructions for Foundry. [Account commands](references/create.md)
 
-Run a preview. Ask once only if the plan includes installing something, and show the commands and any steps the owner must take. Use the owner's existing add request to apply a plan with no installs. Reuse the ID printed in the plan. The owner performs sign-in. Finish with one plain sentence naming what opens and saying the login stays in the account's folder. Put the exact sign-in command alone on the last line. For Foundry, share the provider sign-in instructions. Follow the [commands and examples](references/create.md).
+“Remote” and “add my spare PC” mean an SSH account. Ask for the tool or alias if it is unclear and guide the owner through the worker checklist for a new worker. “Update the remote machine” means deploy to the named worker or the single enrolled worker. If several fit, ask which one. Preview the requested change, explain it in plain words and ask once before applying the printed plan. For an add, give the owner the printed sign-in command on its own line. After sign-in, collect their first task or the worker check before reporting setup complete. [Remote commands and checklist](references/create.md#ssh-worker-accounts)
 
 ## When to stop
 

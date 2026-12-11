@@ -12,7 +12,7 @@ import psutil
 import pytest
 
 from cli_runner import run
-from dispatch_fakes import reserve
+from dispatch_fakes import JOURNAL_INTENT, reserve
 from legion.core import _stop_event
 from legion.services.dispatch import _journal, wait
 from legion.services.dispatch._runner import run_dispatch
@@ -212,6 +212,7 @@ def test_the_request_record_carries_the_fields_a_dashboard_shows(tmp_path: Path)
         "worktree": str(tmp_path / "wt"),
         "brief": str(temp_file(tmp_path, "brief.md")),
         "task": "Task 4 · Journal",
+        "intent": JOURNAL_INTENT,
         "report": str(temp_file(tmp_path, "report.md")),
         "stdout": str(temp_file(tmp_path, "report.md.stdout.md")),
         "log": str(temp_file(tmp_path, "report.md.log")),

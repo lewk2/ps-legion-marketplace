@@ -376,6 +376,53 @@ def prepare(repo: Path, kind: str, status: str) -> tuple[str, dict[str, Any], di
     return ("backlog_write" if kind == "backlog" else "goals_write"), stored_item, ({} if kind == "backlog" else {"kind": kind})
 
 
+@pytest.mark.parametrize("stage", ["Plan dry-run", "Milestone gate", "Gate fixes", "Performance check"])
+def test_milestone_stage_set_and_read(plain: Path, stage: str) -> None:
+    report = goals_show(plain, GOAL)
+    assert report.problems == []
+    assert report.goal
+    assert report.goal.milestones
+    milestone = report.goal.milestones[0]
+    assert milestone.id == DOCS
+    assert milestone.stage is None
+
+    updated = write(plain, "goals_write", action="set", item={**milestone.model_dump(by_alias=True), "stage": stage}, target={"kind": "milestone"})["item"]
+    assert updated["stage"] == stage
+    assert updated["revision"] == milestone.revision + 1
+    milestones = goals_list(plain).goals[0].milestones
+    assert milestones
+    assert milestones[0].stage == stage
+
+
+@pytest.mark.parametrize(("status", "stage", "error"), [("active", "Reviewing reports", "stage: Input should be"), ("planned", "Research", "stage is only allowed")])
+def test_milestone_stage_refuses_invalid_set(plain: Path, status: str, stage: str, error: str) -> None:
+    tool, current, target = prepare(plain, "milestone", status)
+    refuse(plain, tool, error, action="set", item={**current, "stage": stage}, target=target)
+
+
+@pytest.mark.parametrize("status", ["waiting", "paused", "done", "dropped"])
+def test_milestone_stage_on_move(plain: Path, status: str) -> None:
+    tool, current, target = prepare(plain, "milestone", "active")
+    staged = write(plain, tool, action="set", item={**current, "stage": "Spec"}, target=target)["item"]
+    moving = {**staged, "status": status}
+    if status == "waiting":
+        moving["waitingOn"] = "Owner approval"
+    receipt = write(plain, tool, action="move", item=moving, why="Scope settled", target=target)
+    report = goals_list(plain, all_items=True)
+    assert report.problems == []
+    resident = next((m for m in report.goals[0].milestones or [] if m.id == current["id"]), None)
+    if status == "dropped":
+        assert resident is None
+        assert any(row.id == current["id"] and row.outcome == "dropped" for row in report.closed)
+    elif status == "done":
+        assert resident
+        assert resident.stage is None
+        assert "stage" not in receipt["item"]
+    else:
+        assert resident
+        assert resident.stage == "Spec"
+
+
 @pytest.mark.parametrize(("kind", "source", "destination"), LEGAL)
 def test_move_table(plain: Path, kind: str, source: str, destination: str) -> None:
     tool, current, target = prepare(plain, kind, source)

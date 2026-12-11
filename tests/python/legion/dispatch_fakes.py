@@ -15,6 +15,9 @@ from legion.cli import main
 from legion.services.dispatch import _journal
 
 
+JOURNAL_INTENT = "Keep run history visible. Record the dispatch in the journal."
+
+
 # This fragment runs in the fake member, which imports only the standard library.
 MEMBER_INBOX_RECORD = (
     'record["inbox"] = os.environ.get("LEGION_INBOX")\n'
@@ -49,6 +52,7 @@ def reserve(
         worktree_key="wt",
         brief=str(temp / "brief.md"),
         task="Task 4 · Journal",
+        intent=JOURNAL_INTENT,
         report=str(temp / "report.md"),
         stdout=str(temp / "report.md.stdout.md"),
         log=str(temp / "report.md.log"),

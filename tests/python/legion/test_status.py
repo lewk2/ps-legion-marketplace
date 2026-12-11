@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 from cli_runner import run
-from dispatch_fakes import reserve
+from dispatch_fakes import JOURNAL_INTENT, reserve
 from lease_fakes import register_launch
 from strategy_fixtures import GOAL, seed
 from legion.core._stop_event import registered
@@ -53,7 +53,8 @@ def test_status_omits_dispatches_text_when_the_journal_is_missing(parity_home: t
     _, home = parity_home
     args = ["--home", str(home), "status"]
     assert run([*args, "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["dispatches"] == []
+    report = json.loads(capsys.readouterr().out)
+    assert report["dispatches"] == report["recent_dispatches"] == []
     assert run(args) == 0
     assert "dispatches" not in capsys.readouterr().out.splitlines()
     assert not dispatch_journal(home).exists()
@@ -152,24 +153,105 @@ def test_status_reads_active_and_unclosed_dispatches_for_this_repository(parity_
     assert _journal.finish(home, "closed", 237, "done", exit_code=0)
     assert reserve(home, "elsewhere", repo=repo.with_name("other"))
     with closing(sqlite3.connect(dispatch_journal(home))) as db, db:
-        db.execute("UPDATE dispatches SET ended_at = ? WHERE id = 'old'", (now - 86_401,))
+        db.execute("UPDATE dispatches SET ended_at = ?, request = json_remove(request, '$.intent') WHERE id = 'old'", (now - 86_401,))
         db.execute("UPDATE dispatches SET closed_at = ? WHERE id = 'closed'", (now,))
     expected = []
     for id, state in (("active", "running"), ("recent", "done"), ("old", "done")):
         stored = _journal.get(home, id)
         assert stored is not None
         started = datetime.fromtimestamp(stored["started_at"], UTC).isoformat().replace("+00:00", "Z")
-        expected.append({"id": id, "task": "Task 4 · Journal", "account": "claude-a", "mode": "build", "state": state, "started": started, "report": str(home / "wt/.legion/temp/report.md")})
+        expected.append(
+            {
+                "id": id,
+                "task": "Task 4 · Journal",
+                "intent": None if id == "old" else JOURNAL_INTENT,
+                "account": "claude-a",
+                "mode": "build",
+                "state": state,
+                "started": started,
+                "report": str(home / "wt/.legion/temp/report.md"),
+            }
+        )
     before = snapshot(home)
     assert run([*args, "--json"]) == 0
-    rows = json.loads(capsys.readouterr().out)["dispatches"]
+    report = json.loads(capsys.readouterr().out)
+    [recent] = report["recent_dispatches"]
+    assert recent["id"] == "closed"
+    assert recent["intent"] == JOURNAL_INTENT
+    rows = report["dispatches"]
     assert rows == expected
     assert run(args) == 0
     lines = capsys.readouterr().out.splitlines()
     assert "dispatches" in lines
+    assert JOURNAL_INTENT not in "\n".join(lines)
+    assert not any(line.startswith("  closed  ") for line in lines)
     for row in rows:
-        assert any(all(value in line for value in row.values()) for line in lines)
+        assert any(all(value in line for key, value in row.items() if key != "intent") for line in lines)
     assert snapshot(home) == before
+
+
+def test_recent_dispatches_use_the_end_time_and_require_closure(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home, repo = tmp_path / "home", tmp_path / "repo"
+    monkeypatch.setenv("PATH", str(tmp_path))
+    now = datetime(2024, 1, 3, tzinfo=UTC).timestamp()
+    monkeypatch.setattr(time, "time", lambda: now)
+    for id in ("boundary", "expired", "unclosed", "active"):
+        assert reserve(home, id, repo=repo, requested_at=now - 90_001)
+    with closing(sqlite3.connect(dispatch_journal(home))) as db, db:
+        db.executemany(
+            "UPDATE dispatches SET state = 'done', started_at = ?, ended_at = ?, closed_at = ? WHERE id = ?",
+            [(now - 90_000, now - 86_400, now, "boundary"), (now - 90_000, now - 86_401, now, "expired"), (now - 60, now, None, "unclosed")],
+        )
+        db.execute("UPDATE dispatches SET request = json_remove(request, '$.intent') WHERE id = 'boundary'")
+    before = snapshot(home)
+    report = status(repo, home).model_dump()
+    assert [row["id"] for row in report["dispatches"]] == ["active", "unclosed"]
+    assert all("ended" not in row for row in report["dispatches"])
+    assert report["recent_dispatches"] == [
+        {
+            "id": "boundary",
+            "task": "Task 4 · Journal",
+            "intent": None,
+            "account": "claude-a",
+            "mode": "build",
+            "state": "done",
+            "started": "2024-01-01T23:00:00Z",
+            "report": str(home / "wt/.legion/temp/report.md"),
+            "ended": "2024-01-02T00:00:00Z",
+        }
+    ]
+    assert snapshot(home) == before
+
+
+def test_status_keeps_open_dispatches_when_recent_history_is_unreadable(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home, repo = tmp_path / "home", tmp_path / "repo"
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert reserve(home, "open", repo=repo)
+    assert reserve(home, "closed", repo=repo)
+    path = dispatch_journal(home)
+    now = time.time()
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("UPDATE dispatches SET state = 'done', ended_at = ?, closed_at = ?, request = '{}' WHERE id = 'closed'", (now, now))
+    report = status(repo, home)
+    assert [row.id for row in report.dispatches] == ["open"]
+    assert report.recent_dispatches == []
+    assert report.warnings == [f"{path} is not a readable journal; move it aside"]
+
+
+def test_recent_dispatches_keep_the_newest_twenty_for_this_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home, repo = tmp_path / "home", tmp_path / "repo"
+    monkeypatch.setenv("PATH", str(tmp_path))
+    now = int(time.time())
+    for index in range(22):
+        assert reserve(home, f"run-{index}", repo=repo if index < 21 else tmp_path / "other", requested_at=now - 60)
+    with closing(sqlite3.connect(dispatch_journal(home))) as db, db:
+        db.executemany(
+            "UPDATE dispatches SET state = 'failed', ended_at = ?, closed_at = ? WHERE id = ?",
+            [(now - 22 + index, now, f"run-{index}") for index in range(22)],
+        )
+    report = status(repo, home).model_dump()
+    assert report["dispatches"] == []
+    assert [row["id"] for row in report["recent_dispatches"]] == [f"run-{index}" for index in range(20, 0, -1)]
 
 
 @pytest.mark.integration

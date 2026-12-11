@@ -1,5 +1,58 @@
 # Changelog
 
+## [0.42.0](https://github.com/BlackGad/ps-legion-marketplace/compare/v0.41.0...v0.42.0) (2026-12-11)
+
+
+### Features
+
+* **dispatch:** record each run's intent ([#235](https://github.com/BlackGad/ps-legion-marketplace/issues/235)) ([1a9a7f5](https://github.com/BlackGad/ps-legion-marketplace/commit/1a9a7f5458f4858576d37919971fa1fe8da2d852))
+* **status:** list recently closed dispatches ([#232](https://github.com/BlackGad/ps-legion-marketplace/issues/232)) ([191174e](https://github.com/BlackGad/ps-legion-marketplace/commit/191174e7752d4efd1fe7b0e73fe858490041880f))
+* **strategy:** record the milestone stage on the milestone ([#233](https://github.com/BlackGad/ps-legion-marketplace/issues/233)) ([218bb6f](https://github.com/BlackGad/ps-legion-marketplace/commit/218bb6f7a2c52e75e12d343d50dd6424b0480c3b))
+
+
+### Documentation
+
+* add a contribution policy with a sign-off check ([#230](https://github.com/BlackGad/ps-legion-marketplace/issues/230)) ([e328afb](https://github.com/BlackGad/ps-legion-marketplace/commit/e328afb3e40128429e8feb6cd3a4fe700d564681))
+* document legion run for an account's tool ([#236](https://github.com/BlackGad/ps-legion-marketplace/issues/236)) ([c3313b5](https://github.com/BlackGad/ps-legion-marketplace/commit/c3313b5d0f71425093fa73069981191b2a7d8170))
+
+## [0.41.0](https://github.com/BlackGad/ps-legion-marketplace/compare/v0.40.0...v0.41.0) (2026-12-10)
+
+
+### Features
+
+* **handoff:** keep the milestone stage through takeover and give the Judge one verdict line ([#228](https://github.com/BlackGad/ps-legion-marketplace/issues/228)) ([b238569](https://github.com/BlackGad/ps-legion-marketplace/commit/b238569d43c5bf0e6feaa896651ada58ce527f94))
+* **remote:** set up and update a remote worker with one command ([#225](https://github.com/BlackGad/ps-legion-marketplace/issues/225)) ([e3c112e](https://github.com/BlackGad/ps-legion-marketplace/commit/e3c112e15d7921124110a51a6b2a83da25450894))
+
+
+### Documentation
+
+* **overseer:** make simplicity and doc precision part of every task and review ([#221](https://github.com/BlackGad/ps-legion-marketplace/issues/221)) ([ffc7c7f](https://github.com/BlackGad/ps-legion-marketplace/commit/ffc7c7f0fab30c5cbaaf120800348bae40594e73))
+
+
+### Tests
+
+* **remote:** keep worker tests independent of Legion's version ([#231](https://github.com/BlackGad/ps-legion-marketplace/issues/231)) ([7ef424e](https://github.com/BlackGad/ps-legion-marketplace/commit/7ef424e279ddcb7d8cff532bcd4a5b3d17089fea))
+
+## [0.40.0](https://github.com/BlackGad/ps-legion-marketplace/compare/v0.39.0...v0.40.0) (2026-12-10)
+
+
+### Features
+
+* **limits:** show paid and included usage ([#223](https://github.com/BlackGad/ps-legion-marketplace/issues/223)) ([0e912bf](https://github.com/BlackGad/ps-legion-marketplace/commit/0e912bfea2bfdd72b84972ca3256a46db021473a))
+
+
+### Fixes
+
+* **dispatch:** keep the commits of a failed or stopped build ([#220](https://github.com/BlackGad/ps-legion-marketplace/issues/220)) ([685a45d](https://github.com/BlackGad/ps-legion-marketplace/commit/685a45d29eb3bd2f7f745251b2f4e24fd5bb1aa4))
+* **dispatch:** tell members where to write the collected report ([#219](https://github.com/BlackGad/ps-legion-marketplace/issues/219)) ([51d5898](https://github.com/BlackGad/ps-legion-marketplace/commit/51d589854743254a9d6e876b1c6a1b6e8f12ec82))
+* **limits:** renew an expired Claude access token and allow a cold client start ([#222](https://github.com/BlackGad/ps-legion-marketplace/issues/222)) ([8a7447d](https://github.com/BlackGad/ps-legion-marketplace/commit/8a7447d4a354e402a12f1600e736b552f0daa55f))
+* **remote:** report an expired SSH deadline reliably ([#227](https://github.com/BlackGad/ps-legion-marketplace/issues/227)) ([aa90da8](https://github.com/BlackGad/ps-legion-marketplace/commit/aa90da899b23aed4b52276f7263d032f476770bc))
+
+
+### Tests
+
+* use the system temp folder ([#226](https://github.com/BlackGad/ps-legion-marketplace/issues/226)) ([124cc6b](https://github.com/BlackGad/ps-legion-marketplace/commit/124cc6bfd421dc752aaca94fd33d5e1ef38a4cbb))
+
 ## [0.39.0](https://github.com/BlackGad/ps-legion-marketplace/compare/v0.38.0...v0.39.0) (2026-12-09)
 
 

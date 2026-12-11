@@ -70,6 +70,22 @@ def list_plugins(tool: str, folder: Path, installed: list[str], disabled: list[s
         print(json.dumps(rows))
 
 
+def add_marketplace(tool: str, operands: list[str], markets: dict[str, str | dict[str, str]]) -> None:
+    location, *ref = operands
+    checkout = os.environ.get("FAKE_CLI_MARKETPLACE_CHECKOUT")
+    registration = None
+    if checkout and location in ("BlackGad/ps-legion-marketplace#stable", "BlackGad/ps-legion-marketplace#main", "BlackGad/ps-legion-marketplace"):
+        assert not ref or (tool == "codex" and ref in (["--ref", "stable"], ["--ref", "main"]))
+        repo, _, branch = location.partition("#")
+        registration = {"repo": repo, "ref": ref[-1] if ref else branch}
+        location = checkout
+    else:
+        assert not ref, operands
+    source = Path(location).resolve()
+    manifest = json.loads((source / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
+    markets[manifest["name"]] = {"root": str(source), **registration} if registration else str(source)
+
+
 def main(tool: str, args: list[str]) -> int:
     folder = Path(os.environ[CONFIG[tool]])
     folder.mkdir(parents=True, exist_ok=True)
@@ -101,11 +117,7 @@ def main(tool: str, args: list[str]) -> int:
         return 0
 
     if marketplace and verb == "add":
-        [location] = operands
-        checkout = os.environ.get("FAKE_CLI_MARKETPLACE_CHECKOUT")
-        source = Path(checkout if checkout and location == "BlackGad/ps-legion-marketplace#stable" else location).resolve()
-        manifest = json.loads((source / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
-        markets[manifest["name"]] = str(source)
+        add_marketplace(tool, operands, markets)
     elif marketplace and verb == "remove":
         name, *flags = operands
         assert flags == (["--force"] if tool == "copilot" else []), args
@@ -118,7 +130,8 @@ def main(tool: str, args: list[str]) -> int:
         [plugin] = operands
         name, market = plugin.split("@")
         location = markets[market]
-        assert isinstance(location, str), "fake installs require a local marketplace"
+        if isinstance(location, dict):
+            location = location["root"]
         source = Path(location)
         manifest = json.loads((source / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
         relative = next(row["source"] for row in manifest["plugins"] if row["name"] == name)

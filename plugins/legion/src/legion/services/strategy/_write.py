@@ -446,6 +446,8 @@ def _move(state: Path, group: str, kind: str, raw: dict[str, object], why: Optio
         data.pop("waitingOn", None)
         if desired == "waiting":
             data["waitingOn"] = raw.get("waitingOn")
+    if kind == "milestone" and desired == "done":
+        data.pop("stage", None)
     new = _parse(kind, data)
     updated = _dict(new)
     if goal_id is not None and goal_id != place.goal:

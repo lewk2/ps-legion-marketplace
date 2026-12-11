@@ -401,10 +401,12 @@ def test_lease_persists_after_the_launcher_exits(tmp_path: Path, monkeypatch: py
     assert _lease.release(tmp_path) == "lease released"
 
 
-def test_hidden_run_absent_from_help(capsys: pytest.CaptureFixture[str]) -> None:
+def test_help_lists_run_but_not_foundry(capsys: pytest.CaptureFixture[str]) -> None:
     assert run(["--help"]) == 0
-    verbs = [line.split()[0] for line in capsys.readouterr().out.split("Commands:")[1].splitlines() if line.strip()]
-    assert "run" not in verbs
+    lines = [line for line in capsys.readouterr().out.split("Commands:")[1].splitlines() if line.strip()]
+    verbs = [line.split()[0] for line in lines]
+    assert "run" in verbs
+    assert "Run an account's tool" in lines[verbs.index("run")]
     assert "foundry" not in verbs
     assert "account" in verbs
 

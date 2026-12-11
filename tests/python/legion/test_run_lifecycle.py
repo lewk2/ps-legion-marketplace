@@ -222,6 +222,7 @@ class Ssh(Placement):
             id=id,
             account=ACCOUNT,
             mode=mode,
+            intent="Verify dispatch through the run lifecycle.",
             commit=commit,
             brief=self.temp / "brief.md",
             report=self.report,

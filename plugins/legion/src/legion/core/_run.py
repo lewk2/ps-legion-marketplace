@@ -10,11 +10,12 @@ import sys
 import sysconfig
 import time
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from ctypes import wintypes
 from pathlib import Path
-from threading import Thread
+from threading import Event, Thread, Timer
 from typing import IO, Iterator, Optional
 
 from pydantic import BaseModel, ConfigDict
@@ -26,6 +27,10 @@ DRAIN_SECONDS = 5
 
 
 class CommandTimeoutError(Exception):
+    pass
+
+
+class TransferLimitError(Exception):
     pass
 
 
@@ -207,6 +212,94 @@ def run_command(
     if timed_out and limit is not None:
         raise CommandTimeoutError("Child command timed out")
     return result
+
+
+def _read_diagnostic(stderr: IO[bytes]) -> bytes:
+    prefix = stderr.read(4096)
+    while stderr.read(65536):
+        pass
+    return prefix
+
+
+def _write_input(pipe: IO[bytes], data: bytes) -> None:
+    with suppress(BrokenPipeError), pipe:
+        pipe.write(data)
+
+
+def receive_bytes(
+    command: list[str],
+    environment: Mapping[str, str],
+    destination: IO[bytes],
+    *,
+    limit: int,
+    timeout: float,
+    label: str,
+    stdin: bytes | None = None,
+    progress: Callable[[bytes], None] | None = None,
+) -> tuple[int, bytes]:
+    with (
+        subprocess.Popen(
+            _native_command(command[0], command[1:]),
+            stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=environment,
+            start_new_session=sys.platform != "win32",
+            creationflags=hidden_creation_flags() | (_CREATE_SUSPENDED if sys.platform == "win32" else 0),
+        ) as process,
+        ThreadPoolExecutor(max_workers=2 if stdin is not None else 1) as executor,
+    ):
+        assert process.stdout is not None
+        assert process.stderr is not None
+        try:
+            job = _windows_job(process.pid) if sys.platform == "win32" else None
+        except OSError:
+            process.kill()
+            raise
+        timed_out = Event()
+
+        def kill() -> None:
+            with suppress(OSError):
+                _kill_tree(process, job)
+
+        def expire() -> None:
+            timed_out.set()
+            kill()
+
+        timer = Timer(timeout, expire)
+        timer.start()
+        complete = False
+        try:
+            diagnostic = executor.submit(_read_diagnostic, process.stderr)
+            writer = None
+            if stdin is not None:
+                assert process.stdin is not None
+                writer = executor.submit(_write_input, process.stdin, stdin)
+            remaining = limit
+            read = process.stdout.readline if progress is not None else process.stdout.read
+            while chunk := read(min(remaining + 1, 65536) if progress is None else remaining + 1):
+                if len(chunk) > remaining:
+                    raise TransferLimitError(f"{label} exceeds the transfer limit")
+                destination.write(chunk)
+                remaining -= len(chunk)
+                if progress is not None and chunk.endswith(b"\n"):
+                    progress(chunk)
+            code = process.wait()
+            stderr = diagnostic.result()
+            if timed_out.is_set():
+                raise subprocess.TimeoutExpired(command, timeout)
+            if writer is not None:
+                writer.result()
+            complete = True
+            return code, stderr
+        finally:
+            timer.cancel()
+            timer.join()
+            if not complete:
+                kill()
+            process.stdout.close()
+            if job is not None:
+                _close_job(job)
 
 
 # cmd.exe reads the whole line: quotes keep & | < > ^ literal, /v:off keeps !, and %cd:~,% (an empty

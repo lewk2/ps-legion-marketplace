@@ -10,7 +10,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
 
@@ -18,6 +18,9 @@ if sys.platform == "win32":
     from distlib.scripts import ScriptMaker
 
 WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+SYSTEM: Literal["windows", "linux", "macos"] = "windows" if sys.platform == "win32" else "macos" if sys.platform == "darwin" else "linux"
+PROGRAMS = {r".local\bin\legion.exe", "~/.local/bin/legion"}
+NATIVE_PROGRAM = r".local\bin\legion.exe" if SYSTEM == "windows" else "~/.local/bin/legion"
 FIXED = [
     "BatchMode=yes",
     "StrictHostKeyChecking=yes",
@@ -44,6 +47,17 @@ OMITTED_WHEN_NONE = ("controlpath", "remotecommand")
 ECHO_LEGION = "import json, sys\nprint(json.dumps(sys.argv[1:]))\n"
 REJECTED = 2
 FAILURE_LOG = "failure.txt"
+
+
+def seed_worker_identity(home: Path) -> str:
+    identity = "1" * 32
+    path = home / ".legion/run/remote/identity"
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with path.open("xb") as file:
+        file.write(f"{identity}\n".encode("ascii"))
+    if sys.platform != "win32":
+        path.chmod(0o600)
+    return identity
 
 
 def sshd_environment(home: Path, bin: Path, system_temp: str) -> dict[str, str]:
@@ -117,16 +131,24 @@ def main(state: Path, args: list[str]) -> int:
     if args[:separator] != expected_options(interactive):
         return reject(state, "fake ssh: unexpected options")
     alias, *words = args[separator + 1 :]
-    # `legion _remote` are the two fixed words; the alias, the verb and every operand are plain words.
-    if words[:2] != ["legion", "_remote"] or not all(WORD.fullmatch(word) for word in [alias, *words[2:]]):
-        return reject(state, "fake ssh: operand is not a plain word")
-    verb = words[2]
     if (state / f"untrusted-{alias}").exists():
         print("Host key verification failed.", file=sys.stderr)
         return 255
     if (state / f"down-{alias}").exists():
         print(f"ssh: connect to host {alias} port 22: Connection refused", file=sys.stderr)
         return 255
+    if words == [r"""printf 'legion-os %s\n' "$(uname -s)"; git --version"""]:
+        if SYSTEM == "windows":
+            return 1
+        print("legion-os Darwin" if SYSTEM == "macos" else "legion-os Linux")
+        print("git version 2.43.0")
+        return 0
+    if words == ["cmd", "/c", "ver"] and SYSTEM == "windows":
+        print("Microsoft Windows [Version 10.0.22631.1234]")
+        return 0
+    if len(words) < 3 or words[0] not in PROGRAMS or words[1] != "_remote" or not all(WORD.fullmatch(word) for word in [alias, *words[2:]]):
+        return reject(state, "fake ssh: operand is not a plain word")
+    verb = words[2]
     if (state / f"drop-request-{verb}").exists():
         return 255
     extra = state / f"stderr-{alias}.txt"
@@ -136,7 +158,7 @@ def main(state: Path, args: list[str]) -> int:
     home = state / "workers" / alias / "home"
     env = sshd_environment(home, home.parent / "bin", (state / "system-temp").read_text(encoding="utf-8"))
     drop_reply = (state / f"drop-reply-{verb}").exists()
-    code = run_line(words, home, env, drop_reply=drop_reply)
+    code = run_line([NATIVE_PROGRAM, *words[1:]], home, env, drop_reply=drop_reply)
     if drop_reply:
         return 255
     if verb == "result" and (extra_size := state / "extra-result-bytes").exists():
@@ -184,7 +206,7 @@ except Exception:
             shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
 
     def add(self, alias: str, *, config: tuple[str, ...] = (), legion: str | None = ECHO_LEGION, path: tuple[Path, ...] = ()) -> Path:
-        # The worker's `legion` runs this Python script with the verb and operands; None leaves it off the PATH.
+        # The fixed worker program runs this script with the verb and operands. None leaves it absent.
         folder = self.state / "workers" / alias
         (folder / "home").mkdir(parents=True)
         (folder / "bin").mkdir()
@@ -193,13 +215,15 @@ except Exception:
         if config:
             self.configure(alias, *config)
         if legion is not None:
+            bin_dir = folder / "home/.local/bin"
+            bin_dir.mkdir(parents=True)
             script = folder / "legion.py"
             script.write_text(legion, encoding="utf-8")
             argv = [sys.executable, str(script)]
             if sys.platform == "win32":
-                (folder / "bin" / "legion.cmd").write_text("@echo off\r\n" + subprocess.list2cmdline(argv) + " %*\r\nexit /b %ERRORLEVEL%\r\n", encoding="utf-8")
+                windows_executable(bin_dir / "legion.exe", argv)
             else:
-                program = folder / "bin" / "legion"
+                program = bin_dir / "legion"
                 program.write_text(f'#!/bin/sh\nexec {shlex.join(argv)} "$@"\n', encoding="utf-8")
                 program.chmod(program.stat().st_mode | stat.S_IXUSR)
         return folder / "home"

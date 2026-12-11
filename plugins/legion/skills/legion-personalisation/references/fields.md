@@ -39,4 +39,4 @@ Create a local account with `legion account add <tool>`. It gets a fresh folder 
 
 Each local account needs a registered marketplace and an enabled legion plugin in its recorded config folder. Setup repairs a missing registration or disabled plugin. Use the update flow to change versions. Explain the install and get the owner's yes. Reuse approval already given. Expand `~/` against the chosen home. Use `legion setup` and `legion account add` after the owner approves installing a missing CLI or legion. Report setup as incomplete if installation fails or is declined.
 
-For an SSH account, follow the [remote account commands](../../../../../docs/reference.md#remote-workers). The owner signs in with `legion account signin <id>`. If the account record is missing on the worker, repeat `legion account add <tool> <id> --remote <alias> --yes` to recreate it once its default folder is free.
+For an SSH account, follow the [remote account commands](create.md#ssh-worker-accounts) and the [Remote workers checklist](../../../../../docs/reference.md#remote-workers).

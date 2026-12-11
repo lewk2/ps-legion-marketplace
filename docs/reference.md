@@ -111,7 +111,7 @@ For optional prerequisite hints, use `legion tool install --tool <helper-id>`. A
 
 ### Manual CLI installation
 
-Run these in the selected account's environment. Setup normally installs legion before login. The linked tool guides cover account selection and hook approval.
+Run these in the selected account: `legion run --account <id> -- <arguments after the tool name>` ([details](#run-an-accounts-tool-directly)). Setup normally installs legion before login. The linked tool guides cover account selection and hook approval.
 
 #### Claude Code
 
@@ -217,7 +217,7 @@ Run `legion status`. It reads local plugin versions from disk without launching 
 
 - **`accounts` and `outlanders`.** A remote row includes the worker, for example `claude-remote  claude  worker build-box`. The separate outlanders heading appears when a stock command is available.
 - **Guardians and channels.** Status lists valid Guardians, where each awake Guardian is registered, and this repository's assignment (`none` if missing). JSON and MCP include `outlanders`, `guardians` and `repository.guardian`. JSON flags settings with account-bound channel rows as `outdated`.
-- **Repository and work.** Status includes knowledge, strategy, active dispatches and finished runs still open. Dispatch rows show ID, task title, account, mode, state, start time and report path. With none, text omits the section and JSON returns `dispatches: []`.
+- **Repository and work.** Status includes knowledge, strategy, active dispatches and finished runs still open. Dispatch rows show ID, task title, account, mode, state, start time and report path. With no open runs, text omits the section and JSON returns `dispatches: []`. JSON dispatch rows also show `intent`, with `null` for older runs. In JSON, `recent_dispatches` lists up to 20 closed runs for this repository that ended in the last 24 hours. It shows the same fields plus the UTC end time (`ended`), newest first.
 
 Before setup, outside an orchestrated repository with no stock CLI on PATH, status prints
 
@@ -269,11 +269,29 @@ Run `legion help` for the full list.
 | `legion account rename <id> <new-id>` | Rename an account and keep its folder. |
 | `legion account remove <id>` | Remove an account and keep its folder. |
 
+#### Run an account's tool directly
+
+`legion run --account <id> -- <tool arguments>` runs the account's own CLI with that account's folder, so what you do there (a sign-in, a plugin install, a setting) changes that account only. Put `--` before the tool's arguments.
+
+- Without arguments after `--`, it starts the tool interactively in the current folder. Resume the session of a Foundry-backed Copilot account this way.
+- Only accounts on this machine run. An SSH or container account is refused with a message naming where it runs, and nothing starts.
+- A missing CLI stops with the `legion tool install` hint; an unknown id exits 1.
+
+```text
+legion run --account claude-a --
+legion run --account copilot-a -- plugin marketplace add <owner>/<marketplace>
+legion run --account copilot-a -- plugin install <plugin>@<marketplace>
+```
+
+The first line starts the account's tool. The next two add a marketplace and install a plugin into that one account. Claude uses the same `plugin marketplace add` and `plugin install`. Codex uses `plugin marketplace add` and `plugin add <plugin>@<marketplace>`, then start `legion run --account codex-a --` and trust the plugin's hooks with `/hooks`.
+
+A plugin added this way belongs to that account only. `legion update` updates only Legion's own plugin and the wiki plugin; update any other plugin with the tool's own commands through `legion run`.
+
 #### Enroll a worker or inspect an environment
 
 | Command | What it does |
 | --- | --- |
-| `legion remote setup <alias> [--yes]` | Check the SSH connection and enroll the worker with approval. |
+| `legion remote deploy <alias> [--tool claude\|codex] [--ref main] [--yes]` | Preview and prepare or update an SSH worker. |
 | `legion remote remove <alias>` | Forget the enrollment after removing its accounts. |
 | `legion container lock <name> [--build-secret NAME]... [--runtime-secret NAME]...` | Approve a [named container base](#named-container-base) in an interactive owner terminal. |
 | `legion container info [<name>]` | Inspect sources, approval, local images per tool and matching accounts. |
@@ -325,7 +343,7 @@ The [launcher guide](../plugins/legion/skills/legion-personalisation/references/
 
 ##### Submit or recover a request
 
-1. Hold the repository lease and call MCP `dispatch` with one `request` naming the account, repository, worktree, instruction and report paths, and a dispatch ID. Codex supplies its thread ID in the MCP metadata.
+1. Hold the repository lease and call MCP `dispatch` with one `request` naming the account, repository, worktree, instruction and report paths, a dispatch ID, and an `intent`. Write one or two plain sentences on why the run is needed and what it changes, using 1–200 characters on one line. Legion keeps the intent for status and gives the member the brief. Codex supplies its thread ID in the MCP metadata.
 2. Read the receipt for the runner PID (when available), evidence paths and repository runs that need a wait or collection. A failed attention check reports its error. A refused dispatch returns the reason.
 3. The runner continues after MCP stdin closes. After cancellation or disconnection, repeat the same ID and inputs to recover the receipt. If the earlier record has no worker, settle any outstanding result with `legion collect <id>` and use a fresh dispatch ID for a repeat or resume.
 
@@ -396,6 +414,8 @@ When planning or closing a goal or milestone, a read-only member checks every op
 Strategy writes create, edit, move, reorder or close work. Picking up a parked request creates linked work and closes the original in one commit. If you see `changed since you read it; read it again`, refresh before retrying. [MCP action guide](../plugins/legion/skills/legion-overseer/references/read-tools.md#strategy)
 
 **Create.** Supply the owner's shaped words as `intent`. The item and its editable Markdown companion commit together. The companion quotes the intent, followed by `item.reason` for a backlog item or `why` for a goal or milestone when supplied. Tasks have no companion.
+
+**Milestone stage.** Read the stage with `legion goals list --json` or `legion goals show <id-or-title-part> --json`. On entering a stage, use `goals_write` with action `set` and `target.kind` set to `milestone`. Send the full milestone at its read revision with `stage` set to a name from the [milestone flow](../plugins/legion/skills/legion-overseer/references/milestone-flow.md). Waiting and paused milestones retain their stage. Planned, done and dropped milestones have none.
 
 **Move.** For `goals_write move`, keep the current parent in `item.goalId` and set the destination in `target.goalId`. Add a new goal first if extracting a milestone. The milestone leaves its old order and enters the destination unordered. It keeps its task order. Parent IDs and revisions update, while milestone and task IDs stay fixed.
 
@@ -632,14 +652,27 @@ Each dispatch uses the full image ID recorded at admission. If that image disapp
 
 ## Remote workers
 
-Use a dedicated, trusted, unelevated Windows, Linux or macOS login for Claude Code or Codex. A remote member can access the worker login's tools, files, keys, account folders and other runs. Send only code and attachments suitable for that login.
+Use a dedicated, trusted standard login for Claude Code or Codex. One Legion host and one SSH alias manage each worker login. A remote member can reach the worker login's tools, files, keys, account folders and other runs. Send only code and attachments suitable for that login.
 
 ### Set up a worker
 
-1. Configure an OpenSSH `Host <worker>` alias. Run `ssh <worker>` yourself and verify the host key fingerprint with a trusted source. Verify changed keys yourself before retrying. Legion uses strict checking and disables key updates.
-2. Install Legion, Git and the stock account tool as the dedicated login. Verify that non-interactive SSH finds `legion` on PATH. Both sides must support exchange protocol 3. Their Legion versions can differ.
-3. Run `legion account add <tool> [<id>] --remote <alias>` with the exact configured alias, even one named `local` or `container`. First use previews enrollment and creation or adoption of the stock account. Approve once and run the printed sign-in command. The account folder stays on the worker.
-4. For advance enrollment, or an older protocol-3 worker that needs enrollment before account preview, run `legion remote setup <alias>` first. Both setup and add require an unelevated login and verify recorded worker identity on reuse.
+1. Prepare the worker once as its administrator. Create a dedicated standard login for Legion and enable SSH for it.
+   - **Windows.** Enable OpenSSH Server, start `sshd`, set it to start automatically and allow inbound SSH in the firewall. [Windows OpenSSH setup](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse)
+   - **Ubuntu.** Run `sudo apt install openssh-server git curl` and make sure SSH is reachable. [Ubuntu OpenSSH setup](https://ubuntu.com/server/docs/how-to/security/openssh-server/)
+   - **macOS.** In System Settings, open General, then Sharing. Turn on Remote Login and allow the dedicated login. Install Git with `xcode-select --install` if needed. [macOS Remote Login](https://support.apple.com/guide/mac-help/allow-a-remote-computer-to-access-your-mac-mchlp1066/mac)
+2. Use an SSH key on this machine or create one with `ssh-keygen -t ed25519`. Authorize its public key in `.ssh/authorized_keys` under the worker login's home. Keep the private key on this machine. Keep SSH startup files silent for non-interactive connections. Ubuntu and macOS need `bash` and `curl` available to the login.
+3. On this machine, add a `Host build-box` entry to your OpenSSH config with the worker's `HostName` and the dedicated `User`. Set `IdentityFile` if you use a separate key. Connect yourself with `ssh build-box`. Compare the server's host key fingerprint with one you get directly from the worker or its administrator before accepting it. Make sure key authentication works without a password prompt for the worker login.
+4. Run `legion account add claude --remote build-box`, or use `codex` in place of `claude`. Use the exact SSH alias. Review the plan and answer `y` once. That approval covers preparation, enrollment and creating or adopting the account with its Legion plugin. On a fresh login, Legion checks for administrator rights when applying the plan and refuses before writing anything on the worker. Run the printed `legion account signin <id>` command. It signs you in on the worker. Dispatch and collect a first task to check the account from a fresh SSH session.
+
+Legion prepares the worker with the standard login's rights. It puts uv and the Legion command in `~/.local/bin` and uses uv to install Python if needed. On Windows it installs MinGit under `~/.legion/tools/git` if Git is missing. Legion uses the official Claude Code or Codex installer and puts the account profile and its Legion plugin under `~/.legion/agents/<id>`. The tools also write their own files elsewhere in the login's home.
+
+Codex uses device authorization and stores its login in the worker profile. Legion configures a missing or empty Codex configuration for file storage. If the configuration already has content, set `cli_auth_credentials_store = "file"` at the top level before adding the account or signing in.
+
+### Update or retry
+
+Settle open and uncollected runs first. For an abandoned run, delete its folder under `~/.legion/run/remote` on the worker once nothing runs there. Run `legion remote deploy build-box` and approve its plan once. It refreshes Legion and the account plugins and reruns the installers for the tools used by this machine's accounts on the worker. The result shows version changes or reports that the worker is current. Use the same command to prepare a worker ahead of time. The default track is release. Pass `--ref main` for the main track or add `--tool claude` or `--tool codex` to include a tool explicitly. Deploy pauses new dispatches on this machine while it applies.
+
+If the connection drops during preparation, the worker may still be finishing. Wait a few minutes, then run the same command to get a fresh plan and approve it again. A repeat of an add with no account ID looks for the account already registered on the worker and offers to finish it if its ID is available on this machine. If only sign-in was interrupted, repeat `legion account signin <id>`. If the first task is still awaiting collection, use `legion collect <id>` with the run ID.
 
 #### Resolve an SSH configuration refusal
 
@@ -653,7 +686,7 @@ Legion checks effective configuration with `ssh -G` after applying its fixed opt
 
 When you remove a remote account, settle its runs first, then run `legion account remove <id>`. Its folder stays on the worker. If the worker refuses removal, Legion keeps the host record. If the connection fails, Legion can remove the host record and ask you to remove the account on the worker yourself. To rename a remote account, remove it and add it with the desired ID.
 
-To replace a worker enrollment, remove its accounts, run `legion remote remove <alias>` to forget it in the host settings, then enroll it again. Legion refuses an alias that reaches a different enrolled identity. Remote accounts run members only. Host setup and update skip them.
+After removing the accounts, run `legion remote remove build-box` to forget the enrollment on this machine. This leaves the worker files and identity in place. Before adding that login again, even from this machine with the same alias, delete `~/.legion/run/remote/identity` on the worker once no Legion host or alias is using it. If an alias reaches a different machine or login, settle its runs and replace the enrollment. Host setup and update skip remote accounts.
 
 ### Run and check progress
 
@@ -736,7 +769,7 @@ Private keeps these files in the inner `.legion/.git`, with an outer ignore loca
 | Overseer handoff | `<repo>/.legion/state/handoff.md` |
 | Strategy and receipts | `<repo>/.legion/state/goals/`, `backlog/`, `history/` |
 
-Setup seeds the handoff with LF endings. The [handoff template](../plugins/legion/skills/legion-overseer/references/handoff-template.md) records branch and base, milestone stage, current activity, running workers, next action, decisions and settled outcomes.
+Setup seeds the handoff with LF endings. It records branch and base, current activity, running workers, next action, decisions and evidence.
 
 Each strategy item is a JSON file. Goals, milestones and backlog items have editable Markdown companions. Sibling order is in `order.json`. Closed work leaves a receipt in strategy history (`history/goals-<year>.md`, `history/backlog-<year>.md`). See [strategy commands and tools](#strategy-commands-and-tools) to find it.
 

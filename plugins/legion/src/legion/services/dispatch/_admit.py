@@ -43,6 +43,7 @@ from legion.core._settings_models import (
     Agent,
     Placement,
     ResolvedWorker,
+    WorkerSystem,
     container_name,
     resolve_worker,
 )
@@ -66,12 +67,19 @@ from legion.services.dispatch._journal import DispatchError
 from legion.services.dispatch._security import SecurityError
 from legion.services.repository import _lease
 from legion.services.runs._entry import RunLayout, RunRefusalError, run_layout
+from legion.services.workers._setup import DIFFERENT_MACHINE, read_hello
+from legion.services.workers._ssh import FAILURES, require_system
 
 
 DispatchId = Annotated[str, Field(pattern=f"^{NAME_PATTERN}$", max_length=64)]
 AccountName = Annotated[str, Field(pattern=f"^{NAME_PATTERN}$")]
 ExpectedMinutes = Annotated[int, Field(gt=0)]
-TaskTitle = Annotated[str, Field(pattern=r"^[^\r\n]+$")]
+ONE_LINE_PATTERN = r"^[^\r\n]+$"
+TaskTitle = Annotated[str, Field(pattern=ONE_LINE_PATTERN)]
+Intent = Annotated[
+    str,
+    Field(max_length=200, pattern=ONE_LINE_PATTERN, description="One or two plain sentences on why the run is needed and what it changes."),
+]
 REMOTE_ADMISSION_SECONDS = 30
 
 
@@ -83,6 +91,7 @@ class Request(BaseModel):
     report: Path
     repo: Path
     worktree: Path
+    intent: Intent
     model: str | None = None
     commit: str | None = None
     resume: DispatchId | None = None
@@ -125,6 +134,7 @@ class _RemoteRun:
     layout: RunLayout
     identity: str
     root: str
+    system: WorkerSystem
 
 
 class _RefusalError(DispatchError):
@@ -504,7 +514,7 @@ def _reserve_and_spawn(
             runtime_secrets=list(container.runtime_secrets),
         )
     if remote is not None:
-        launch.update(identity=remote.identity, root=remote.root)
+        launch.update(identity=remote.identity, root=remote.root, os=remote.system)
     if request.commit != commit:
         launch["requested_commit"] = request.commit
     launch.update(snapshot.metadata)
@@ -522,6 +532,7 @@ def _reserve_and_spawn(
             worktree_key=key,
             brief=str(request.brief),
             task=request.task,
+            intent=request.intent,
             report=str(report),
             stdout=str(stdout),
             log=str(log),
@@ -607,23 +618,17 @@ def _preflight_contained(home: Path, request: Request, agent: Agent, selector: s
 
 
 def _worker_changed(worker: str) -> _RefusalError:
-    return _RefusalError(f"worker {worker} now reaches a different machine or login; settle its runs, then legion remote remove {worker} and set it up again. Dispatch again when it is fixed.")
+    return _RefusalError(DIFFERENT_MACHINE.format(w=worker) + " Dispatch again when it is fixed.")
 
 
-def _remote_reply(worker: str, verb: str, *operands: str, deadline: float) -> dict[str, object]:
+def _remote_reply(worker: str, system: WorkerSystem, verb: str, *operands: str, deadline: float) -> dict[str, object]:
     try:
-        reply = workers.run(worker, verb, str(_exchange_archive.EXCHANGE_PROTOCOL), *operands, timeout=REMOTE_ADMISSION_SECONDS, deadline=deadline)
+        reply = workers.run(worker, system, verb, str(_exchange_archive.EXCHANGE_PROTOCOL), *operands, timeout=REMOTE_ADMISSION_SECONDS, deadline=deadline)
     except workers.WorkerError as error:
         raise _RefusalError(f"{error} Dispatch again when it is fixed.") from None
     hint = "Dispatch again when it is fixed."
     if reply.failure:
-        detail = {
-            "host key not trusted": f"the host key is not trusted; check it yourself with ssh {worker}, then run this again.",
-            "cannot connect": f"cannot connect over ssh; check Host {worker} in your SSH config.",
-            "legion not found": "Legion is not on the PATH of SSH sessions there; install it for this login and run this again.",
-            "ssh failed": "ssh failed.",
-        }[reply.failure]
-        raise _RefusalError(f"worker {worker}: {detail} {hint}")
+        raise _RefusalError(f"{FAILURES[reply.failure].format(w=worker)} {hint}")
     if reply.code:
         line = reply.out.rstrip(b"\r\n")
         if line == b"worker identity does not match":
@@ -637,7 +642,7 @@ def _remote_reply(worker: str, verb: str, *operands: str, deadline: float) -> di
             detail = line.decode("ascii")
         raise _RefusalError(f"worker {worker}: {detail} {hint}")
     try:
-        data = json.loads(reply.out)
+        data = read_hello(reply.out) if verb == "hello" else json.loads(reply.out)
     except ValueError:
         data = None
     if not isinstance(data, dict):
@@ -645,23 +650,29 @@ def _remote_reply(worker: str, verb: str, *operands: str, deadline: float) -> di
     return data
 
 
-def _preflight_remote(agent: Agent, worker: str, identity: str, token: str) -> _RemoteRun:
+def _preflight_remote(agent: Agent, worker: str, identity: str, system: WorkerSystem | None, token: str) -> _RemoteRun:
+    try:
+        system = require_system(worker, system)
+    except workers.WorkerError as error:
+        raise _RefusalError(str(error)) from None
     deadline = time.monotonic() + REMOTE_ADMISSION_SECONDS
-    hello = _remote_reply(worker, "hello", deadline=deadline)
+    hello = _remote_reply(worker, system, "hello", deadline=deadline)
     if hello.get("identity") != identity:
         raise _worker_changed(worker)
     os_name, root = hello.get("os"), hello.get("root")
     if os_name not in ("windows", "linux", "macos"):
         raise _RefusalError(f"worker {worker}: the worker operating system is not supported. Dispatch again when it is fixed.")
+    if os_name != system:
+        raise _worker_changed(worker)
     if hello.get("protocol") != _exchange_archive.EXCHANGE_PROTOCOL or not isinstance(root, str) or not root.isprintable():
         raise _RefusalError(f"worker {worker}: invalid hello reply. Dispatch again when it is fixed.")
     path = PureWindowsPath(root) if os_name == "windows" else PurePosixPath(root)
     if not path.is_absolute() or ".." in path.parts:
         raise _RefusalError(f"worker {worker}: invalid hello reply. Dispatch again when it is fixed.")
-    account = _remote_reply(worker, "account", identity, agent.id, deadline=deadline)
+    account = _remote_reply(worker, system, "account", identity, agent.id, deadline=deadline)
     if account.get("state") != "ok" or account.get("tool") != agent.tool:
         raise _RefusalError(f"account {agent.id} on {worker} is not ready; run legion account add {agent.tool} {agent.id} --remote {worker}.")
-    return _RemoteRun(run_layout(path, token), identity, root)
+    return _RemoteRun(run_layout(path, token), identity, root, system)
 
 
 def start(home: Path, request: Request, *, codex_thread: str | None, copy_progress: Callable[[str], None] | None = None) -> Receipt:
@@ -715,7 +726,7 @@ def _admit(home: Path, request: Request, *, codex_thread: str | None, copy_progr
                     if destination == "ssh":
                         assert worker.alias is not None
                         assert worker.identity is not None
-                        remote = _preflight_remote(agent, worker.alias, worker.identity, token)
+                        remote = _preflight_remote(agent, worker.alias, worker.identity, worker.system, token)
                         _check_resume(home, request, session, worker, bound_account, remote)
                         layout = remote.layout
                     else:

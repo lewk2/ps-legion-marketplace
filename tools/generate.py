@@ -108,7 +108,7 @@ def render_tools_index(skills: Path) -> str:
 
 
 @click.command()
-@click.option("--check", is_flag=True, help="Check the tools index without writing files.")
+@click.option("--check", is_flag=True, help="Check the tools index and bootstrap copies without writing files.")
 def main(check: bool) -> None:
     try:
         content = render_tools_index(PLUGIN_ROOT / "skills").encode("utf-8")
@@ -116,6 +116,16 @@ def main(check: bool) -> None:
         current = index.is_file() and index.read_bytes() == content
         if check and not current:
             raise click.ClickException("tools index is missing or out of date. Run tools/generate.py.")
+        for name in ("install.sh", "install.ps1"):
+            source = PLUGIN_ROOT.parents[1] / name
+            copy = PLUGIN_ROOT / "bootstrap" / name
+            script = source.read_text(encoding="utf-8")
+            if copy.is_file() and copy.read_text(encoding="utf-8") == script:
+                continue
+            if check:
+                raise click.ClickException(f"bootstrap copy {name} is missing or out of date. Run tools/generate.py.")
+            atomic_write_bytes(copy, script.encode("utf-8"), keep_mode=False, add_mode=0o644)
+            click.echo(f"updated: bootstrap copy {name}")
         if not check:
             _schemas.main(PLUGIN_ROOT / "schemas")
             if not current:

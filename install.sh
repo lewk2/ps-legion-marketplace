@@ -1,9 +1,61 @@
 #!/bin/sh
 # POSIX entry point: obtain uv, then call the selected Python legion command.
 # Hand-built, reason: this runs before uv and Python exist, so it cannot use any Python library; it stays small on purpose.
-set -eu
-
 fail() { printf '%s\n' "$*" >&2; exit 1; }
+
+step() { printf 'legion-step %s %s\n' "$1" "$2"; }
+
+# Read exactly the format used by Legion, including the final newline.
+matching_identity() {
+    [ ! -L "$identity_file" ] && [ -f "$identity_file" ] &&
+        [ "$(wc -c < "$identity_file")" -eq 33 ] &&
+        IFS= read -r existing < "$identity_file" && [ "$existing" = "$worker_id" ]
+}
+
+check_worker_identity() {
+    if [ -e "$identity_file" ] || [ -L "$identity_file" ]; then
+        matching_identity || return 1
+    else
+        [ "$identity_mode" = enroll ] || return 1
+    fi
+}
+
+prepare_worker() {
+    case "$worker_id" in *[!0123456789abcdef]*) step guard refused; return 1 ;; esac
+    [ "${#worker_id}" -eq 32 ] || { step guard refused; return 1; }
+    [ "$(id -u)" -gt 0 ] || { step admin refused; return 1; }
+    case "$identity_mode" in enroll|verify) ;; *) step guard refused; return 1 ;; esac
+    git --version >/dev/null 2>&1 || { step git missing; return 1; }
+    step git ready
+    remote=$HOME/.legion/run/remote
+    identity_file=$remote/identity
+    check_worker_identity || { step identity refused; return 1; }
+    if [ -d "$remote" ] && { [ ! -r "$remote" ] || [ ! -x "$remote" ]; }; then
+        step runs refused
+        return 1
+    fi
+    for folder in "$remote"/*; do
+        [ -d "$folder" ] || continue
+        name=${folder##*/}
+        [ "${#name}" -eq 32 ] || continue
+        case "$name" in *[!0123456789abcdefABCDEF]*) continue ;; esac
+        step runs refused
+        return 1
+    done
+    command -v curl >/dev/null 2>&1 || { step curl missing; fail 'curl is required.'; }
+    if [ "$identity_mode" = enroll ] && [ ! -e "$identity_file" ]; then
+        if ! (umask 077; mkdir -p "$remote" && set -C && printf '%s\n' "$worker_id" > "$identity_file") 2>/dev/null; then
+            matching_identity || { step identity refused; return 1; }
+        fi
+    fi
+    step guard ready
+}
+
+finish_install() {
+    status=$?
+    if [ -n "$temporary" ]; then rm -rf "$temporary"; fi
+    if [ "$status" -ne 0 ] && [ -n "$worker_step" ]; then step "$worker_step" failed; fi
+}
 
 # Every download, and every redirect it follows, must be HTTPS.
 fetch() { curl --proto '=https' --proto-redir '=https' -fsSL "$@"; }
@@ -24,6 +76,12 @@ confirm() {
 
 # uv is found on PATH, or in the folder its own installer uses.
 find_uv() {
+    if [ "$worker" = 1 ]; then
+        uv=
+        if [ -x "$UV_INSTALL_DIR/uv" ]; then uv=$UV_INSTALL_DIR/uv; fi
+        [ -n "$uv" ]
+        return
+    fi
     uv=$(command -v uv || :)
     if [ -z "$uv" ]; then
         for folder in "${UV_INSTALL_DIR:-}" "${XDG_BIN_HOME:-}" "$HOME/.local/bin"; do
@@ -78,6 +136,7 @@ install_uv() {
 
 main() {
     yes=0; dry_run=0; cleanup=0; update=0; purge=0; ref=stable; source=
+    worker=0; worker_id=; identity_mode=; tools=; temporary=; worker_step=
     while [ "$#" -gt 0 ]; do
         option=$1
         shift
@@ -90,13 +149,34 @@ main() {
                 source=$1
                 shift ;;
             --update) update=1 ;;
+            --worker) worker=1; worker_id=${1-}; [ "$#" = 0 ] || shift ;;
+            --identity) identity_mode=${1-}; [ "$#" = 0 ] || shift ;;
+            --tool)
+                case "${1-}" in
+                    claude|codex) tools="$tools $1"; shift ;;
+                    *) step guard refused; return 1 ;;
+                esac ;;
             --uninstall) cleanup=1 ;;
             --purge) cleanup=1; purge=1 ;;
             *) fail "Unknown option: $option" ;;
         esac
     done
 
-    if [ "$cleanup" = 1 ]; then
+    if [ "$worker" = 1 ]; then
+        case "$HOME" in /*) ;; *) step guard refused; return 1 ;; esac
+        [ "$cleanup$update$dry_run" = 000 ] && [ -z "$source" ] || { step guard refused; return 1; }
+        prepare_worker
+        UV_INSTALL_DIR=$HOME/.local/bin; UV_TOOL_BIN_DIR=$UV_INSTALL_DIR
+        export UV_INSTALL_DIR UV_TOOL_BIN_DIR
+        unset XDG_BIN_HOME
+        # Tool values were checked above and contain no shell metacharacters or spaces.
+        set -- _worker-apply $tools
+        [ "$ref" = stable ] || set -- "$@" --ref main
+        worker_step=uv
+        trap finish_install 0
+    elif [ -n "$identity_mode$tools" ]; then
+        fail 'Worker options require --worker.'
+    elif [ "$cleanup" = 1 ]; then
         [ "$update" = 0 ] || fail 'Choose either --update or --uninstall/--purge.'
         set -- uninstall
         [ "$purge" = 0 ] || set -- "$@" --purge
@@ -106,15 +186,20 @@ main() {
         [ "$ref" = stable ] || set -- "$@" --ref main
         [ -z "$source" ] || set -- "$@" --source "$source"
     fi
-    [ "$dry_run" = 0 ] || set -- "$@" --dry-run
-    [ "$yes" = 0 ] || set -- "$@" --yes
+    if [ "$worker" = 0 ]; then
+        [ "$dry_run" = 0 ] || set -- "$@" --dry-run
+        [ "$yes" = 0 ] || set -- "$@" --yes
+    fi
 
-    command -v curl >/dev/null 2>&1 || fail 'curl is required.'
-    case "$HOME" in /*) ;; *) fail 'HOME must be an absolute path.' ;; esac
+    if [ "$worker" = 0 ]; then
+        command -v curl >/dev/null 2>&1 || fail 'curl is required.'
+        case "$HOME" in /*) ;; *) fail 'HOME must be an absolute path.' ;; esac
+    fi
 
     if find_uv; then
-        printf '%s\n' 'skip: uv (already done)'
-    else
+        if [ "$worker" = 1 ]; then step uv skip
+        else printf '%s\n' 'skip: uv (already done)'; fi
+    elif [ "$worker" = 0 ]; then
         printf '%s\n' 'uv is missing.'
         if [ "$cleanup" = 1 ]; then
             printf '%s\n' 'Use temporary uv: download the latest official uv release, verified with its SHA-256 digest, outside the home for cleanup.'
@@ -128,27 +213,35 @@ main() {
     # In the system temp folder, outside .legion, so a purge can delete .legion while this is in use.
     temporary=$(mktemp -d "${TMPDIR:-/tmp}/legion-install.XXXXXX")
     # mktemp supplies the exact directory; never delete a caller path.
-    trap 'rm -rf "$temporary"' 0
+    trap finish_install 0
     trap 'exit 1' 1 2 3 15
 
     if [ -z "$uv" ]; then
         install_uv
         [ "$cleanup" = 1 ] || find_uv || fail 'uv was installed but could not be found; open a new terminal and run the bootstrap again.'
+        [ "$worker" = 0 ] || step uv installed
     fi
     PATH=$(dirname "$uv"):$PATH
     export PATH
 
     # Previews never let uv download Python; an ordinary run asks first.
-    if ! "$uv" python find '>=3.12.4' >/dev/null 2>&1; then
+    if [ "$worker" = 1 ]; then
+        worker_step=python
+        if ! "$uv" python find '>=3.12.4' </dev/null >/dev/null 2>&1; then
+            "$uv" python install '>=3.12.4' </dev/null
+        fi
+        step python ready
+        worker_step=legion
+    elif ! "$uv" python find '>=3.12.4' >/dev/null 2>&1; then
         printf '%s\n' 'Legion needs Python 3.12.4 or newer. uv can download it.'
         [ "$dry_run" = 0 ] || return 0
         confirm 'Download Python with uv now?' || return 0
     fi
 
-    [ "$dry_run" = 1 ] || printf '%s\n' 'Preparing legion (first run can take a minute)...'
+    [ "$worker$dry_run" != 00 ] || printf '%s\n' 'Preparing legion (first run can take a minute)...'
     # The plugin folder that holds the Python project: this checkout, or the archive from the fixed legion repository.
     project=
-    if [ -f "$0" ]; then
+    if [ "$worker" = 0 ] && [ -f "$0" ]; then
         folder=$(CDPATH= cd -P "$(dirname "$0")" && pwd)
         if [ -f "$folder/plugins/legion/pyproject.toml" ]; then project=$folder/plugins/legion; fi
     fi
@@ -168,10 +261,18 @@ main() {
     export UV_PROJECT_ENVIRONMENT
     # The one-line command consumes stdin; the installer's questions come from the terminal.
     status=0
-    if ( : </dev/tty ) 2>/dev/null; then
+    if [ "$worker" = 1 ]; then
+        "$uv" run --project "$project" --frozen --quiet legion --home "$HOME" "$@" </dev/null
+        step legion installed
+        printf 'legion-deploy done\n'
+    elif ( : </dev/tty ) 2>/dev/null; then
         "$uv" run --project "$project" --frozen --quiet legion --home "$HOME" "$@" </dev/tty || status=$?
     else "$uv" run --project "$project" --frozen --quiet legion --home "$HOME" "$@" || status=$?; fi
     return "$status"
 }
 
-main "$@"
+# Keep the final brace as the last byte so a partial payload cannot call main.
+{
+    set -eu
+    main "$@"
+}

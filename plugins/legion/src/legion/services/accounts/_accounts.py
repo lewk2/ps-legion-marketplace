@@ -4,7 +4,7 @@ import os
 import re
 from collections.abc import Callable
 from pathlib import Path
-from typing import Optional
+from typing import TYPE_CHECKING, Optional
 
 from legion.core import _settings_io
 from legion.core._apply import Plan, Say, Step
@@ -20,6 +20,7 @@ from legion.core._settings_models import (
     PersonalisationSettings,
     ToolDescriptor,
     Worker,
+    WorkerSystem,
     resolve_worker,
     ssh_selector,
 )
@@ -27,8 +28,15 @@ from legion.core._validate import load_descriptors, settings_issues
 from legion.services.foundry import RECIPES, _discovery, recipe
 from legion.services.workers import UNENROLLED, WorkerError, _setup
 
+if TYPE_CHECKING:
+    from legion.services.workers._deploy import Target
+
 
 class AccountError(Exception):
+    pass
+
+
+class RemoteProvisionError(AccountError):
     pass
 
 
@@ -143,8 +151,8 @@ def record_profile(home: Path, agent: Agent, expected: Agent | None, before_reco
             after_record()
 
 
-def _remote_account_state(alias: str, identity: str | None, name: str, tool: str) -> str:
-    reply = _setup.ask_json(alias, "account", identity or UNENROLLED, name)
+def _remote_account_state(alias: str, system: WorkerSystem, identity: str | None, name: str, tool: str) -> str:
+    reply = _setup.ask_json(alias, system, "account", identity or UNENROLLED, name)
     state = reply.get("state")
     worker_tool = reply.get("tool")
     if state == "absent":
@@ -156,14 +164,7 @@ def _remote_account_state(alias: str, identity: str | None, name: str, tool: str
     raise WorkerError(f"worker {alias}: the worker gave an answer this Legion does not understand.")
 
 
-def _remote_id_is_occupied(alias: str, identity: str | None, name: str, tool: str) -> bool:
-    try:
-        return _remote_account_state(alias, identity, name, tool) != "absent"
-    except _setup.WorkerProgramMissingError:
-        return True  # Only a recorded account can require a program during this lookup.
-
-
-def _ssh_add_target(settings: PersonalisationSettings, account: str | None, tool: str, alias: str) -> Agent | None:
+def ssh_add_target(settings: PersonalisationSettings, account: str | None, tool: str, alias: str) -> Agent | None:
     if account is None:
         return None
     _check_id(account)
@@ -173,97 +174,105 @@ def _ssh_add_target(settings: PersonalisationSettings, account: str | None, tool
     return existing
 
 
-def _check_ssh_binding(settings: PersonalisationSettings, name: str, existing: Agent | None, alias: str, enrollment: str | None) -> None:
-    if _find(settings, name) != existing or _setup.enrolled_identity(settings, alias) != enrollment:
+def _check_ssh_binding(settings: PersonalisationSettings, name: str, existing: Agent | None, alias: str, enrollment: Worker | None) -> None:
+    if _find(settings, name) != existing or _setup.enrolled_worker(settings, alias) != enrollment:
         raise AccountError(f"account {name} or worker {alias} changed; preview add again.")
     if existing is None:
         check_new_id(settings, name)
 
 
-def _check_remote_account(alias: str, identity: str | None, name: str, tool: str, expected: str) -> None:
-    if _remote_account_state(alias, identity, name, tool) != expected:
+def _create_remote_account(alias: str, system: WorkerSystem, identity: str, name: str, tool: str) -> bool:
+    lines = _setup.ask(alias, system, "account-add", identity, name, tool).splitlines()
+    if b"added" in lines:
+        return True
+    if f"skip: account {name} (already done)".encode() not in lines:
         raise AccountError(f"account {name} on {alias} changed; preview add again.")
+    return False
 
 
-def _create_remote_account(alias: str, identity: str, name: str, tool: str) -> None:
-    result = _setup.ask(alias, "account-add", identity, name, tool)
-    if result.strip() != b"added":
-        raise AccountError(f"account {name} on {alias} changed; preview add again.")
+def _interrupted_account(settings: PersonalisationSettings, alias: str, system: WorkerSystem, identity: str | None, tool: str) -> str | None:
+    reply = _setup.ask_json(alias, system, "accounts", identity or UNENROLLED, tool).get("accounts")
+    if not isinstance(reply, list) or not all(isinstance(name, str) and re.fullmatch(NAME_PATTERN, name) for name in reply):
+        raise WorkerError(f"worker {alias}: the worker gave an answer this Legion does not understand.")
+    for name in sorted(reply):
+        try:
+            check_new_id(settings, name)
+        except AccountError:
+            continue
+        return name
+    return None
 
 
-def remote_add_plan(home: Path, settings: PersonalisationSettings, tool: ToolDescriptor, account: str | None, alias: str, changes: Plan, binding: list[str]) -> str:
-    selector = ssh_selector(alias)
-    existing = _ssh_add_target(settings, account, tool.id, alias)
-    enrollment = _setup.enrolled_identity(settings, alias)
-    identity = _setup.check_identity(settings, alias)
-    binding.extend([identity or "", existing.model_dump_json() if existing else ""])
+def remote_add_plan(home: Path, settings: PersonalisationSettings, tool: ToolDescriptor, account: str | None, existing: Agent | None, target: "Target", changes: Plan, binding: list[str]) -> str:
+    alias = target.alias
+    system, identity = target.probe.system, target.before.identity
+    can_lookup = target.before.version is not None and target.protocol == int(_setup.PROTOCOL)
+    prepare = target.needs_prepare(tool.id)
 
-    if account is None:
-        name = next_id(home, settings, tool.id, unavailable=lambda candidate: _remote_id_is_occupied(alias, identity, candidate, tool.id))
-        before = "absent"
-    else:
-        name = account
-        before = _remote_account_state(alias, identity, name, tool.id)
-    changes.notices.append(f"Add {tool.id.capitalize()} account {name} on SSH worker {alias}.")
-    binding.append(before)
-    needs_folder = before in ("absent", "incomplete")
+    def lookup(name: str) -> str:
+        try:
+            return _remote_account_state(alias, system, identity, name, tool.id)
+        except _setup.WorkerProgramMissingError:
+            if prepare:
+                return "unknown"
+            raise
+
+    interrupted = _interrupted_account(settings, alias, system, identity, tool.id) if account is None and can_lookup else None
+    name = account or interrupted or next_id(home, settings, tool.id, unavailable=lambda candidate: can_lookup and lookup(candidate) != "absent")
+    before = "unknown" if not can_lookup else lookup(name) if account or interrupted else "absent"
     mismatch = f"account {name} on {alias} is not a stock {tool.id} account in its own folder; choose another id."
     if before == "mismatch":
         raise AccountError(mismatch)
-    changes.summary = f"Sign in: legion account signin {name}"
-    if existing is not None and not needs_folder:
-        changes.notices.append(f"skip: account {name} (already done)")
+    changes.notices.append(f"Add {tool.id.capitalize()} account {name} on SSH worker {alias} ({system}).")
+    binding.extend(target.binding())
+    binding.extend([identity or "", existing.model_dump_json() if existing else "", before])
+
+    if not prepare and existing is not None and before == "ok":
+        changes.summary = f"skip: account {name} (already done)"
+        changes.notices.append(target.summary())
         return name
 
-    def check_target() -> None:
-        current = _settings_io.load_or_empty(home)
-        _check_ssh_binding(current, name, existing, alias, enrollment)
-        if _setup.check_identity(current, alias) != identity:
-            raise AccountError(f"worker {alias} changed; preview add again.")
-        _check_remote_account(alias, identity, name, tool.id, before)
+    lines = [target.line() if prepare else target.summary()]
+    if target.record is None:
+        lines.append(f"Enroll {alias} with a new identity and record it on this machine.")
+    lines.append(
+        f"Finish account {name} already registered on {alias}, install the Legion plugin into it, and record it on this machine. Its sign-in may still be there."
+        if interrupted is not None or before in ("ok", "incomplete")
+        else f"Create account {name} on {alias}, install the Legion plugin into it, and record it on this machine."
+    )
+    changes.summary = f"Sign in: legion account signin {name}"
 
-    def enroll(say: Say) -> str:
-        nonlocal identity, enrollment
-        check_target()
-        verified = _setup.enroll(alias, identity)
-        _check_remote_account(alias, verified, name, tool.id, before)
-        with _settings_io.writer(home, require_existing=False):
-            current = _settings_io.load_or_empty(home)
-            _check_ssh_binding(current, name, existing, alias, enrollment)
-            enrollment = verified
-            current.workers = [*(current.workers or []), Worker(id=alias, identity=verified)]
-            _settings_io.save_locked(home, current)
-        identity = verified
-        say(f"enrolled: worker {alias}")
-        return "enrolled"
+    def record_account(after: _setup.Hello, say: Say) -> None:
+        assert after.identity is not None
+        enrollment = Worker(id=alias, identity=after.identity, os=system)
+        state = _remote_account_state(alias, system, after.identity, name, tool.id)
+        if state == "mismatch" or (before != "unknown" and state != before):
+            raise AccountError(mismatch)
+        try:
+            if (existing is None or state != "ok") and _create_remote_account(alias, system, after.identity, name, tool.id):
+                say(f"created: account {name} on {alias} (Legion plugin {after.version})")
+            with _settings_io.writer(home, require_existing=False):
+                current = _settings_io.load_or_empty(home)
+                _check_ssh_binding(current, name, existing, alias, enrollment)
+                if _remote_account_state(alias, system, after.identity, name, tool.id) != "ok":
+                    raise AccountError(mismatch)
+                if existing is None:
+                    current.agents.append(Agent.model_validate({"id": name, "tool": tool.id, "worker": ssh_selector(alias)}))
+                    _settings_io.save_locked(home, current)
+                    say(f"recorded: account {name} on this machine")
+        except (AccountError, WorkerError, _settings_io.SettingsError, OSError) as error:
+            raise RemoteProvisionError(str(error)) from None
 
     def provision(say: Say) -> str:
-        check_target()
-        assert identity is not None
-        if needs_folder:
-            _create_remote_account(alias, identity, name, tool.id)
-            say(f"created: account {name} on {alias}")
-        with _settings_io.writer(home, require_existing=False):
-            current = _settings_io.load_or_empty(home)
-            _check_ssh_binding(current, name, existing, alias, enrollment)
-            if _remote_account_state(alias, identity, name, tool.id) != "ok":
-                raise AccountError(mismatch)
-            if existing is None:
-                current.agents.append(Agent.model_validate({"id": name, "tool": tool.id, "worker": selector}))
-                _settings_io.save_locked(home, current)
-                say(f"recorded: account {name} on this machine")
+        with target.locked(home, [tool.id], account_tool=tool.id):
+            _check_ssh_binding(_settings_io.load_or_empty(home), name, existing, alias, target.record)
+            if can_lookup and lookup(name) != before:
+                raise AccountError(f"account {name} on {alias} changed; preview add again.")
+            after = target.prepare(home, say).hello if prepare else target.before
+            record_account(after, say)
         return "verified"
 
-    file = settings_path(home)
-    if enrollment is None:
-        line = f"Enroll {alias} using its verified SSH connection."
-        if not file.is_file():
-            line += f" Create settings in {file}."
-        changes.steps.append(Step(line, alias, file.parent, enroll))
-    action = f"Create and verify {name} on {alias}." if needs_folder else f"Use the existing {tool.id.capitalize()} account {name} on {alias}."
-    if existing is None:
-        action += f" Record {name} on this machine."
-    changes.steps.append(Step(action, name, file.parent, provision))
+    changes.steps.append(Step("\n".join(lines), name, settings_path(home).parent, provision))
     return name
 
 

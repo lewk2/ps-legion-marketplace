@@ -5,15 +5,14 @@ import platform
 import stat
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
 from legion.core import _home, _settings_io
-from legion.core._atomic_write import atomic_write_bytes
 from legion.core._run import _native_command, display_command, run_command
 from legion.core._settings_models import Agent, PersonalisationSettings
+from legion.services.accounts._codex_config import ensure_file_store
 from legion.services.accounts._launchers import find_command
 from legion.services.dispatch import _contained, _journal, _security
 from legion.services.dispatch._admit import _git_dirs
@@ -162,31 +161,6 @@ def check_profile_access(folder: Path) -> None:
         _check_linux_access(folder, docker, _contained.selected_local_endpoint(docker))
 
 
-def _config_contents(config: Path) -> bytes | None:
-    if _home.is_reparse(config):
-        raise SecurityError("Replace the linked Codex config.toml with a regular file")
-    try:
-        info = config.lstat()
-    except FileNotFoundError:
-        return None
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-        raise SecurityError("Use a regular, unshared file for Codex config.toml")
-    return config.read_bytes()
-
-
-def _file_store(folder: Path) -> None:
-    config = folder / "config.toml"
-    try:
-        contents = _config_contents(config)
-        if not contents:
-            atomic_write_bytes(config, b'cli_auth_credentials_store = "file"\n', verify=lambda: _config_contents(config) == contents)
-            return
-        if tomllib.loads(contents.decode("utf-8")).get("cli_auth_credentials_store") != "file":
-            raise SecurityError(f'Set cli_auth_credentials_store = "file" at the top level of {config}')
-    except (OSError, ValueError):
-        raise SecurityError("Use a readable, writable Codex config.toml with valid UTF-8 TOML") from None
-
-
 def container_profile_folder(home: Path, agent: Agent) -> Path:
     return _profile_folder(home, agent, _settings_io.load_or_empty(home))
 
@@ -195,7 +169,7 @@ def prepare_container_profile(home: Path, agent: Agent) -> Path:
     folder = container_profile_folder(home, agent)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
     if agent.tool == "codex":
-        _file_store(folder)
+        ensure_file_store(folder)
     return folder
 
 
@@ -215,7 +189,7 @@ def _login_folder(home: Path, agent: Agent) -> Path:
     if _home.is_reparse(folder / _security.LOGIN_FILES[agent.tool]):
         raise SecurityError("The login file is linked; move the link out of the account folder")
     if agent.tool == "codex":
-        _file_store(folder)
+        ensure_file_store(folder)
     return folder
 
 

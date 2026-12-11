@@ -35,7 +35,7 @@ def test_no_skill_reference_or_doc_calls_a_legion_ps1_file() -> None:
     assert offenders == []
 
 
-def test_the_plugin_ships_no_powershell_scripts() -> None:
-    assert not (REPO / "plugins" / "legion" / "bin").exists()
-    assert not (REPO / "plugins" / "legion" / "install.ps1").exists()
-    assert list((REPO / "plugins" / "legion").rglob("*.ps1")) == []
+def test_the_plugin_ships_only_the_powershell_bootstrap() -> None:
+    plugin = REPO / "plugins" / "legion"
+    assert not (plugin / "bin").exists()
+    assert list(plugin.rglob("*.ps1")) == [plugin / "bootstrap" / "install.ps1"]

@@ -10,7 +10,7 @@ from pydantic import (
     ValidationError,
 )
 
-from legion.services.dispatch import DispatchError, read_dispatches
+from legion.services.dispatch import DispatchError, read_dispatches, read_recent_dispatches
 from legion.services.repository import _lease
 from legion.services.repository._repository import (
     PROJECT_FILE,
@@ -121,11 +121,16 @@ class DispatchStatus(BaseModel):
 
     id: str
     task: str | None
+    intent: str | None
     account: str
     mode: str
     state: str
     started: str | None
     report: str
+
+
+class RecentDispatchStatus(DispatchStatus):
+    ended: str
 
 
 class StatusReport(BaseModel):
@@ -140,6 +145,7 @@ class StatusReport(BaseModel):
     knowledge: KnowledgeStatus
     strategy: Optional[StrategySummary] = None
     dispatches: list[DispatchStatus]
+    recent_dispatches: list[RecentDispatchStatus]
     warnings: list[str]
 
 
@@ -182,7 +188,16 @@ def dispatch_status(repo: Path, home: Path, warnings: list[str]) -> list[Dispatc
     except (OSError, ValueError, DispatchError) as error:
         warnings.append(str(error))
         return []
-    return [DispatchStatus(id=row.id, task=row.task, account=row.account, mode=row.mode, state=row.state, started=row.started, report=row.report) for row in rows]
+    return [DispatchStatus.model_validate(row, from_attributes=True) for row in rows]
+
+
+def _recent_dispatch_status(repo: Path, home: Path, warnings: list[str]) -> list[RecentDispatchStatus]:
+    try:
+        return [RecentDispatchStatus.model_validate(row, from_attributes=True) for row in read_recent_dispatches(home, repo)]
+    except (OSError, ValueError, DispatchError) as error:
+        if str(error) not in warnings:
+            warnings.append(str(error))
+        return []
 
 
 def _has_removed_setting(error: ValidationError) -> bool:
@@ -320,5 +335,6 @@ def status(repo: Path, home: Optional[Path] = None) -> StatusReport:
         ),
         strategy=summary(repo) if repository.mode != "none" else None,
         dispatches=dispatch_status(dispatch_repo, home, warnings),
+        recent_dispatches=_recent_dispatch_status(dispatch_repo, home, warnings),
         warnings=warnings,
     )

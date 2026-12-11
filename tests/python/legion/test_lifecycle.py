@@ -1,5 +1,6 @@
 # Exercise the lifecycle through Click, executable CLIs, and the files they leave.
 
+import hashlib
 import io
 import json
 import os
@@ -8,6 +9,7 @@ import shutil
 import subprocess
 import sys
 import time
+import zipfile
 from collections.abc import (
     Callable,
     Iterator,
@@ -38,16 +40,20 @@ from fake_cli import (
 from launcher_fakes import agent, only_on_path
 from legion.cli import main
 from legion.core import _process, _stop_event
+from legion.core import _lifetime
+from legion.core._exchange_archive import EXCHANGE_PROTOCOL
 from legion.core._apply import apply
 from legion.core._home import create_guardian
 from legion.core._run import RunResult
 from settings_fakes import settings_for
+from ssh_fake import seed_worker_identity
 
 from legion.core._settings_models import Agent, Worker
 from legion.services.dispatch import _contained, _journal
 from legion.services.installation import (
     _constraints,
     _knowledge_hub,
+    _tool_install,
     _user_path,
     _uv_tool,
 )
@@ -216,6 +222,217 @@ def recorded_tool_commands(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_plugins, "run_command", invoke)
     monkeypatch.setattr(_uv_tool, "run_command", invoke)
     monkeypatch.setattr(_constraints, "run_command", invoke)
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_worker_apply_installs_then_skips_without_asking(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_lifetime, "administrator", lambda: False)
+    monkeypatch.chdir(lifecycle.home)
+    (lifecycle.home / "BlackGad/ps-legion-marketplace").mkdir(parents=True)
+    git = lifecycle.bin_dir / ("git.exe" if sys.platform == "win32" else "git")
+    git.touch(mode=0o700)
+    monkeypatch.setenv("UV_TOOL_BIN_DIR", str(lifecycle.home / ".local/bin"))
+    monkeypatch.setattr(_tool_install, "run_command", lambda *_args, **_kwargs: RunResult(exit_code=0, output="git version 2.43.0\n", error="", timed_out=False))
+
+    initial = lifecycle.invoke("_worker-apply").stdout.splitlines()
+    assert f"legion-step legion installed {lifecycle.version}" in initial
+    assert not any(line.startswith("legion-step plugin ") for line in initial)
+    assert "legion-step git skip 2.43.0" in initial
+    assert QUESTION not in initial
+
+    repeated = lifecycle.invoke("_worker-apply").stdout.splitlines()
+    assert f"legion-step legion skip {lifecycle.version}" in repeated
+    assert not any(line.startswith("legion-step plugin ") for line in repeated)
+    assert QUESTION not in repeated
+
+    lifecycle.invoke("_worker-apply", "--ref", "main")
+    assert (lifecycle.home / _uv_tool.SOURCE_RECEIPT).read_text(encoding="utf-8") == "worker main\n"
+    launcher = shutil.which("legion", path=str(lifecycle.home / ".local/bin"))
+    assert launcher is not None
+    Path(launcher).unlink()
+    lifecycle.invoke("_worker-apply", "--ref", "main")
+    assert Path(launcher).is_file()
+    monkeypatch.setenv("FAKE_CLI_MARKETPLACE_CHECKOUT", str(lifecycle.source))
+    lifecycle.enable("codex")
+    protocol = str(EXCHANGE_PROTOCOL)
+    identity = seed_worker_identity(lifecycle.home)
+    lifecycle.invoke("_remote", "account-add", protocol, identity, "codex1", "codex")
+    with monkeypatch.context() as query:
+        listing = Mock(side_effect=AssertionError("account should read plugin files without listing tools"))
+        query.setattr(_plugins, "registered_copy", listing)
+        result = lifecycle.invoke("_remote", "account", protocol, identity, "codex1")
+        assert json.loads(result.stdout) == {"state": "ok", "tool": "codex"}
+        listing.assert_not_called()
+    registration = read_json(lifecycle.account("codex") / "fake-cli.json")["marketplaces"]["ps-legion-marketplace"]
+    assert registration["ref"] == "main"
+    lifecycle.publish_update()
+    updated = lifecycle.invoke("_worker-apply", "--ref", "main").stdout.splitlines()
+    assert f"legion-step plugin updated {UPDATED}" in updated
+    assert f"legion-step legion skip {lifecycle.version}" in updated
+    assert not lifecycle.outlander("codex").exists()
+    assert "legion-step plugin skip" in lifecycle.invoke("_worker-apply", "--ref", "main").stdout.splitlines()
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+@pytest.mark.parametrize("missing", [False, True], ids=["present", "missing"])
+def test_worker_apply_keeps_a_newer_legion_only_with_its_launcher(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, missing: bool) -> None:
+    monkeypatch.setattr(_lifetime, "administrator", lambda: False)
+    git = lifecycle.bin_dir / ("git.exe" if sys.platform == "win32" else "git")
+    git.touch(mode=0o700)
+    monkeypatch.setenv("UV_TOOL_BIN_DIR", str(lifecycle.home / ".local/bin"))
+    monkeypatch.setattr(_tool_install, "run_command", lambda *_args, **_kwargs: RunResult(exit_code=0, output="git version 2.43.0\n", error="", timed_out=False))
+    lifecycle.invoke("_worker-apply")
+    state = read_json(lifecycle.uv)
+    state["version"] = UPDATED
+    lifecycle.uv.write_text(json.dumps(state), encoding="utf-8")
+    receipt = lifecycle.home / _uv_tool.SOURCE_RECEIPT
+    launcher = shutil.which("legion", path=str(lifecycle.home / ".local/bin"))
+    assert launcher is not None
+    if missing:
+        Path(launcher).unlink()
+    output = lifecycle.invoke("_worker-apply", "--ref", "main").stdout.splitlines()
+    assert Path(launcher).is_file()
+    if missing:
+        assert f"legion-step legion updated {lifecycle.version}" in output
+        assert read_json(lifecycle.uv)["version"] == lifecycle.version
+        assert receipt.read_text(encoding="utf-8") == "worker main\n"
+        return
+    assert f"legion-step legion skip {UPDATED}" in output
+    assert read_json(lifecycle.uv) == state
+    assert receipt.read_text(encoding="utf-8") == "worker release\n"
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_worker_apply_installs_missing_git_only_on_windows(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_lifetime, "administrator", lambda: False)
+    monkeypatch.chdir(lifecycle.home)
+    monkeypatch.setenv("UV_TOOL_BIN_DIR", str(lifecycle.home / ".local/bin"))
+    monkeypatch.setattr(_user_path, "persistent_folders", lambda: [folder for folder in _user_path.user_path().split(";") if folder])
+
+    requests: list[str] = []
+    archive = lifecycle.home / "MinGit.zip"
+    with zipfile.ZipFile(archive, "w") as contents:
+        contents.writestr("cmd/git.exe", b"fixture git")
+    url = "https://fixture.invalid/MinGit.zip"
+    metadata = {"assets": [{"name": "MinGit-2.43.0-64-bit.zip", "digest": "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest(), "browser_download_url": url}]}
+
+    def download(address: str, target: Path, _timeout: int) -> None:
+        requests.append(address)
+        assert address == url
+        shutil.copyfile(archive, target)
+
+    def version(command: str, arguments: Sequence[str], **_kwargs: object) -> RunResult:
+        assert Path(command).read_bytes() == b"fixture git"
+        assert arguments == ["--version"]
+        return RunResult(exit_code=0, output="git version 2.43.0.windows.1", error="", timed_out=False)
+
+    monkeypatch.setattr(_tool_install, "download", download)
+    monkeypatch.setattr(_tool_install, "get_bytes", lambda *_args: json.dumps(metadata).encode())
+    monkeypatch.setattr(_tool_install, "run_command", version)
+    if sys.platform == "win32":
+        assert "legion-step git installed 2.43.0.windows.1" in lifecycle.invoke("_worker-apply").stdout
+        assert "legion-step git skip 2.43.0.windows.1" in lifecycle.invoke("_worker-apply").stdout
+        assert requests == [url]
+    else:
+        assert lifecycle.invoke("_worker-apply", code=1).stdout.strip() == "legion-step git failed"
+        assert not requests
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+@pytest.mark.parametrize("platform", ["windows", "linux", "macos"])
+def test_worker_apply_reruns_official_vendor_recipes_and_compares_versions(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, platform: str) -> None:
+    monkeypatch.setattr(_lifetime, "administrator", lambda: False)
+    monkeypatch.setattr(_tool_install, "current_platform", lambda: platform)
+    monkeypatch.chdir(lifecycle.home)
+    monkeypatch.setenv("UV_TOOL_BIN_DIR", str(lifecycle.home / ".local/bin"))
+    lifecycle.enable("claude", "codex")
+    git = lifecycle.bin_dir / ("git.exe" if sys.platform == "win32" else "git")
+    git.touch(mode=0o700)
+    versions = {"git": "2.43.0", "claude": "1.2.3", "codex": "4.5.6"}
+    vendor_runs: list[str] = []
+    fail = False
+
+    def download(url: str, target: Path, _timeout: int) -> None:
+        tool = "claude" if url == "https://claude.ai/install.ps1" else "codex"
+        assert url in ("https://claude.ai/install.ps1", "https://chatgpt.com/codex/install.ps1")
+        target.write_text(tool, encoding="ascii")
+
+    def run_vendor(command: str, arguments: Sequence[str], **_kwargs: object) -> RunResult:
+        tool = Path(command).stem
+        if arguments == ["--version"]:
+            return RunResult(exit_code=0, output=f"{tool} {versions[tool]}", error="", timed_out=False)
+        if platform == "windows":
+            assert tool == "powershell"
+            assert "-NonInteractive" in arguments
+            tool = Path(arguments[-1]).read_text(encoding="ascii")
+        else:
+            assert tool == "bash"
+            assert arguments[0] == "-c"
+            assert arguments[1].startswith("exec </dev/null; set -o pipefail; curl ")
+            tool = "claude" if "https://claude.ai/install.sh" in arguments[1] else "codex"
+            assert tool == "claude" or "https://chatgpt.com/codex/install.sh" in arguments[1]
+        vendor_runs.append(tool)
+        if fail:
+            return RunResult(exit_code=1, output="", error="", timed_out=False)
+        if tool == "claude":
+            versions[tool] = "1.2.4"
+        return RunResult(exit_code=0, output="", error="", timed_out=False)
+
+    monkeypatch.setattr(_tool_install, "download", download)
+    monkeypatch.setattr(_tool_install, "run_command", run_vendor)
+    outputs = lifecycle.invoke("_worker-apply", "claude", "codex").stdout.splitlines()
+    assert "legion-step claude updated 1.2.4" in outputs
+    assert "legion-step codex skip 4.5.6" in outputs
+    outputs = lifecycle.invoke("_worker-apply", "claude", "codex").stdout.splitlines()
+    assert "legion-step claude skip 1.2.4" in outputs
+    assert "legion-step codex skip 4.5.6" in outputs
+    assert vendor_runs == ["claude", "codex", "claude", "codex"]
+    fail = True
+    outputs = lifecycle.invoke("_worker-apply", "claude", "codex", code=1).stdout.splitlines()
+    assert outputs[-1] == "legion-step claude failed"
+    assert vendor_runs[-1] == "claude"
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+@pytest.mark.parametrize("tool", ["claude", "codex"])
+def test_worker_account_add_retries_plugin_install(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, tool: str) -> None:
+    monkeypatch.setattr(_lifetime, "administrator", lambda: False)
+    monkeypatch.setenv("FAKE_CLI_MARKETPLACE_CHECKOUT", str(lifecycle.source))
+    lifecycle.enable(tool)
+    protocol = str(EXCHANGE_PROTOCOL)
+    identity = seed_worker_identity(lifecycle.home)
+    query = ["_remote", "account", protocol, identity, f"{tool}1"]
+    add = ["_remote", "account-add", protocol, identity, f"{tool}1", tool]
+    with monkeypatch.context() as failing:
+        failing.setenv("FAKE_CLI_FAIL", "add" if tool == "codex" else "install")
+        assert lifecycle.invoke(*add, code=2).stdout.strip() == "could not complete the worker request"
+    assert json.loads(lifecycle.invoke(*query).stdout) == {"state": "absent", "tool": tool}
+    assert lifecycle.invoke(*add).stdout.strip() == "added"
+    lifecycle.assert_plugin(tool, lifecycle.account(tool), lifecycle.version)
+    assert lifecycle.invoke(*add).stdout.strip() == f"skip: account {tool}1 (already done)"
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+@pytest.mark.parametrize("contents", [b"", b'cli_auth_credentials_store = "file"\nother = true\n', b"other = true\n"])
+def test_worker_codex_add_preserves_filled_config(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, contents: bytes) -> None:
+    monkeypatch.setattr(_lifetime, "administrator", lambda: False)
+    monkeypatch.setenv("FAKE_CLI_MARKETPLACE_CHECKOUT", str(lifecycle.source))
+    lifecycle.enable("codex")
+    protocol = str(EXCHANGE_PROTOCOL)
+    identity = seed_worker_identity(lifecycle.home)
+    add = ["_remote", "account-add", protocol, identity, "codex1", "codex"]
+    # Leave a profile that the worker has saved but whose plugin install did not finish.
+    with monkeypatch.context() as failing:
+        failing.setenv("FAKE_CLI_FAIL", "add")
+        lifecycle.invoke(*add, code=2)
+    config = lifecycle.account("codex") / "config.toml"
+    config.write_bytes(contents)
+    if contents == b"other = true\n":
+        assert "Set cli_auth_credentials_store" in lifecycle.invoke(*add, code=2).stdout
+        assert not (plugin_root("codex", config.parent) / "plugin.json").exists()
+    else:
+        assert lifecycle.invoke(*add).stdout.strip() == "added"
+    assert config.read_bytes() == (contents or b'cli_auth_credentials_store = "file"\n')
 
 
 @pytest.mark.usefixtures("recorded_tool_commands")
@@ -404,7 +621,7 @@ def test_lifecycle_targets_keep_stock_and_host_accounts_and_skip_guests(lifecycl
     ]
 
     settings = settings_for(*agents)
-    settings.workers = [Worker(id="build-box", identity="a" * 32)]
+    settings.workers = [Worker(id="build-box", identity="a" * 32, os="linux")]
     assert _targets.folders(lifecycle.home, entry, settings) == [(outlander, tool), (managed, tool)]
 
 

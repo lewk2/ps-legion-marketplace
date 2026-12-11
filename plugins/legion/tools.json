@@ -154,7 +154,7 @@
       "hooks": {
         "hint": "Codex: approve the legion hooks once with /hooks in a Codex session."
       },
-      "installHint": "npm install -g @openai/codex"
+      "installHint": "irm https://chatgpt.com/codex/install.ps1 | iex"
     },
     {
       "id": "copilot",

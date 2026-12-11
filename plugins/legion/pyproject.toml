@@ -36,6 +36,7 @@ build-backend = "hatchling.build"
 "skills" = "legion/_plugin_data/skills"
 "hooks" = "legion/_plugin_data/hooks"
 "containment" = "legion/_plugin_data/containment"
+"bootstrap" = "legion/_plugin_data/bootstrap"
 
 [tool.uv]
 default-groups = ["installed"]

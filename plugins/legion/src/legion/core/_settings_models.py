@@ -128,9 +128,13 @@ class Provider(SettingsModel):
     deployments: Annotated[list[Deployment], Field(min_length=1)]
 
 
+WorkerSystem = Literal["windows", "linux", "macos"]
+
+
 class Worker(SettingsModel):
     id: Name = Field(description="Unique worker name. It is also the Host alias in the owner's SSH config.")
     identity: str = Field(pattern=r"^[0-9a-f]{32}$", description="Random ID created when enrolling the SSH alias. A different ID is refused.")
+    os: Optional[WorkerSystem] = Field(None, description="Operating system detected over SSH at setup.")
 
 
 _HOST_WORKERS = ["local", "container"]
@@ -300,6 +304,7 @@ class ResolvedWorker:
     kind: Placement
     alias: str | None
     identity: str | None
+    system: WorkerSystem | None = None
 
 
 class UnknownWorkerError(ValueError):
@@ -314,7 +319,7 @@ def resolve_worker(settings: PersonalisationSettings, selector: str | None) -> R
         return ResolvedWorker(selector or kind, kind, None, None)
     for worker in settings.workers or ():
         if worker.id == alias:
-            return ResolvedWorker(ssh_selector(alias), "ssh", alias, worker.identity)
+            return ResolvedWorker(ssh_selector(alias), "ssh", alias, worker.identity, worker.os)
     raise UnknownWorkerError(alias)
 
 

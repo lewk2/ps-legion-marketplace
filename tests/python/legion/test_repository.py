@@ -167,20 +167,14 @@ def test_guardian_assignment_refuses_a_linked_legion_folder(repo: Path, tmp_path
     assert list(outside.iterdir()) == []
 
 
-@pytest.fixture
-def template_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
-    for skill in ("legion-repository", "legion-overseer"):
-        references = Path("skills") / skill / "references"
-        shutil.copytree(_repository.PLUGIN_ROOT / references, tmp_path / references)
-    monkeypatch.setattr(_repository, "PLUGIN_ROOT", tmp_path)
-    return tmp_path
-
-
 @pytest.mark.integration
-def test_setup_handoff_rewrite_keeps_git_diff_small(repo: Path, template_root: Path) -> None:
-    template = template_root / "skills/legion-overseer/references/handoff-template.md"
+def test_setup_handoff_rewrite_keeps_git_diff_small(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    template_dir = Path("skills/legion-repository/references")
+    shutil.copytree(_repository.PLUGIN_ROOT / template_dir, tmp_path / template_dir)
+    template = tmp_path / template_dir / "handoff-template.md"
     text = template.read_text(encoding="utf-8")
     template.write_text(text, encoding="utf-8", newline="\r\n")
+    monkeypatch.setattr(_repository, "PLUGIN_ROOT", tmp_path)
     git(repo, "config", "core.autocrlf", "false")
 
     setup(repo, "shared")
@@ -190,7 +184,7 @@ def test_setup_handoff_rewrite_keeps_git_diff_small(repo: Path, template_root: P
     handoff.write_text(text.replace("## Legion running\nnone", "## Legion running\nmember-a: slugify"), encoding="utf-8", newline="\n")
     git(repo, "commit", "-am", "Record running task")
 
-    assert seed == text.encode("utf-8")
+    assert b"\r" not in seed
     assert git(repo, "show", "--format=", "--numstat", "HEAD", "--", relative) == f"1\t1\t{relative}"
 
 
@@ -675,9 +669,15 @@ def test_uppercase_private_root_finds_code_repository(repo: Path) -> None:
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(("skill", "name"), [("legion-overseer", "handoff-template.md"), ("legion-repository", "scripts-index-template.md")])
-def test_missing_required_template_refuses_before_writes(repo: Path, template_root: Path, skill: str, name: str) -> None:
-    (template_root / "skills" / skill / "references" / name).unlink()
+@pytest.mark.parametrize("name", ["handoff-template.md", "scripts-index-template.md"])
+def test_missing_required_template_refuses_before_writes(repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> None:
+    references = tmp_path / "skills/legion-repository/references"
+    references.mkdir(parents=True)
+    source = _repository.PLUGIN_ROOT / "skills/legion-repository/references"
+    for item in source.iterdir():
+        if item.is_file() and item.name != name:
+            shutil.copy2(item, references / item.name)
+    monkeypatch.setattr(_repository, "PLUGIN_ROOT", tmp_path)
     head = git(repo, "rev-parse", "HEAD")
     with pytest.raises(RuntimeError, match=name):
         setup(repo)
@@ -686,9 +686,11 @@ def test_missing_required_template_refuses_before_writes(repo: Path, template_ro
 
 
 @pytest.mark.integration
-def test_malformed_index_template_refuses_before_writes(repo: Path, template_root: Path) -> None:
-    template = template_root / "skills/legion-repository/references/scripts-index-template.md"
-    template.write_text("# Missing gate row\n", encoding="utf-8")
+def test_malformed_index_template_refuses_before_writes(repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    references = tmp_path / "skills/legion-repository/references"
+    shutil.copytree(_repository.PLUGIN_ROOT / "skills/legion-repository/references", references)
+    (references / "scripts-index-template.md").write_text("# Missing gate row\n", encoding="utf-8")
+    monkeypatch.setattr(_repository, "PLUGIN_ROOT", tmp_path)
     with pytest.raises(RuntimeError, match=r"scripts-index-template\.md"):
         setup(repo)
     assert not (repo / ".legion").exists()

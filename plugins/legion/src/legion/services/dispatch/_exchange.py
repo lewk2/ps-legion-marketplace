@@ -12,19 +12,22 @@ import tarfile
 import tempfile
 import time
 from collections.abc import Callable, Iterator, Mapping
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from threading import Event, Timer
 from typing import IO, NotRequired, TypedDict
 
 import psutil
 from filelock import FileLock, Timeout
 
-from legion.core import _home, _process, _stop_event
+from legion.core import (
+    _home,
+    _process,
+    _run,
+    _stop_event,
+)
 from legion.core._attachment_inbox import DELIVERY_FAILED
 from legion.core._exchange_archive import (
     ARTIFACT_KEYS,
@@ -73,18 +76,6 @@ def read_progress(data: bytes, location: str) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def _read_diagnostic(stderr: IO[bytes]) -> bytes:
-    prefix = stderr.read(4096)
-    while stderr.read(65536):
-        pass
-    return prefix
-
-
-def _write_input(pipe: IO[bytes], data: bytes) -> None:
-    with suppress(BrokenPipeError), pipe:
-        pipe.write(data)
-
-
 def receive_bytes(
     command: list[str],
     environment: Mapping[str, str],
@@ -95,54 +86,10 @@ def receive_bytes(
     label: str,
     stdin: bytes | None = None,
 ) -> tuple[int, bytes]:
-    with (
-        subprocess.Popen(
-            _native_command(command[0], command[1:]),
-            stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=environment,
-            creationflags=hidden_creation_flags(),
-        ) as process,
-        ThreadPoolExecutor(max_workers=2 if stdin is not None else 1) as executor,
-    ):
-        assert process.stdout is not None
-        assert process.stderr is not None
-        timed_out = Event()
-
-        def kill() -> None:
-            with suppress(OSError):
-                process.kill()
-
-        def expire() -> None:
-            timed_out.set()
-            kill()
-
-        timer = Timer(timeout, expire)
-        timer.start()
-        try:
-            diagnostic = executor.submit(_read_diagnostic, process.stderr)
-            writer = None
-            if stdin is not None:
-                assert process.stdin is not None
-                writer = executor.submit(_write_input, process.stdin, stdin)
-            remaining = limit
-            while chunk := process.stdout.read(min(remaining + 1, 65536)):
-                if len(chunk) > remaining:
-                    raise CollectError(f"{label} exceeds the transfer limit")
-                destination.write(chunk)
-                remaining -= len(chunk)
-            code = process.wait()
-            stderr = diagnostic.result()
-            if timed_out.is_set():
-                raise subprocess.TimeoutExpired(command, timeout)
-            if writer is not None:
-                writer.result()
-            return code, stderr
-        finally:
-            timer.cancel()
-            kill()
-            process.stdout.close()
+    try:
+        return _run.receive_bytes(command, environment, destination, limit=limit, timeout=timeout, label=label, stdin=stdin)
+    except _run.TransferLimitError as error:
+        raise CollectError(str(error)) from None
 
 
 class Launch(TypedDict):

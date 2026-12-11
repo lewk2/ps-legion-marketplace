@@ -43,12 +43,12 @@ function Invoke-InstallDownload {
     param([string]$Url, [string]$OutFile)
     $script:downloads.Add($Url)
     if ($Url -like '*/archive/refs/heads/*') {
-        if ($script:Mode -eq 'no-release') { throw 'HTTP 404' }
+        if ($script:Mode -eq 'no-release' -or $env:FAKE_WORKER_FAULT -eq 'archive') { throw 'HTTP 404' }
         Copy-Item -LiteralPath $script:Archive -Destination $OutFile
     } elseif ($Url -like 'https://github.com/astral-sh/uv/releases/latest/download/*.sha256') {
         New-UvRelease
         $hash = (Get-FileHash -LiteralPath $uvZip -Algorithm SHA256).Hash
-        if ($script:Mode -eq 'uv-bad-digest') { $hash = '0' * 64 }
+        if ($script:Mode -eq 'uv-bad-digest' -or $env:FAKE_WORKER_FAULT -eq 'uv') { $hash = '0' * 64 }
         if ($script:Mode -eq 'uv-no-digest') { $hash = '' }
         Set-Content -LiteralPath $OutFile -Value "$hash  $script:uvAsset"
     } elseif ($Url -like 'https://github.com/astral-sh/uv/releases/latest/download/*.zip') {
@@ -58,7 +58,7 @@ function Invoke-InstallDownload {
 # The downloaded and cleanup executables are placeholders. Send those paths to the executable fake.
 $realInvokeUv = ${function:Invoke-InstallUv}
 function Invoke-InstallUv {
-    param([string]$Uv, [string[]]$Arguments)
+    param([string]$Uv, [string[]]$Arguments, [switch]$Worker)
     if ($script:Mode -eq 'uv-call') { Write-Host "uvCodePage=$([Console]::OutputEncoding.CodePage)" }
     if ($Uv -eq $script:fakeUvPath) {
         if (-not (Test-Path -LiteralPath $Uv -PathType Leaf)) { throw "Missing fixture uv: $Uv" }
@@ -66,7 +66,7 @@ function Invoke-InstallUv {
         $script:pathHead = ($env:PATH -split [regex]::Escape([string][IO.Path]::PathSeparator))[0]
         $Uv = Join-Path $Scratch "fake-uv-source/$uvName"
     }
-    & $realInvokeUv -Uv $Uv -Arguments $Arguments
+    & $realInvokeUv -Uv $Uv -Arguments $Arguments -Worker:$Worker
 }
 
 # A cleanup mode reserves the first temporary folder so it can identify the copied uv before bootstrapping.
@@ -87,7 +87,7 @@ function Set-CleanupFakeUv {
 
 # The extracted uv is a placeholder, so "runs" is decided by the mode.
 function Test-InstallUv { param([string]$Uv) return $script:Mode -ne 'uv-broken' }
-function Test-InstallPython { param([string]$Uv) return -not $script:Mode.StartsWith('no-python') }
+function Test-InstallPython { param([string]$Uv) return -not ($script:Mode.StartsWith('no-python') -or $env:FAKE_WORKER_FAULT -eq 'python') }
 function Read-Host { param($Prompt) $script:prompts++; return $script:answer }
 $script:prompts = 0
 $script:answer = 'n'
@@ -107,6 +107,20 @@ function Show-Result {
 
 $parameters = @{ Yes = [switch]$true; HomeRoot = $Scratch }
 switch ($Mode) {
+    { $_.StartsWith('worker-') } {
+        function Test-InstallAdministrator { return $env:FAKE_WORKER_FAULT -eq 'admin' }
+        $env:OS = 'Windows_NT'
+        $env:UV_INSTALL_DIR = Join-Path $Scratch 'custom'
+        $env:UV_TOOL_BIN_DIR = $env:UV_INSTALL_DIR
+        $env:XDG_BIN_HOME = $env:UV_INSTALL_DIR
+        $script:fakeUvPath = Join-Path $Scratch '.local/bin/uv.exe'
+        $parameters.Worker = '0123456789abcdef0123456789abcdef'
+        $parameters.Identity = $Mode.Substring('worker-'.Length)
+        $parameters.Tool = @('claude', 'codex')
+        $parameters.Ref = 'main'
+        if ($env:FAKE_WORKER_FAULT -in @('python', 'apply')) { $env:FAKE_UV_EXIT = '3' }
+        Invoke-InstallBootstrap -Parameters $parameters -CheckoutRoot (Join-Path $Scratch 'checkout')
+    }
     'arguments' {
         $all = @{ Source = 'owner/repo'; Ref = 'main'; HomeRoot = 'C:\h'; DryRun = $true; Yes = $true }
         Write-Output ('install=' + (@(Get-InstallArguments -Parameters $all) -join '|'))

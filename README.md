@@ -34,6 +34,8 @@ I did not want a machine that writes software instead of me. I wanted my experie
 
 Bring every subscription you have, from any supported tool: today Claude Code, Codex CLI and Copilot CLI, with more on the way. The overseer balances tasks between them by fit, room left and cost, so when one account runs low the work simply goes on elsewhere. Providers and models mix freely in one team.
 
+Each account on this machine also stays an ordinary CLI you can open yourself, outside the overseer and its members, for example to sign in or add a plugin to that one account. [Run an account's tool directly](docs/reference.md#run-an-accounts-tool-directly)
+
 ![The overseer sends a task to Codex, the subscription with the most room left, while Claude Code and Copilot have less room left.](docs/images/d2-balance.png)
 
 ### Choose where each member works
@@ -120,5 +122,6 @@ Choose where each member account runs. A local member has your full user rights.
 - [Technical reference](docs/reference.md): commands, installer options and files.
 - [DESIGN.md](DESIGN.md): architecture, for contributors.
 - [AI.md](AI.md): contracts for AI agents that use Legion.
+- [CONTRIBUTING.md](CONTRIBUTING.md): how to send a pull request.
 
 License: [MIT](LICENSE).

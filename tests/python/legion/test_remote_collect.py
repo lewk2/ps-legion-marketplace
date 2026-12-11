@@ -10,7 +10,7 @@ import psutil
 import pytest
 from dispatch_fakes import reserve
 from lease_fakes import write_lease
-from ssh_fake import Workers
+from ssh_fake import SYSTEM, Workers
 
 from legion.core import _home
 from legion.core._exchange_archive import RESULT_LIMITS
@@ -43,7 +43,10 @@ from legion.core._exchange_archive import RESULT_LIMITS, write_output_archive
 from legion.services.dispatch import _journal
 verb, protocol, identity, token = sys.argv[2:]
 root = Path('.legion/run/remote')
-assert protocol == '3' and identity == (root / 'identity').read_text().strip()
+assert protocol == '4'
+if identity != (root / 'identity').read_text().strip():
+    print('worker identity does not match')
+    sys.exit(2)
 run = root / token
 if verb == 'state':
     if (run / 'lease-to-replace').exists():
@@ -87,7 +90,7 @@ class Bench:
     run: Path
 
     def verbs(self) -> list[str]:
-        return [call[call.index("--") + 4] for call in self.workers.remote_calls()]
+        return [call[call.index("--") + 4] for call in self.workers.remote_calls() if "_remote" in call]
 
     def state(self, value: str) -> None:
         self.run.mkdir(parents=True, exist_ok=True)
@@ -141,6 +144,9 @@ def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bench:
         launch={"worker": WORKER, "identity": IDENTITY, "run_token": TOKEN, "remote": "pending", "fingerprint": ["claude", None, f"worker:{IDENTITY}:claude-a"]},
         streams=_exchange.stream_destinations(str(output / "report.md.log")),
     )
+    settings = _home.settings_path(home)
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text(json.dumps({"schemaVersion": 1, "agents": [], "channels": [], "workers": [{"id": WORKER, "identity": IDENTITY, "os": SYSTEM}]}), encoding="utf-8")
     workers = Workers(tmp_path)
     worker_home = workers.add(WORKER, legion=WORKER_SCRIPT)
     root = worker_home / ".legion/run/remote"
@@ -148,6 +154,28 @@ def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bench:
     (root / "identity").write_bytes(f"{IDENTITY}\n".encode("ascii"))
     workers.on_path(monkeypatch)
     return Bench(home, output, workers, root / TOKEN)
+
+
+@pytest.mark.parametrize("worker", ["same", "down", "changed"])
+def test_collect_legacy_row_without_a_recorded_system(bench: Bench, worker: str) -> None:
+    path = _home.settings_path(bench.home)
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    del settings["workers"][0]["os"]
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    bench.claim("lost")
+    if worker == "down":
+        bench.workers.mark(f"down-{WORKER}")
+        assert bench.collect(abandon=True) == f"abandoned: dispatch {ID}; remote cleanup not confirmed"
+    elif worker == "changed":
+        (bench.run.parent / "identity").write_bytes(b"0" * 32 + b"\n")
+        with pytest.raises(_exchange.CollectError, match="now reaches a different machine or login"):
+            bench.collect()
+        assert bench.verbs() == ["state"]
+    else:
+        bench.seal()
+        assert bench.collect() == f"collected: dispatch {ID}"
+        assert (bench.output / "report.md").read_bytes() == b"sealed report"
+        assert "state" in bench.verbs()
 
 
 @pytest.mark.parametrize(("previous", "code", "expected"), [("lost", 0, "done"), ("lost", 7, "failed"), ("stopped", 0, "stopped")])
@@ -347,7 +375,7 @@ def test_collect_leaves_an_active_runner_in_charge(bench: Bench) -> None:
 def test_the_runner_can_collect_and_only_keeps_uuid_sessions(bench: Bench, session: str) -> None:
     bench.claim("running")
     bench.seal(session=session)
-    assert _runner.collect_result(bench.home, ID, _remote_run.RemoteRun(WORKER, IDENTITY, TOKEN), runner_pid=os.getpid()) == f"collected: dispatch {ID}"
+    assert _runner.collect_result(bench.home, ID, _remote_run.RemoteRun(WORKER, IDENTITY, TOKEN, SYSTEM), runner_pid=os.getpid()) == f"collected: dispatch {ID}"
     assert bench.row()["session_id"] == (SESSION if session == SESSION else None)
     assert bench.verbs() == ["result", "discard"]
 

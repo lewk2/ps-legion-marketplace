@@ -189,6 +189,15 @@
           "description": "Random ID created when enrolling the SSH alias. A different ID is refused.",
           "pattern": "^[0-9a-f]{32}$",
           "type": "string"
+        },
+        "os": {
+          "description": "Operating system detected over SSH at setup.",
+          "enum": [
+            "windows",
+            "linux",
+            "macos"
+          ],
+          "type": "string"
         }
       },
       "required": [

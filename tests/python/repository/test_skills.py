@@ -1,8 +1,15 @@
 import re
+import shutil
+import subprocess
 from pathlib import Path
+from typing import get_args
 
 import pytest
+from click.testing import CliRunner
 from conftest import REPO
+
+from legion.cli import main
+from legion.core._strategy_models import MilestoneStage
 
 SKILLS = REPO / "plugins/legion/skills"
 
@@ -18,16 +25,34 @@ def test_reference_lists_bundled_skills() -> None:
     assert listed == {path.parent.name for path in SKILLS.glob("*/SKILL.md")}
 
 
-def test_strategy_handoff_has_one_position_source() -> None:
-    handoff = read("legion-overseer/references/handoff-template.md")
+def test_milestone_flow_matches_model_stages() -> None:
+    flow = read("legion-overseer/references/milestone-flow.md")
+    table = flow.split("\n| Stage |", 1)[1].split("\n\n", 1)[0]
+    stages = {row.split("|")[1].strip() for row in table.splitlines()[2:]}
+    assert stages == set(get_args(MilestoneStage))
+
+
+def test_strategy_handoff_has_one_position_source(tmp_path: Path) -> None:
+    git = shutil.which("git")
+    assert git is not None
+    subprocess.run([git, "init", "--quiet", str(tmp_path)], check=True)
+    for key, value in (("user.name", "Fixture Owner"), ("user.email", "fixture@example.invalid")):
+        subprocess.run([git, "-C", str(tmp_path), "config", key, value], check=True)
+    (tmp_path / "AGENTS.md").write_text("# Fixture rules\n", encoding="utf-8")
+    subprocess.run([git, "-C", str(tmp_path), "add", "AGENTS.md"], check=True)
+    subprocess.run([git, "-C", str(tmp_path), "commit", "--quiet", "-m", "Seed rules"], check=True)
+    result = CliRunner().invoke(main, ["repository", "setup", "--repo", str(tmp_path), "--mode", "shared"])
+    assert result.exit_code == 0, result.output
+
+    handoff = (tmp_path / ".legion/state/handoff.md").read_text(encoding="utf-8")
     assert re.findall(r"^## (.+)$", handoff, re.MULTILINE) == ["Branch", "State", "Legion running", "Next action", "Open decisions", "Recent evidence"]
+    assert "## State\nActivity: none\n" in handoff
+    assert "Milestone stage:" not in handoff
     assert "base commit" in handoff
-    assert "## State\nMilestone stage: none\nActivity: none\n" in handoff
-    assert "## Recent evidence\nnone\n" in handoff
-    assert "Milestone stage: <milestone-id> | <stage>" in handoff
-    assert "- <work reference> | <settled outcome> | commit <sha>" in handoff
     takeover = read("legion-overseer/references/takeover.md")
-    assert "](handoff-template.md)" in takeover
+    assert "Activity: reviewing reports" in takeover
+    assert "leave the milestone’s stored stage untouched" in takeover
+    assert "handoff-template.md" in takeover
     assert "roadmap.md#report-status" in takeover
     roadmap = read("legion-overseer/references/roadmap.md")
     assert "item statuses" in roadmap.lower()
@@ -36,28 +61,20 @@ def test_strategy_handoff_has_one_position_source() -> None:
         assert all(stale not in guidance for stale in ("Goal and milestone;", "Current task;", "Postponed", ".legion/state/roadmap/"))
 
 
-def test_takeover_preserves_stage_while_reviewing_reports() -> None:
-    takeover = read("legion-overseer/references/takeover.md")
-    collection = next(line for line in takeover.splitlines() if line.startswith("For every terminal result"))
-    assert "Activity: reviewing reports" in collection
-    assert "preserve the milestone ID and stage" in collection
-    assert "State: reviewing reports" not in takeover
-
-
-def test_published_report_prompts_require_summary() -> None:
+def test_member_report_starts_with_factual_summary() -> None:
     report = read("legion-member/references/report-format.md")
     assert "```markdown\n## Summary\n" in report
     assert "one or two factual lines" in report
-    assert "final-answer fallback" in report
-    for prompt in ("task", "review", "dry-run", "rethink", "simplify", "judge"):
-        assert "## Summary" in read(f"legion-overseer/references/prompts/{prompt}.md")
+    prompts = SKILLS / "legion-overseer/references/prompts"
+    assert {p.name for p in prompts.glob("*.md") if "## Summary" in p.read_text(encoding="utf-8")} == {"judge.md"}
 
 
 def test_judge_summary_and_body_require_matching_verdict() -> None:
     judge = read("legion-overseer/references/prompts/judge.md")
-    assert "`Decision: accepted`" in judge
-    assert "`Decision: not accepted`" in judge
+    assert "write exactly `Decision: accepted` or `Decision: not accepted` on line one" in judge
     assert "finish with the same decision" in judge
+    flow = read("legion-overseer/references/milestone-flow.md")
+    assert "If the Summary decision disagrees with the body's final verdict, treat the result as not accepted and run the Judge again." in flow
 
 
 @pytest.mark.parametrize(

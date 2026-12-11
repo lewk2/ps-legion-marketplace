@@ -52,7 +52,16 @@ def test_dispatch_accepts_request_object(tmp_path: Path, monkeypatch: pytest.Mon
 
     monkeypatch.setattr("legion.mcp.server.start", record)
     attachment = tmp_path / "input.txt"
-    arguments = {"id": "fixture", "account": "claude-a", "mode": "build", "brief": str(tmp_path / "brief.md"), "report": str(tmp_path / "report.md"), "repo": str(tmp_path), "worktree": str(tmp_path)}
+    arguments = {
+        "id": "fixture",
+        "account": "claude-a",
+        "mode": "build",
+        "brief": str(tmp_path / "brief.md"),
+        "report": str(tmp_path / "report.md"),
+        "repo": str(tmp_path),
+        "worktree": str(tmp_path),
+        "intent": "Verify dispatch accepts a request object.",
+    }
 
     async def check() -> None:
         async with create_connected_server_and_client_session(build(tmp_path)) as session:

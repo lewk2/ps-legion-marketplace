@@ -1,6 +1,6 @@
 # Claude Code installation hint
 
-When `claude` is missing, run `legion tool install --tool claude` to inspect status and the official install command internally. Show commands only when requested or when the owner must run them themselves. Ask the owner whether to install Claude Code. Only after an explicit yes, run the same command with `--yes`; the script checks for an existing CLI before changing anything. If the owner declines, stop the account flow for this session.
+When `claude` is missing, run `legion tool install --tool claude` to inspect status and the install method. Show commands when requested or when the owner needs to run them. Ask whether to install Claude Code. After an explicit yes, run the same command with `--yes`. Legion checks for an existing CLI first. If the owner declines, stop the account flow for this session.
 
 If installation reports a new terminal is needed for PATH, ask the owner to open one and recheck status. Then repeat the setup step in [accounts.md](accounts.md): setup installs legion before login, and the owner logs in themselves when its table says `log in`. Never read credentials or tokens.
 
@@ -8,11 +8,11 @@ If winget is unavailable or fails, follow the [method choice](../../legion-repos
 
 ## Platform methods and integrity
 
-On Windows, Node is not required. The default and `--method winget` use `Anthropic.ClaudeCode`; `--method msi` and `--method zip` both run the official [install.ps1](https://claude.ai/install.ps1). The vendor manages installation and `~/.local/bin/claude.exe`; no administrator is required.
+On Windows, the default and `--method winget` use `Anthropic.ClaudeCode`. `--method msi` and `--method zip` both run the official PowerShell installer. Worker deploy uses that installer in the dedicated login. It manages `~/.local/bin/claude.exe` as a user install. [Claude Code setup guide](https://code.claude.com/docs/en/setup#install-claude-code)
 
 Payload SHA-256 verification belongs to the vendor script, which checks `https://downloads.claude.ai/claude-code-releases/<v>/manifest.json`, `platforms.win32-x64.checksum`; see [integrity docs](https://code.claude.com/docs/en/setup#binary-integrity-and-code-signing).
 
-On macOS and Linux the recipe runs `bash -c "curl -fsSL https://claude.ai/install.sh | bash"` after approval.
+On macOS and Linux, Legion runs `curl -fsSL https://claude.ai/install.sh | bash`. The recipe uses `bash -c` with empty terminal input and `pipefail` so download failures reach Legion. The installer manages `~/.local/bin/claude`. [Claude Code setup guide](https://code.claude.com/docs/en/setup#install-claude-code)
 
 For a container account, the tool Dockerfile uses Claude Code's native Linux installer. It installs the detected host Claude Code version, or resolves the latest release when the host command is absent and no verified image matches.
 

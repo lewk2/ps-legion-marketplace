@@ -86,6 +86,7 @@ jobs:
     if: needs.resolve-release-pr.outputs.sha != ''
     permissions:
       contents: read
+      pull-requests: read
     uses: ./.github/workflows/tests.yml
     with:
       sha: ${{ needs.resolve-release-pr.outputs.sha }}

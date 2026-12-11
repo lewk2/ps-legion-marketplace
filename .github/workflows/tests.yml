@@ -63,6 +63,26 @@ jobs:
             exit 1
           }
 
+  sign-off:
+    # Only fork pull requests need it; a deleted fork has no head repository and still runs.
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      # Checks out the default branch only: nothing from the pull request runs here.
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+      - run: python3 tools/check_signoff.py
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPOSITORY: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          OWNER: ${{ github.repository_owner }}
+
   report:
     needs: python
     if: always()
@@ -84,7 +104,7 @@ jobs:
   gate:
     # Release PRs use the trusted commit status, including while PR runs await approval.
     name: ${{ (inputs.sha != '' || (github.event_name == 'pull_request' && github.event.pull_request.user.login == 'github-actions[bot]' && startsWith(github.head_ref, 'release-please--'))) && 'release PR tests' || 'gate' }}
-    needs: [python, pr-title]
+    needs: [python, pr-title, sign-off]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -93,11 +113,13 @@ jobs:
         env:
           PYTHON_RESULT: ${{ needs.python.result }}
           TITLE_RESULT: ${{ needs.pr-title.result }}
+          SIGN_OFF_RESULT: ${{ needs.sign-off.result }}
         run: |
-          # pr-title is skipped on push and workflow_call runs; that counts as success
+          # pr-title and sign-off are skipped on push and workflow_call runs; that counts as success
           $failed = @()
           if ($env:PYTHON_RESULT -ne 'success') { $failed += "python: $env:PYTHON_RESULT" }
           if ($env:TITLE_RESULT -notin 'success', 'skipped') { $failed += "pr-title: $env:TITLE_RESULT" }
+          if ($env:SIGN_OFF_RESULT -notin 'success', 'skipped') { $failed += "sign-off: $env:SIGN_OFF_RESULT" }
           if ($failed) {
             Write-Error ($failed -join '; ')
             exit 1
