@@ -13,9 +13,9 @@ from typing import Any
 
 import pytest
 from conftest import REPO
-from test_replay import MILESTONE, handoff
 from test_sources import (
     GH_FIELDS,
+    MILESTONE,
     STATUS,
     status,
 )
@@ -23,7 +23,7 @@ from test_sources import (
 GOALS = ("legion", "goals", "list", "--json")
 BACKLOG = ("legion", "backlog", "list", "--json")
 LIMITS = ("legion", "limits", "--id", "claude-a", "--json")
-HEAD = ("git", "rev-parse", "--verify", "HEAD")
+STATE = ("git", "ls-tree", "HEAD", "--", "state")
 START = int(datetime(2026, 1, 1, tzinfo=UTC).timestamp())
 
 
@@ -35,11 +35,11 @@ def stamp(seconds: int) -> str:
 class Commands:
     def __init__(self, root: Path) -> None:
         (root / ".legion/.git").mkdir(parents=True)
-        self.history = [handoff("Tasks", activity="reviewing") + "## Next action\nRead report.\n## Open decisions\nnone\n"]
-        self.timeline = [1]
+        self.handoff = "## State\nActivity: reviewing\n## Next action\nRead report.\n## Open decisions\nnone\n"
+        self.revision = 1
         self.calls: Counter = Counter()
         self.gates: dict[tuple, threading.Event] = {}
-        milestone = {"id": MILESTONE, "title": "Monitor", "tasks": [], "status": "active"}
+        milestone = {"id": MILESTONE, "title": "Monitor", "tasks": [], "status": "active", "stage": "Tasks"}
         goal = {"id": "g", "title": "Goal", "status": "active", "milestones": [milestone]}
         self.responses = {
             STATUS: {**status(), "accounts": status()["accounts"][:1]},
@@ -51,8 +51,8 @@ class Commands:
         }
 
     def commit(self, body: str) -> None:
-        self.history.append(body)
-        self.timeline.append(len(self.history))
+        self.handoff = body
+        self.revision += 1
 
     def run(self, argv: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
         assert options["timeout"] > 0
@@ -62,21 +62,13 @@ class Commands:
             assert self.gates[args].wait(10), "test did not release slow source"
         if args in self.responses:
             value = self.responses[args]
-        elif args == HEAD:
-            value = f"{self.timeline[-1]:040x}"
-        elif args[:3] == ("git", "merge-base", "--is-ancestor"):
-            if int(args[3], 16) not in self.timeline:
-                raise subprocess.CalledProcessError(1, args)
-            value = ""
-        elif args[:2] == ("git", "log"):
-            revision = args[args.index("--") - 1]
-            after = int(revision.split("..")[0], 16) if ".." in revision else 0
-            value = "\n".join(f"{n:040x} {START + n} " + (f"{self.timeline[i - 1]:040x}" if i else "") for i, n in enumerate(self.timeline) if n > after)
+        elif args == STATE:
+            value = f"040000 tree {self.revision:040x}\tstate\n"
         elif args[:2] == ("git", "ls-tree"):
-            assert args[-1] == "state/handoff.md"
-            value = f"100644 blob {args[2]}\tstate/handoff.md\n"
+            assert args[-1] == "handoff.md"
+            value = f"100644 blob {args[2]}\thandoff.md\n"
         elif args[:3] == ("git", "cat-file", "blob"):
-            value = self.history[int(args[3], 16) - 1]
+            value = self.handoff
         else:
             raise AssertionError(f"Unexpected source command {args}")
         return subprocess.CompletedProcess(argv, 0, value if isinstance(value, str) else json.dumps(value))
@@ -125,7 +117,7 @@ def test_metrics_publish_during_slow_read(tmp_path: Path, start_watcher: Callabl
         assert data["mode"] == "metrics-only"
         assert data["counts"] == {"activeRuns": 0, "finishedOpen": 0, "openGoals": None, "backlog": 2}
         assert data["identity"] == {"repository": tmp_path.name, "guardian": "guardian-a"}
-        assert data["work"] == {"milestoneId": MILESTONE, "stage": "Tasks", "activity": "reviewing", "nextAction": "Read report.", "openDecision": None}
+        assert data["work"] == {"milestoneId": None, "stage": None, "activity": "reviewing", "nextAction": "Read report.", "openDecision": None}
         assert data["sourceHealth"]["github"] == {"state": "idle", "observedAt": None}
         assert data["usage"][0]["account"] == "claude-a"
         assert "lastEvent" not in data
@@ -141,11 +133,12 @@ def test_metrics_publish_during_slow_read(tmp_path: Path, start_watcher: Callabl
     finally:
         commands.gates[GOALS].set()
     settle(watcher, 65)
-    assert "stage" not in read(tmp_path)["roadmap"][0]["milestones"][0]
+    assert read(tmp_path)["work"]["milestoneId"] == MILESTONE
+    assert read(tmp_path)["work"]["stage"] == "Tasks"
     assert commands.calls[GOALS] <= 2
     assert commands.calls[BACKLOG] == 2
     assert commands.calls[LIMITS] == 1
-    assert commands.calls[STATUS] == commands.calls[HEAD] == 14
+    assert commands.calls[STATUS] == commands.calls[STATE] == 14
 
     commands.responses[STATUS]["warnings"] = ["partial"]
     settle(watcher, 70)
@@ -169,7 +162,7 @@ def test_superseded_pr_response_is_discarded(tmp_path: Path, start_watcher: Call
 
     for number in (1, 2):
         commands.responses[pr(number)] = {"number": number, "title": str(number), "state": "OPEN", "headRefOid": str(number) * 40, "statusCheckRollup": [{"name": "lint", "conclusion": "FAILURE"}]}
-    commands.history[0] += "## Branch\nPR #1\n"
+    commands.handoff += "## Branch\nPR #1\n"
     watcher = start_watcher()
     settle(watcher, 0)
     assert read(tmp_path)["pr"][0]["number"] == 1
@@ -177,7 +170,7 @@ def test_superseded_pr_response_is_discarded(tmp_path: Path, start_watcher: Call
         commands.gates[pr(number)] = threading.Event()
     try:
         settle(watcher, 60, slow="github")
-        commands.commit(handoff("Judge") + "## Branch\nPR #2\n")
+        commands.commit("## Branch\nPR #2\n")
         settle(watcher, 65, slow="github")
         data = read(tmp_path)
         assert data["pr"] == []
@@ -202,10 +195,10 @@ def test_superseded_pr_response_is_discarded(tmp_path: Path, start_watcher: Call
 def test_changed_sources_refresh_only_their_dependants(tmp_path: Path, start_watcher: Callable, commands: Commands) -> None:
     watcher = start_watcher()
     settle(watcher, 0)
-    commands.commit(handoff("Tasks"))
+    commands.commit(commands.handoff)
     settle(watcher, 5)
     assert commands.calls[BACKLOG] == 2
-    commands.commit(handoff("Tasks"))
+    commands.commit(commands.handoff)
     accounts = status()["accounts"][:2]
     commands.responses[STATUS]["accounts"] = accounts
     readings = commands.responses[LIMITS]
@@ -220,7 +213,7 @@ def test_changed_sources_refresh_only_their_dependants(tmp_path: Path, start_wat
         ("claude-a", "stale", stamp(0)),
         ("claude-b", "current", stamp(0)),
     ]
-    assert [e["type"] for e in data["recent"]] == ["stage"]
+    assert data["recent"] == []
 
 
 def test_failed_atomic_publish_keeps_complete_snapshot(tmp_path: Path, watch: ModuleType) -> None:

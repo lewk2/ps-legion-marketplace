@@ -1,16 +1,25 @@
+import importlib
 import json
+import os
+import shutil
 import subprocess
 from pathlib import Path
 from types import ModuleType
 from typing import Any
 
 import pytest
-from test_replay import DATE
-from test_replay import sources as sources_fixture
+from conftest import REPO
 
-sources = sources_fixture
+DATE = "2026-01-01T09:00:00+00:00"
+MILESTONE = "20260101-090000-aaaa"
 STATUS = ("legion", "status", "--json")
 GH_FIELDS = "number,title,state,headRefOid,statusCheckRollup"
+
+
+@pytest.fixture
+def sources(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    monkeypatch.syspath_prepend(str(REPO / "plugins/legion/skills/legion-narrator"))
+    return importlib.import_module("sources")
 
 
 @pytest.fixture
@@ -44,7 +53,154 @@ def status(*runs: dict) -> dict:
             {"id": "codex-c", "tool": "codex", "placement": "ssh", "config_dir": None},
         ],
         "dispatches": list(runs),
+        "recent_dispatches": [],
     }
+
+
+def test_status_reads_closed_history_from_the_exact_report(tmp_path: Path, sources: ModuleType, commands: dict) -> None:
+    report = tmp_path / "report.md"
+    report.write_text("## Summary\n\nVerified the fix.\nChecks passed.\n\n## Checks run\nPrivate body.", encoding="utf-8")
+    raw = commands[STATUS] = status({**dispatch("running"), "intent": "Review watcher", "report": str(report)})
+    raw["recent_dispatches"] = [
+        {**dispatch("done", "run-new"), "ended": "2026-01-01T09:00:10Z", "report": str(report)},
+        {**dispatch("failed", "run-old"), "ended": DATE, "report": str(tmp_path / "missing.md"), "intent": "Check limits"},
+    ]
+    result = sources.read_status(tmp_path, DATE)
+    assert result.active == 1
+    assert result.finished_open == 0
+    assert result.runs[0]["intent"] == "Review watcher"
+    assert [row["id"] for row in result.recent] == ["run-new", "run-old"]
+    assert result.recent[0]["summary"] == "Verified the fix.\nChecks passed."
+    assert result.recent[1]["summary"] is None
+    assert result.recent[1]["intent"] == "Check limits"
+    assert result.recent[1]["task"] == "Review monitor"
+    assert result.recent[1]["state"] == "failed"
+    assert "report.md" not in str(result)
+    assert "Private body" not in str(result)
+
+
+@pytest.mark.parametrize("kind", ["missing", "outside", "relative", "traversal", "directory", "file link", "parent link", "fifo", "heading", "empty", "too many lines", "overlong", "invalid utf8"])
+def test_closed_report_falls_back_to_run_fields(tmp_path: Path, sources: ModuleType, commands: dict, kind: str) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    good = b"## Summary\nShould never appear.\n"
+    report = repo / "exact.md"
+    (repo / "exact.md.last.md").write_bytes(good)
+    if kind == "outside":
+        report = tmp_path / "outside.md"
+        report.write_bytes(good)
+        commands["git", "worktree", "list", "--porcelain", "-z"] = ""
+    elif kind == "relative":
+        report = Path("exact.md.last.md")
+    elif kind == "traversal":
+        report = repo / ".." / "repo" / "exact.md.last.md"
+    elif kind == "directory":
+        report.mkdir()
+    elif kind in {"file link", "parent link"}:
+        try:
+            if kind == "file link":
+                report.symlink_to(repo / "exact.md.last.md")
+            else:
+                link = repo / "link"
+                link.symlink_to(repo, target_is_directory=True)
+                report = link / "exact.md.last.md"
+        except OSError:
+            pytest.skip("symlink creation unavailable")
+    elif kind == "fifo":
+        if not hasattr(os, "mkfifo"):
+            pytest.skip("FIFO unavailable")
+        os.mkfifo(report)
+    elif kind != "missing":
+        body = {
+            "heading": b"## Results\nShould never appear.",
+            "empty": b"## Summary\n\n## Checks",
+            "too many lines": good + b"Line two.\nLine three.\n",
+            "overlong": good + b"X" * 9000,
+            "invalid utf8": b"## Summary\n\xff",
+        }
+        report.write_bytes(body[kind])
+    raw = commands[STATUS] = status()
+    raw["recent_dispatches"] = [{**dispatch("lost"), "intent": "Find the issue", "report": str(report), "ended": DATE}]
+    (run,) = sources.read_status(repo, DATE).recent
+    assert run == {"id": "run-17", "task": "Review monitor", "intent": "Find the issue", "account": "claude-a", "mode": "review", "state": "lost", "endedAt": DATE, "summary": None}
+
+
+@pytest.mark.integration
+def test_status_admits_a_real_linked_worktree_report(tmp_path: Path, sources: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo, lane, foreign = (tmp_path / name for name in ("repo", "lane", "foreign"))
+    repo.mkdir()
+    foreign.mkdir()
+    run = subprocess.run
+    for folder in (repo, foreign):
+        run(["git", "init", "-q"], cwd=folder, check=True)
+    run(["git", "-c", "user.email=test@example.invalid", "-c", "user.name=Fixture", "commit", "--allow-empty", "-qm", "Start"], cwd=repo, check=True)
+    run(["git", "worktree", "add", "-q", "--detach", str(lane)], cwd=repo, check=True)
+    raw = status()
+    for folder in (lane, foreign):
+        report = folder / "exact.md"
+        report.write_text("## Summary\nLinked result.\n## Details\n" + "private body " * 3000, encoding="utf-8")
+        raw["recent_dispatches"].append({**dispatch("done", folder.name), "report": str(report), "ended": DATE})
+
+    def command(argv: list[str], **options: Any) -> subprocess.CompletedProcess[str]:
+        if tuple(argv) == STATUS:
+            return subprocess.CompletedProcess(argv, 0, json.dumps(raw))
+        return run(argv, **options)
+
+    monkeypatch.setattr(subprocess, "run", command)
+    assert [row["summary"] for row in sources.read_status(repo, DATE).recent] == ["Linked result.", None]
+    (lane / ".git").unlink()
+    run(["git", "init", "-q"], cwd=lane, check=True)
+    assert [row["summary"] for row in sources.read_status(repo, DATE).recent] == [None, None]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("private", [True, False], ids=["Private", "Shared"])
+def test_reads_current_committed_handoff(tmp_path: Path, sources: ModuleType, private: bool) -> None:
+    state = tmp_path / ".legion/state"
+    state.mkdir(parents=True)
+    owner = state.parent if private else tmp_path
+    path = state / "handoff.md"
+    executable = shutil.which("git")
+    assert executable is not None
+
+    def git(*args: str) -> None:
+        subprocess.run([executable, *args], cwd=owner, check=True, capture_output=True)
+
+    git("init", "-q")
+    path.write_text(
+        "## State\nMilestone stage: legacy\nActivity: Reviewing.  Awaiting checks.\n"
+        "## Next action\nRead the result.\nKeep going.\n"
+        "## Open decisions\nPublish?\n"
+        "## Branch\nPR #7\n## Recent evidence\n- legacy | Closed work.\n",
+        encoding="utf-8",
+    )
+    git("add", ".")
+    git("-c", "user.email=test@example.invalid", "-c", "user.name=Fixture", "commit", "-qm", "Current state")
+    path.write_text("## State\nActivity: Pending edit.\n", encoding="utf-8")
+    cursor, handoff = sources.read_handoff(tmp_path, None)
+    assert dict(handoff) == {"activity": "Reviewing.  Awaiting checks.", "nextAction": "Read the result.\nKeep going.", "openDecision": "Publish?", "pr": "7"}
+    assert sources.read_handoff(tmp_path, cursor) is None
+
+
+@pytest.mark.parametrize(
+    ("goal_status", "milestone_status", "other_goal", "other_milestone", "expected"),
+    [
+        ("active", "active", "planned", "waiting", None),
+        ("active", "active", "waiting", "paused", None),
+        ("waiting", "active", "paused", "planned", "Judge"),
+        ("active", "waiting", "planned", "paused", "Judge"),
+        ("paused", "active", "planned", "paused", None),
+        ("active", "paused", "planned", "done", None),
+    ],
+)
+def test_goals_choose_only_one_current_milestone(
+    tmp_path: Path, sources: ModuleType, commands: dict, goal_status: str, milestone_status: str, other_goal: str, other_milestone: str, expected: str | None
+) -> None:
+    first = {"id": MILESTONE, "title": "Monitor", "status": milestone_status, "stage": "Judge", "tasks": []}
+    goal = {"id": "g", "title": "Goal", "status": goal_status, "milestones": [first, {**first, "id": "other", "status": other_milestone}]}
+    commands["legion", "goals", "list", "--json"] = {"counts": {"goal": 2}, "problems": [], "goals": [goal, {**goal, "id": "g2", "status": other_goal, "milestones": []}]}
+    _, _, current = sources.read_goals(tmp_path)
+    assert current == {"milestoneId": MILESTONE if expected else None, "stage": expected}
 
 
 def test_status_reads_open_runs_counts_and_elapsed_time(tmp_path: Path, sources: ModuleType, commands: dict) -> None:
@@ -71,6 +227,9 @@ def test_status_reads_open_runs_counts_and_elapsed_time(tmp_path: Path, sources:
     commands[STATUS] = {**status(), "dispatches": {}}
     with pytest.raises(ValueError):
         sources.read_status(tmp_path, DATE)
+    commands[STATUS] = {**status(), "recent_dispatches": [dispatch("running")]}
+    with pytest.raises(ValueError):
+        sources.read_status(tmp_path, DATE)
 
 
 def test_strategy_and_limits_preserve_order_and_unknowns(tmp_path: Path, sources: ModuleType, commands: dict) -> None:
@@ -80,7 +239,8 @@ def test_strategy_and_limits_preserve_order_and_unknowns(tmp_path: Path, sources
     side = {"id": "s", "title": "Side work", "status": "planned", "milestones": []}
     commands["legion", "goals", "list", "--json"] = {"counts": {"goal": 2}, "problems": [], "goals": [side, goal]}
     commands["legion", "backlog", "list", "--json"] = {"counts": {"backlog": 3}, "problems": []}
-    count, roadmap = sources.read_goals(tmp_path)
+    count, roadmap, selection = sources.read_goals(tmp_path)
+    assert selection == {"milestoneId": "m", "stage": None}
     assert count == 2
     assert [item["id"] for item in roadmap] == ["s", "g"]
     current = roadmap[1]["milestones"][0]

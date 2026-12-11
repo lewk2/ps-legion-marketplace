@@ -12,18 +12,18 @@ const sha = "abcdef0123".repeat(4);
 const time = "2026-01-01T09:00:00Z";
 const many = make => Array.from({length:30}, (_, i) => make(i + 1));
 const task = i => ({id:String(i), title:"Review the long milestone report ".repeat(4), status:"active"});
-const event = {type:"outcome", key:"event-1", source:sha, time, detail:milestone + " task 4 | Review complete."};
+const closed = {id:"closed-1", endedAt:time, summary:"Review complete.", state:"failed", account:"account-a", intent:"Check the rollout"};
 const data = {
   mode:"metrics-only", identity:{repository:"project-a", guardian:"guardian-a"},
   counts:{activeRuns:30, finishedOpen:0, openGoals:2, backlog:5},
   work:{milestoneId:milestone, stage:"Gate fixes", activity:"Reviewing the report.", nextAction:"Read the latest report.", openDecision:null},
-  narrative:{}, recent:many(() => event),
+  narrative:{}, recent:many(i => ({...closed, id:"closed-" + i})).slice(0,20),
   roadmap:[
     {title:"Monitor", status:"active", milestones:[{id:milestone, title:"Local dashboard", status:"active", tasks:many(task)}]},
     {title:"Side work", milestones:[{id:"side", title:"Small requests", tasks:[task(1),task(2)]}]}
   ],
   pr:many(i => ({number:i, title:"Long pull request title ".repeat(9), headRefOid:sha, state:i <= 20 ? "OPEN" : "MERGED", checks:i === 20 ? [{name:"lint", state:"FAILURE"}] : []})),
-  runs:many(i => ({id:"run-" + i, state:"running", task:"Review report", account:"account-a"})),
+  runs:many(i => ({id:"run-" + i, state:"running", task:"Review report", intent:"Check the rollout", account:"account-a"})),
   usage:many(i => ({account:"account-" + i, state:"current", windows:[{window:"weekly", usedPercent:43}]})),
   sourceHealth:{git:{state:"current"}, github:{state:"current"}}
 };
@@ -41,30 +41,30 @@ frame.onload = () => {
       const root = doc.documentElement;
       check(win.innerWidth === width && win.innerHeight === height, "wrong viewport");
       check(root.scrollWidth === width && root.scrollHeight === height, "document is " + root.scrollWidth + "×" + root.scrollHeight);
-      check(get("headline").textContent.startsWith("Local dashboard task 4"), "headline shows milestone ID");
+      check(get("headline").textContent === closed.summary, "headline is missing the report summary");
       const entry = get("activity").querySelector(".entry");
-      check(entry?.textContent.includes("Local dashboard task 4"), "activity shows milestone ID");
-      check(entry?.querySelector("small").textContent.endsWith("abcdef0"), "activity shows full SHA");
-      check(event.detail.startsWith(milestone) && event.source === sha, "snapshot IDs changed");
+      check(entry?.textContent.includes(closed.summary), "activity is missing the report summary");
+      check(entry?.querySelector(".bad").textContent.includes("failed"), "failed outcome is hidden");
+      check(get("runs").querySelector(".entry")?.textContent.includes("Check the rollout"), "live intent is missing");
       check(get("stage").textContent.includes("Gate fixes") && get("stage").textContent.includes("Reviewing the report."), "stage or activity hidden");
       check(get("road-head").textContent.includes("Gate fixes"), "matching milestone stage missing");
       check(get("prs").querySelector(".entry .bad")?.textContent === "1 failed", "failing PR hidden");
-      for (const [id,total] of Object.entries({tasks:30,runs:30,usage:30,prs:20,activity:30})) {
+      for (const [id,total] of Object.entries({tasks:30,runs:30,usage:30,prs:20,activity:20})) {
         const list = get(id), shown = list.querySelectorAll(".entry").length;
         check(shown > 0, id + " has no visible entry");
         check(list.querySelector(".more")?.textContent === "+" + (total - shown) + " more", id + " overflow count");
         check(list.lastElementChild.getBoundingClientRect().bottom <= list.closest("section").getBoundingClientRect().bottom, id + " overflow clipped");
       }
-      const closed = get("closed");
-      const shownClosed = closed.querySelectorAll("span").length;
-      check(closed.querySelector(".more")?.textContent === "+" + (10 - shownClosed) + " more" || shownClosed === 10, "closed PR overflow count");
+      const closedPrs = get("closed");
+      const shownClosed = closedPrs.querySelectorAll("span").length;
+      check(closedPrs.querySelector(".more")?.textContent === "+" + (10 - shownClosed) + " more" || shownClosed === 10, "closed PR overflow count");
       const unknown = "20260101-090000-bbbb";
-      const other = {...event, detail:unknown + " task 1 | Review complete."};
+      const other = {...closed, summary:null, task:"Check the deployment"};
       win.render({...data, recent:[other], work:{...data.work, milestoneId:unknown}});
-      check(get("headline").textContent === other.detail, "unknown milestone label changed");
-      check(get("road-head").textContent.includes("stage unknown"), "fallback milestone borrowed the handoff stage");
+      check(get("headline").textContent === other.task + " · " + other.intent, "missing report fallback differs");
+      check(get("road-head").textContent.includes("stage unknown"), "fallback milestone borrowed another milestone's stage");
       const work = {...data.work, openDecision:"Publish this milestone?"};
-      win.render({...data, work, mode:"narration", narrative:{whatHappened:"Review finished."}, narratedAt:time, narratedThrough:event.key,
+      win.render({...data, work, mode:"narration", narrative:{whatHappened:"Review finished."}, narratedAt:time, narratedThrough:closed.id,
         sourceHealth:{...data.sourceHealth, narrator:{state:"current"}}});
       check(get("headline").textContent === "Review finished.", "narrated headline missing");
       check(get("next").textContent === work.nextAction && get("owner").textContent === work.openDecision, "handoff text changed");

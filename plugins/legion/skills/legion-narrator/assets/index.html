@@ -181,11 +181,6 @@ h2 { font: 600 11px/1.2 var(--mono); letter-spacing: .08em; text-transform: uppe
 }
 #activity .entry:hover { background: var(--panel-hover); }
 #activity .detail { font: 450 13.5px/1.3 var(--sans); color: var(--text); }
-.ctx-tag {
-  display: inline-block; font: 500 11px/1.3 var(--mono); color: var(--accent);
-  background: var(--accent-soft); padding: 0 5px; border-radius: 4px; margin-right: 6px; vertical-align: 1px;
-}
-.ctx-sep { display: none; }
 
 #road-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 3px; }
 #road-head .line, #closed, #other-goals { min-height: 19px; }
@@ -429,37 +424,26 @@ function render(data) {
     add(stat, "b", data.counts[key] ?? "—");
     stat.append(label);
   }
-  const work = data.work, event = data.recent[0], prose = data.narrative;
-  const titles = new Map(data.roadmap.flatMap(goal => goal.milestones.map(m => [m.id,m.title])));
-  const detail = text => text?.replace(/\b\d{8}-\d{6}-[0-9a-f]{4}\b/g, id => titles.get(id) || id);
+  const work = data.work, recent = data.recent[0], prose = data.narrative;
+  const detail = run => run.summary || joined(run.task, run.intent) || run.id;
   const narrated = data.mode === "narration" && data.narratedAt;
   const headline = narrated && prose.whatHappened;
-  const current = narrated && data.narratedThrough === event?.key && data.sourceHealth.narrator?.state === "current";
-  const atNode = put(get("at"), headline ? joined(current ? "Narrated" : "Stale narration", when(data.narratedAt)) : (event ? when(event.time) : ""));
+  const current = narrated && data.recent.some(run => run.id === data.narratedThrough) && data.sourceHealth.narrator?.state === "current";
+  const atNode = put(get("at"), headline ? joined(current ? "Narrated" : "Stale narration", when(data.narratedAt)) : (recent ? joined(when(recent.endedAt), recent.state) : ""));
   atNode.classList.toggle("stale", Boolean(headline && !current));
-  put(get("headline"), headline || detail(event?.detail) || "Awaiting a recorded work update.");
+  put(get("headline"), headline || (recent ? detail(recent) : "Awaiting a recorded work update."));
   put(get("next"), work.nextAction || "No recorded next action.");
   put(get("owner"), work.openDecision || "No recorded request.");
   get("owner-well").classList.toggle("attention", Boolean(work.openDecision && !/^none\.?$/i.test(work.openDecision.trim())));
-  const sentences = text => text.split(/(?<=[.!?])\s+|\n+/).filter(Boolean);
-  rows("stage", [...sentences(work.stage || "Stage unknown."), ...sentences(work.activity === "none" ? "Idle." : work.activity || "Activity unknown.")], "", (row,s) => add(row,"span",s,"clip"));
-  rows("activity", data.recent, "No recorded activity.", (row,e) => {
-    add(row, "small", joined(when(e.time),e.type,e.source.slice(0,7)), "clip");
-    const full = detail(e.detail) || "";
-    const span = add(row, "span", null, "clip detail");
-    span.title = full;
-    const pipe = full.indexOf(" | ");
-    if (pipe > 0 && pipe < 36) {
-      add(span, "span", full.slice(0, pipe), "ctx-tag");
-      add(span, "span", " | ", "ctx-sep");
-      span.append(full.slice(pipe + 3));
-    } else {
-      span.textContent = full;
-    }
+  rows("stage", [work.stage || "Stage unknown.", work.activity || "Activity unknown."], "", (row,s) => add(row,"span",s,"clip"));
+  rows("activity", data.recent, "No closed dispatches.", (row,run) => {
+    const cls = ["failed", "lost", "stopped"].includes(run.state) ? "clip bad" : "clip";
+    add(row, "small", joined(when(run.endedAt), run.state, run.account), cls);
+    add(row, "span", detail(run), "clip detail").title = joined(detail(run), run.summary && run.intent);
   });
   roadmap(data);
   rows("runs", data.runs, data.counts.activeRuns === null ? "Dispatch status unknown." : "No open dispatches.", (row,r) => {
-    add(row, "span", r.task || r.id, "clip grow");
+    add(row, "span", joined(r.task, r.intent) || r.id, "clip grow");
     add(row, "small", joined(r.account,r.mode,r.elapsedSeconds == null ? "" : Math.floor(r.elapsedSeconds / 60) + " min"), "clip");
     add(row, "span", r.state, "badge fixed");
   });

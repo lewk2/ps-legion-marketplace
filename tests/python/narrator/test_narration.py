@@ -7,9 +7,9 @@ from types import ModuleType
 from typing import Any
 
 import pytest
-from test_replay import handoff
 from test_sources import GH_FIELDS, STATUS, dispatch
 from test_watch import (
+    GOALS,
     LIMITS,
     Commands,
     read,
@@ -39,6 +39,11 @@ class Client(Commands):
         self.started = threading.Event()
         self.block = threading.Event()
         self.block.set()
+
+    def close(self, intent: str, *, outcome: str = "done", report: Path | None = None) -> None:
+        prior = self.responses[STATUS]["recent_dispatches"]
+        run = dispatch(outcome, f"closed-{len(prior)}")
+        prior.insert(0, {**run, "intent": intent, "ended": stamp(len(prior)), "report": str(report) if report else ""})
 
     def run(self, argv: list[str], **options: Any) -> subprocess.CompletedProcess:
         if argv[0] != "claude":
@@ -107,7 +112,7 @@ def test_local_haiku_invocation_requires_empty_init_tools_and_mcp(tmp_path: Path
     client.init = init
     watcher = start_watcher(account="claude-a")
     settle(watcher, 0)
-    client.commit(handoff("Judge"))
+    client.close("Judge the work")
     settle(watcher, 5)
     settle(watcher, 20)
     data = read(tmp_path)
@@ -116,21 +121,21 @@ def test_local_haiku_invocation_requires_empty_init_tools_and_mcp(tmp_path: Path
     if init == [INIT]:
         assert data["mode"] == "narration"
         assert data["narrative"] == PROSE
-        assert data["narratedThrough"] == data["recent"][0]["key"]
+        assert data["narratedThrough"] == data["recent"][0]["id"]
     else:
         assert data["mode"] == "metrics-only"
         assert data["sourceHealth"]["narrator"]["state"] == "unavailable"
         assert "isolation" in capsys.readouterr().out.lower()
         assert data["narratedAt"] is None
-        client.commit(handoff("Reflect"))
+        client.close("Reflect on the work")
         settle(watcher, 30)
         settle(watcher, 90)
         assert len(client.inputs) == 1
-        assert read(tmp_path)["work"]["stage"] == "Reflect"
+        assert read(tmp_path)["recent"][0]["intent"] == "Reflect on the work"
 
 
 def test_only_settled_evidence_starts_one_bounded_call(tmp_path: Path, start_watcher: Callable, client: Client) -> None:
-    client.history[0] += "## Branch\nPR #1\n"
+    client.handoff += "## Branch\nPR #1\n"
     pr = ("gh", "pr", "view", "1", "--repo", "example/project", "--json", GH_FIELDS)
     client.responses[pr] = {"number": 1, "title": "one", "state": "OPEN", "headRefOid": "a" * 40, "statusCheckRollup": []}
     watcher = start_watcher(account="claude-a")
@@ -143,11 +148,13 @@ def test_only_settled_evidence_starts_one_bounded_call(tmp_path: Path, start_wat
     data = read(tmp_path)
     assert data["pr"][0]["checks"][0]["state"] == "FAILURE"
     assert data["counts"]["activeRuns"] == 1
-    assert [e["type"] for e in data["recent"]] == ["stage"]
+    assert data["recent"] == []
     assert not client.inputs
-    client.commit(handoff("Judge", "- ad hoc | Verified checks at /private/path\n- ad hoc | api_key=test-marker"))
+    client.close("Verified checks at /private/path")
+    client.close("api_key=test-marker", outcome="failed")
     settle(watcher, 305)
-    client.commit(handoff("Reflect", "- ad hoc | Reviewed fixes.\n" + "\n".join(f"- ad hoc | {i} {'文' * 300}" for i in range(50))))
+    for i in range(18):
+        client.close(f"{i} {'文' * 650}")
     settle(watcher, 315)
     settle(watcher, 329)
     assert not client.inputs
@@ -156,7 +163,7 @@ def test_only_settled_evidence_starts_one_bounded_call(tmp_path: Path, start_wat
     prompt = client.inputs[0]
     assert len(prompt.encode()) <= 8192
     assert "whatHappened" in prompt
-    assert "49 文" in prompt
+    assert "17 文" in prompt
     assert "project instruction marker" not in prompt
     assert "/private/path" not in prompt
     assert "test-marker" not in prompt
@@ -168,17 +175,18 @@ def test_only_settled_evidence_starts_one_bounded_call(tmp_path: Path, start_wat
 def test_reply_after_newer_batch_is_discarded(tmp_path: Path, start_watcher: Callable, client: Client) -> None:
     watcher = start_watcher(account="claude-a")
     settle(watcher, 0)
-    client.commit(handoff("Judge") + "## Open decisions\nPublish?\n")
+    client.close("Judge the work")
+    client.commit("## Open decisions\nPublish?\n")
     settle(watcher, 5)
     client.block.clear()
     try:
         settle(watcher, 20, slow="narrator")
         assert client.started.wait(3)
-        client.commit(handoff("Reflect"))
+        client.close("Reflect on the work")
         settle(watcher, 25, slow="narrator")
         settle(watcher, 55, slow="narrator")
         assert read(tmp_path)["updatedAt"] == stamp(55)
-        assert read(tmp_path)["work"]["stage"] == "Reflect"
+        assert read(tmp_path)["recent"][0]["intent"] == "Reflect on the work"
         assert len(client.inputs) == 1
     finally:
         client.block.set()
@@ -190,7 +198,26 @@ def test_reply_after_newer_batch_is_discarded(tmp_path: Path, start_watcher: Cal
     assert len(client.inputs) == 2
     assert "Judge" in client.inputs[0]
     assert "Reflect" in client.inputs[1]
-    assert read(tmp_path)["narratedThrough"] == read(tmp_path)["recent"][0]["key"]
+    assert read(tmp_path)["narratedThrough"] == read(tmp_path)["recent"][0]["id"]
+
+
+def test_stage_change_discards_reply_without_starting_another_call(tmp_path: Path, start_watcher: Callable, client: Client) -> None:
+    watcher = start_watcher(account="claude-a")
+    settle(watcher, 0)
+    client.close("Verify the result")
+    settle(watcher, 5)
+    client.block.clear()
+    try:
+        settle(watcher, 20, slow="narrator")
+        assert client.started.wait(3)
+        client.responses[GOALS]["goals"][0]["milestones"][0]["stage"] = "Judge"
+        settle(watcher, 60, slow="narrator")
+        assert read(tmp_path)["work"]["stage"] == "Judge"
+    finally:
+        client.block.set()
+    settle(watcher, 90)
+    assert read(tmp_path)["narratedAt"] is None
+    assert len(client.inputs) == 1
 
 
 @pytest.mark.parametrize("opening", ["```", "```json"])
@@ -221,18 +248,18 @@ def test_fence_with_extra_text_is_rejected(watch: ModuleType, template: str) -> 
 def test_invalid_reply_keeps_timestamped_prose(tmp_path: Path, start_watcher: Callable, client: Client, reply: str | None) -> None:
     watcher = start_watcher(account="claude-a")
     settle(watcher, 0)
-    client.commit(handoff("Judge"))
+    client.close("Judge the work")
     settle(watcher, 5)
     settle(watcher, 20)
     previous = read(tmp_path)
     client.reply = reply
-    client.commit(handoff("Reflect"))
+    client.close("Reflect on the work")
     settle(watcher, 30)
     settle(watcher, 80)
     data = read(tmp_path)
     assert previous["narrative"] == data["narrative"] == PROSE
     assert previous["narratedAt"] == data["narratedAt"] == stamp(20)
-    assert previous["narratedThrough"] == data["narratedThrough"] != data["recent"][0]["key"]
+    assert previous["narratedThrough"] == data["narratedThrough"] != data["recent"][0]["id"]
     assert data["sourceHealth"]["narrator"] == {"state": "stale", "observedAt": stamp(20)}
     settle(watcher, 180)
     assert len(client.inputs) == 2
@@ -249,39 +276,51 @@ def test_metrics_survive_unavailable_selection(tmp_path: Path, start_watcher: Ca
         row["placement"] = case
     watcher = start_watcher(account="other" if case == "missing-account" else "claude-a")
     settle(watcher, 0)
-    client.commit(handoff("Judge"))
+    client.close("Judge the work")
     settle(watcher, 5)
     settle(watcher, 20)
     data = read(tmp_path)
     assert not client.inputs
     assert data["mode"] == "metrics-only"
-    assert data["work"]["stage"] == "Judge"
+    assert data["work"]["stage"] == "Tasks"
+    assert data["recent"][0]["intent"] == "Judge the work"
     assert data["sourceHealth"]["narrator"]["state"] == "unavailable"
     assert "metrics only" in capsys.readouterr().out.lower()
 
 
-def test_prompt_redacts_handoff_and_ignores_report(tmp_path: Path, start_watcher: Callable, client: Client) -> None:
+def test_closed_report_summary_reaches_snapshot_and_prompt(tmp_path: Path, start_watcher: Callable, client: Client) -> None:
     report = tmp_path / "report.md"
     report.write_text("## Summary\nTests passed.\n## Details\nBody marker.\n", encoding="utf-8")
     watcher = start_watcher(account="claude-a")
     settle(watcher, 0)
-    client.commit(handoff("Judge", "- ad hoc | Fixed /private/folder\n- ad hoc | token=test-marker") + "## Next action\nReview check.\n")
-    client.responses[STATUS]["dispatches"] = [{**dispatch("done"), "report": str(report)}]
+    client.commit("## State\nActivity: Fixed /private/folder\n## Next action\nReview check.\n")
+    client.responses[STATUS]["dispatches"] = [{**dispatch("done", "closed-0"), "report": str(report), "intent": "token=test-marker"}]
     settle(watcher, 5)
     settle(watcher, 20)
+    assert not client.inputs
+    assert read(tmp_path)["counts"]["finishedOpen"] == 1
+    client.responses[STATUS]["dispatches"] = []
+    client.close("Check the fix", report=report)
+    settle(watcher, 25)
+    settle(watcher, 40)
     (prompt,) = client.inputs
-    assert all(text in prompt for text in ("Fixed [path]", "[redacted]"))
-    assert all(text not in prompt for text in ("Tests passed.", "Body marker.", "/private/folder", "test-marker"))
-    assert read(tmp_path)["work"]["nextAction"] == "Review check."
+    assert all(text in prompt for text in ("Fixed [path]", "Tests passed.", "Tasks"))
+    snapshot = read(tmp_path)
+    assert snapshot["recent"][0]["summary"] == "Tests passed."
+    assert snapshot["recent"][0]["intent"] == "Check the fix"
+    assert snapshot["work"]["nextAction"] == "Review check."
+    assert all(text not in prompt + json.dumps(snapshot) for text in ("Body marker.", str(report), "test-marker"))
+    assert "/private/folder" not in prompt
 
 
 def test_changed_decision_is_verbatim_with_current_prose(tmp_path: Path, start_watcher: Callable, client: Client) -> None:
     watcher = start_watcher(account="claude-a")
     settle(watcher, 0)
-    client.commit(handoff("Judge") + "## Open decisions\nPublish?\n")
+    client.close("Judge the work")
+    client.commit("## Open decisions\nPublish?\n")
     settle(watcher, 5)
     settle(watcher, 20)
-    client.commit(handoff("Judge") + "## Open decisions\nArchive?\n")
+    client.commit("## Open decisions\nArchive?\n")
     settle(watcher, 25)
     settle(watcher, 90)
     data = read(tmp_path)
@@ -296,7 +335,7 @@ def test_watcher_refuses_provider_cwd_inside_repository(tmp_path: Path, start_wa
     monkeypatch.setattr("tempfile.tempdir", str(tmp))
     watcher = start_watcher(account="claude-a")
     settle(watcher, 0)
-    client.commit(handoff("Judge"))
+    client.close("Judge the work")
     settle(watcher, 5)
     settle(watcher, 20)
     assert read(tmp_path)["mode"] == "metrics-only"
@@ -310,7 +349,7 @@ def test_distinct_narration_failures_print_once(tmp_path: Path, start_watcher: C
     for i, reply in enumerate(replies):
         client.is_error = i in (0, 3)
         client.reply = reply
-        client.commit(handoff("Judge" if i % 2 == 0 else "Reflect"))
+        client.close(f"Review attempt {i}")
         settle(watcher, 5 + 60 * i)
         settle(watcher, 20 + 60 * i)
     assert len(client.inputs) == len(replies)
@@ -322,24 +361,37 @@ def test_distinct_narration_failures_print_once(tmp_path: Path, start_watcher: C
     ]
 
 
-@pytest.mark.parametrize("rebuild", ["restart", "divergent"])
-def test_history_rebuild_is_silent(tmp_path: Path, start_watcher: Callable, client: Client, rebuild: str) -> None:
+def test_closed_history_at_startup_and_restart_is_silent(tmp_path: Path, start_watcher: Callable, client: Client) -> None:
+    client.close("Already closed")
+    client.responses[STATUS]["warnings"] = ["partial"]
     watcher = start_watcher(account="claude-a")
     settle(watcher, 0)
-    client.responses[STATUS]["dispatches"] = [dispatch("running")]
-    client.commit(handoff("Judge"))
+    assert read(tmp_path)["sourceHealth"]["status"]["state"] == "unavailable"
+    client.responses[STATUS]["warnings"] = []
     settle(watcher, 5)
-    if rebuild == "restart":
-        watcher = start_watcher(account="claude-a")
-    else:
-        client.timeline.clear()
-    client.commit(handoff("Reflect"))
-    settle(watcher, 10)
-    settle(watcher, 90)
+    client.responses[STATUS]["dispatches"] = [dispatch("running")]
+    client.responses[GOALS]["goals"][0]["milestones"][0]["stage"] = "Judge"
+    client.commit("## State\nActivity: Reviewing.\nMilestone stage: legacy\n## Recent evidence\n- legacy | Closed ad hoc work.\n")
+    settle(watcher, 60)
     data = read(tmp_path)
-    stages = ["Reflect", "Judge", "Tasks"] if rebuild == "restart" else ["Reflect"]
-    assert [e["detail"].split(" | ")[-1] for e in data["recent"]] == stages
+    assert [row["intent"] for row in data["recent"]] == ["Already closed"]
     assert data["counts"]["activeRuns"] == 1
-    assert data["narratedAt"] is None
+    assert data["work"]["stage"] == "Judge"
     assert not client.inputs
+
+    client.close("Newly closed")
+    settle(watcher, 65)
+    settle(watcher, 80)
+    (prompt,) = client.inputs
+    assert "Newly closed" in prompt
+    assert "Already closed" not in prompt
+    assert "legacy" not in prompt
+
+    restarted = start_watcher(account="claude-a")
+    settle(restarted, 85)
+    settle(restarted, 150)
+    data = read(tmp_path)
+    assert [row["intent"] for row in data["recent"]] == ["Newly closed", "Already closed"]
+    assert len(client.inputs) == 1
+    assert data["narratedAt"] is None
     assert not (tmp_path / ".legion/temp/narrator/state.json").exists()

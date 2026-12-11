@@ -1,21 +1,18 @@
-"""Read committed evidence and live facts for one host repository."""
+"""Read the current handoff and live facts for one host repository."""
 
-import hashlib
 import json
 import os
 import re
 import stat
 import subprocess
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from functools import lru_cache
+from functools import cache
 from pathlib import Path
 
 type Record = tuple[str, str]
-type Event = dict[str, str]
 
-ITEM_ID = r"\d{8}-\d{6}-[0-9a-f]{4}"
 PR_NUMBER = re.compile(r"\b(?:PRs?|pull requests?)\s*:?\s*#?\s*([1-9]\d*(?:\s*(?:[,/&]|and)\s*#?\s*[1-9]\d*)*)\b", re.IGNORECASE)
 PR_URL = re.compile(r"https?://github\.com/([\w.-]+/[\w.-]+)/pull/([1-9]\d*)\b", re.IGNORECASE)
 
@@ -54,47 +51,27 @@ def handoff_records(body: str) -> list[Record]:
             context[section].append(line)
         if section in {"## Branch", "## State"}:
             result.extend(pr_references(line))
-        if section == "## State" and line.startswith("Milestone stage: "):
-            value = line.removeprefix("Milestone stage: ").strip()
-            milestone, _, stage = value.partition(" | ")
-            if value == "none":
-                result.append(("stage", value))
-            elif re.fullmatch(ITEM_ID, milestone.strip()) and stage.strip():
-                result.append(("stage", f"{milestone.strip()} | {stage.strip()}"))
-        elif section == "## State" and line.startswith("Activity: "):
+        if section == "## State" and line.startswith("Activity: "):
             result.append(("activity", line.removeprefix("Activity: ")))
-        elif section == "## Recent evidence" and line.startswith("- "):
-            parts = [part.strip() for part in line[2:].split(" | ")]
-            outcome_parts = parts[1:-1] if re.fullmatch(r"commit [0-9a-f]{4,64}", parts[-1]) else parts[1:]
-            if parts[0] and any(outcome_parts):
-                result.append(("outcome", " | ".join(parts)))
     for heading, field in (("## Next action", "nextAction"), ("## Open decisions", "openDecision")):
         value = "\n".join(context[heading]).strip()
         if value and value not in {"none", "<exact next action>"}:
             result.append((field, value))
-    for field in ("stage", "activity"):
-        if sum(kind == field for kind, _ in result) > 1:
-            result = [record for record in result if record[0] != field]
+    if sum(kind == "activity" for kind, _ in result) > 1:
+        result = [record for record in result if record[0] != "activity"]
     return list(dict.fromkeys(result))
 
 
-def transitions(commit: str, time: str, current: list[Record], parents: Iterable[list[Record]]) -> list[Event]:
-    inherited = {record for parent in parents for record in parent}
-    events = []
-    for kind, detail in current:
-        if kind not in {"stage", "outcome"} or (kind, detail) in inherited:
-            continue
-        if kind == "stage" and detail == "none" and not any(k == "stage" for k, _ in inherited):
-            continue
-        identity = hashlib.sha256(f"{kind}\0{detail}".encode()).hexdigest()
-        events.append({"key": f"{commit}:{identity}", "source": commit, "type": kind, "time": time, "detail": detail})
-    return events
-
-
 def command(folder: Path, *args: str, timeout: float = 20) -> str:
+    env = None
+    if args[0] == "gh":
+        env = {**os.environ, "GH_HOST": "github.com", "GH_PROMPT_DISABLED": "1"}
+    elif args[0] == "git":
+        overrides = {"GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_PREFIX"}
+        env = {key: value for key, value in os.environ.items() if key not in overrides}
     return subprocess.run(  # noqa: S603 - fixed source executables, argv only
         list(args),
-        env={**os.environ, "GH_HOST": "github.com", "GH_PROMPT_DISABLED": "1"} if args[0] == "gh" else None,
+        env=env,
         cwd=folder,
         stdin=subprocess.DEVNULL,
         capture_output=True,
@@ -134,62 +111,21 @@ def state_repository(repo: Path) -> tuple[Path, str]:
     raise ValueError("Legion repository setup is incomplete")
 
 
-@dataclass
-class Replay:
-    cursor: str
-    handoff: list[Record]
-    events: list[Event]
-    rebuild: bool
-    state_changed: bool
-
-
-def replay_range(folder: Path, cursor: str | None, head: str) -> tuple[str, bool]:
-    if cursor is None:
-        return head, True
-    try:
-        git(folder, "merge-base", "--is-ancestor", cursor, head)
-    except subprocess.CalledProcessError as error:
-        if error.returncode == 1:
-            return head, True
-        # A pruned cursor needs a rebuild too. Propagate other Git failures.
-        try:
-            git(folder, "rev-parse", "--verify", "--quiet", f"{cursor}^{{commit}}")
-        except subprocess.CalledProcessError as lookup:
-            if lookup.returncode == 1:
-                return head, True
-        raise
-    return f"{cursor}..{head}", False
-
-
-def read_handoff_history(repo: Path, cursor: str | None = None) -> Replay | None:
+def read_handoff(repo: Path, cursor: str | None) -> tuple[str, list[Record]] | None:
     folder, prefix = state_repository(repo)
-    head = git(folder, "rev-parse", "--verify", "HEAD").strip()
-    if cursor == head:
+    entry = git(folder, "ls-tree", "HEAD", "--", prefix.rstrip("/"))
+    tree = entry.partition("\t")[0].split()
+    if tree and tree[1] != "tree":
+        raise ValueError("Invalid state tree")
+    state = tree[2] if tree else ""
+    if state == cursor:
         return None
-    revision, rebuild = replay_range(folder, cursor, head)
-    path = prefix + "handoff.md"
-    log = git(folder, "log", "--full-history", "--reverse", "--topo-order", "--format=%H %ct %P", revision, "--", path)
-
-    @lru_cache(maxsize=512)
-    def blob(oid: str) -> list[Record]:
-        return handoff_records(git(folder, "cat-file", "blob", oid))
-
-    @lru_cache(maxsize=32)
-    def handoff(commit: str) -> list[Record]:
-        entry = git(folder, "ls-tree", commit, "--", path)
-        header = entry.partition("\t")[0].split()
-        if header and header[0] in ("100644", "100755"):
-            return blob(header[2])
-        return []
-
-    events = []
-    for line in log.splitlines():
-        commit, seconds, *parents = line.split()
-        time = datetime.fromtimestamp(int(seconds), UTC).isoformat()
-        events.extend(transitions(commit, time, handoff(commit), (handoff(parent) for parent in parents)))
-    # A commit elsewhere in state can change the roadmap without touching the handoff.
-    state_changed = rebuild or bool(log) or bool(git(folder, "log", "-1", "--format=%H", revision, "--", prefix))
-    return Replay(head, handoff(head), events, rebuild, state_changed)
+    if state:
+        entry = git(folder, "ls-tree", state, "--", "handoff.md")
+        handoff = entry.partition("\t")[0].split()
+        if handoff and handoff[0] in ("100644", "100755"):
+            return state, handoff_records(git(folder, "cat-file", "blob", handoff[2]))
+    return state, []
 
 
 TERMINAL = {"done", "failed", "stopped", "lost"}
@@ -200,6 +136,7 @@ class Status:
     identity: dict
     accounts: dict[str, dict]
     runs: list[dict]
+    recent: list[dict]
     active: int
     finished_open: int
 
@@ -229,6 +166,113 @@ def status_accounts(raw: list[dict]) -> dict[str, dict]:
     return accounts
 
 
+CREDENTIAL = re.compile(
+    r"(?i)-----BEGIN |\bbearer\s+|(?:api[-_ ]?key|access[-_ ]?key|private[-_ ]?key|token|password|passwd|secret|authorization)[\"']?\s*[:=]"
+    r"|\b(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|eyJ[\w-]+\.eyJ)"
+)
+PATH_START = re.compile(r"file:/|[a-zA-Z]:[/\\]|\\\\|(?<![\w.])[/\\]|~[/\\]")
+
+
+def redact(text: str) -> str:
+    if CREDENTIAL.search(text):
+        return "[redacted]"
+    path = PATH_START.search(text)
+    if path:
+        text = text[: path.start()] + "[path]"
+    return text.encode("utf-8")[:1024].decode("utf-8", "ignore")
+
+
+def run_fields(row: dict) -> dict:
+    run: dict[str, str | None] = {key: text_field(row, key) for key in ("id", "account", "mode", "state")}
+    for key in ("task", "intent"):
+        value = row.get(key)
+        run[key] = redact(value) if isinstance(value, str) and value.strip() else None
+    return run
+
+
+def linked_worktrees(repo: Path) -> list[Path]:
+    try:
+        listing = git(repo, "worktree", "list", "--porcelain", "-z")
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return []
+    roots = []
+    for record in listing.split("\0\0"):
+        first, *attrs = record.split("\0")
+        if first.startswith("worktree ") and not any(attr == "bare" or attr.startswith("prunable") for attr in attrs):
+            roots.append(Path(first.removeprefix("worktree ")))
+    return roots
+
+
+REPORT_PREFIX = 8192
+HEADING = re.compile(rb"^#{1,6}[ \t]")
+
+
+def report_admission(repo: Path) -> Callable[[Path], bool]:
+    worktrees = cache(lambda: linked_worktrees(repo))
+
+    @cache
+    def git_dirs(root: Path) -> tuple[Path, Path] | None:
+        try:
+            refuse_links(root, root / ".git")
+            top, common = git(root, "rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir").splitlines()
+            return Path(top).resolve(strict=True), Path(common).resolve(strict=True)
+        except (OSError, ValueError, subprocess.SubprocessError):
+            return None
+
+    def admitted(path: Path) -> bool:
+        if not path.is_absolute() or ".." in path.parts:
+            return False
+        root = repo
+        if not path.is_relative_to(repo):
+            root = next((tree for tree in worktrees() if path.is_relative_to(tree)), None)
+            if root is None:
+                return False
+        refuse_links(repo if root == repo else Path(path.anchor), path)
+        if root != repo:
+            checkout, main = git_dirs(root), git_dirs(repo)
+            if not checkout or not main or checkout != (root, main[1]):
+                return False
+        return path.resolve(strict=True).is_relative_to(root)
+
+    return admitted
+
+
+def report_summary(path: Path, admitted: Callable[[Path], bool]) -> str | None:
+    """Read only a report's leading Summary section from an admitted regular file."""
+    try:
+        if not admitted(path):
+            return None
+        info = path.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            return None
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        with open(path, "rb", opener=lambda name, _: os.open(name, flags)) as stream:
+            opened = os.fstat(stream.fileno())
+            if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(info, opened):
+                return None
+            body = stream.read(REPORT_PREFIX + 1)
+        truncated = len(body) > REPORT_PREFIX
+        lines = body[:REPORT_PREFIX].splitlines()
+        if truncated:
+            lines.pop()  # A partial line cannot terminate the Summary.
+        if not lines or lines[0].rstrip() != b"## Summary":
+            return None
+        summary = []
+        for line in lines[1:]:
+            if HEADING.match(line):
+                break
+            if line.strip():
+                summary.append(line.strip())
+        else:
+            if truncated:
+                return None
+        if 1 <= len(summary) <= 2:
+            return redact(b"\n".join(summary).decode("utf-8"))
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def read_status(repo: Path, time: str) -> Status:
     raw = json.loads(command(repo, "legion", "status", "--json"))
     if raw["warnings"] != [] or raw["settings"]["state"] != "ok":
@@ -244,11 +288,25 @@ def read_status(repo: Path, time: str) -> Status:
         elapsed = None
         if started is not None and state == "running":
             elapsed = max(0, int((datetime.fromisoformat(time) - datetime.fromisoformat(started)).total_seconds()))
-        run = {k: row[k] for k in ("id", "task", "account", "mode", "state")}
+        run = run_fields(row)
         run.update(startedAt=started, elapsedSeconds=elapsed)
         runs[run_id] = run
     finished = sum(run["state"] in TERMINAL for run in runs.values())
-    return Status(identity, accounts, list(runs.values()), len(runs) - finished, finished)
+    recent = []
+    ids = set(runs)
+    admit_report = report_admission(repo)
+    for row in rows(raw["recent_dispatches"]):
+        run = run_fields(row)
+        if run["id"] in ids or run["state"] not in TERMINAL:
+            raise ValueError("Invalid closed dispatch")
+        ids.add(run["id"])
+        ended = text_field(row, "ended")
+        if datetime.fromisoformat(ended).tzinfo is None:
+            raise ValueError("Invalid closed dispatch time")
+        report = row.get("report")
+        summary = report_summary(Path(report), admit_report) if isinstance(report, str) and report else None
+        recent.append({**run, "endedAt": ended, "summary": summary})
+    return Status(identity, accounts, list(runs.values()), recent, len(runs) - finished, finished)
 
 
 def strategy(repo: Path, *args: str) -> dict:
@@ -262,15 +320,25 @@ def roadmap_item(item: dict) -> dict:
     return {**{key: text_field(item, key) for key in ("id", "title", "status")}, "waitingOn": item.get("waitingOn")}
 
 
-def read_goals(repo: Path) -> tuple[int, list[dict]]:
+def read_goals(repo: Path) -> tuple[int, list[dict], dict]:
     data = strategy(repo, "goals", "list")
     roadmap = []
+    current = []
+    current_goals = 0
     for goal in rows(data["goals"]):
-        milestones = [{**roadmap_item(m), "tasks": [roadmap_item(t) for t in rows(m["tasks"])]} for m in rows(goal["milestones"])]
+        current_goal = goal["status"] in ("active", "waiting")
+        current_goals += current_goal
+        milestones = []
+        for row in rows(goal["milestones"]):
+            milestone = roadmap_item(row)
+            milestones.append({**milestone, "tasks": [roadmap_item(t) for t in rows(row["tasks"])]})
+            if current_goal and milestone["status"] in ("active", "waiting"):
+                stage = row.get("stage")
+                current.append({"milestoneId": milestone["id"], "stage": stage if isinstance(stage, str) and stage.strip() else None})
         roadmap.append({**roadmap_item(goal), "milestones": milestones})
     if len(roadmap) != data["counts"]["goal"]:
         raise ValueError("Incomplete goal list")
-    return len(roadmap), roadmap
+    return len(roadmap), roadmap, current[0] if current_goals == len(current) == 1 else {"milestoneId": None, "stage": None}
 
 
 def read_backlog(repo: Path) -> int:

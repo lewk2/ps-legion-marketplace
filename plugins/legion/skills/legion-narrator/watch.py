@@ -18,7 +18,6 @@ import sources
 
 INTERVAL = {"git": 5, "status": 5, "goals": 60, "backlog": 60, "github": 60, "usage": 300}
 READ_ERRORS = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, OverflowError, AttributeError, RecursionError)
-RECENT_LIMIT = 50
 
 
 def stamp(now: float) -> str:
@@ -45,6 +44,7 @@ def empty_state(repo: Path) -> dict:
     return {
         "cursor": None,
         "fields": {},
+        "milestone": {"milestoneId": None, "stage": None},
         "pr_refs": None,
         "accounts": None,
         "runs": [],
@@ -70,7 +70,7 @@ class Watcher:
         self.folder.mkdir(parents=True, exist_ok=True)
         self.state = empty_state(self.repo)
         self.reported_failures: set[str] = set()
-        self.pending: list[sources.Event] = []
+        self.pending: list[dict] = []
         self.next_call = 0.0
         self.jobs: dict[str, Future] = {}
         self.obsolete: set[str] = set()
@@ -90,52 +90,48 @@ class Watcher:
         self.refresh(name)
         self.state["sourceHealth"][name] = health("unavailable" if targets else "idle")
 
-    def record(self, events: list[sources.Event], now: float, *, live: bool) -> None:
-        if not events:
-            return
-        if live and self.account:
-            self.pending.extend(events)
-            self.next_call = max(self.next_call, now + 15)
-            if self.state["sourceHealth"]["narrator"]["state"] == "current":
-                self.state["sourceHealth"]["narrator"] = health("stale", self.state["narratedAt"])
-        recent = [{**e, "detail": e["detail"][:512]} for e in reversed(events)]
-        recent.extend(self.state["recent"])
-        self.state["recent"] = sorted(recent, key=lambda e: e["time"], reverse=True)[:RECENT_LIMIT]
+    def invalidate_narration(self) -> None:
+        if "narrator" in self.jobs:
+            self.obsolete.add("narrator")
+        last = self.state["narratedAt"]
+        if last and self.state["sourceHealth"]["narrator"]["state"] == "current":
+            self.state["sourceHealth"]["narrator"] = health("stale", last)
 
-    def apply_git(self, result: sources.Replay, now: float) -> None:
+    def apply_git(self, result: tuple[str, list[sources.Record]]) -> None:
         s = self.state
-        if result.rebuild and s["cursor"] is not None:
-            s["recent"] = []
-            self.pending.clear()
+        cursor, handoff = result
         fields = {}
         refs = set()
-        for kind, value in result.handoff:
+        for kind, value in handoff:
             if kind == "pr":
                 refs.add(value)
-            elif kind != "outcome":
+            else:
                 fields[kind] = value
-        if result.rebuild or any(s["fields"].get(k) != fields.get(k) for k in ("stage", "activity")):
-            if "narrator" in self.jobs:
-                self.obsolete.add("narrator")
-            if s["narratedAt"]:
-                s["sourceHealth"]["narrator"] = health("stale", s["narratedAt"])
+        if s["fields"].get("activity") != fields.get("activity"):
+            self.invalidate_narration()
         if refs != s["pr_refs"]:
             self.replace_targets("github", refs)
             s["pr"] = []
-        if s["cursor"] is not None and result.state_changed:
+        if s["cursor"] is not None:
             self.refresh("goals")
             self.refresh("backlog")
-        s.update(cursor=result.cursor, fields=fields, pr_refs=refs)
-        self.record(result.events, now, live=not result.rebuild)
+        s.update(cursor=cursor, fields=fields, pr_refs=refs)
 
-    def apply_status(self, result: sources.Status) -> None:
+    def apply_status(self, result: sources.Status, now: float) -> None:
         s = self.state
         if s["accounts"] is None or list(result.accounts) != list(s["accounts"]):
             self.replace_targets("usage", result.accounts)
             s["usage"] = [u for u in s["usage"] if u["account"] in result.accounts]
         if self.account:
             self.select_login(result.accounts)
-        s.update(identity=result.identity, accounts=result.accounts, runs=result.runs)
+            if s["accounts"] is not None:
+                previous = {row["id"] for row in s["recent"]}
+                closed = [row for row in result.recent if row["id"] not in previous]
+                if closed:
+                    self.pending.extend(closed)
+                    self.next_call = max(self.next_call, now + 15)
+                    self.invalidate_narration()
+        s.update(identity=result.identity, accounts=result.accounts, runs=result.runs, recent=result.recent)
         s["counts"].update(activeRuns=result.active, finishedOpen=result.finished_open)
 
     def select_login(self, accounts: dict) -> None:
@@ -178,11 +174,15 @@ class Watcher:
             result = job.result()
             if name == "git":
                 if result is not None:
-                    self.apply_git(result, now)
+                    self.apply_git(result)
             elif name == "status":
-                self.apply_status(result)
+                self.apply_status(result, now)
             elif name == "goals":
-                s["counts"]["openGoals"], s["roadmap"] = result
+                count, roadmap, milestone = result
+                if milestone != s["milestone"]:
+                    self.invalidate_narration()
+                s["counts"]["openGoals"] = count
+                s.update(roadmap=roadmap, milestone=milestone)
             elif name == "backlog":
                 s["counts"]["backlog"] = result
             elif name == "github":
@@ -248,9 +248,10 @@ class Watcher:
             return False
         if any(s["sourceHealth"][source]["state"] != "current" for source in ("git", "status")):
             return False
-        batch = sorted(self.pending, key=lambda e: e["time"])
-        self.through = batch[-1]["key"]
-        self.jobs["narrator"] = self.pool.submit(narration.narrate, self.repo, self.login, batch, s["fields"])
+        batch = sorted(self.pending, key=lambda row: datetime.fromisoformat(row["endedAt"]), reverse=True)
+        self.through = batch[0]["id"]
+        context = {**s["fields"], **s["milestone"]}
+        self.jobs["narrator"] = self.pool.submit(narration.narrate, self.repo, self.login, batch, context)
         self.next_call = now + 60
         self.pending.clear()
         return True
@@ -264,7 +265,7 @@ class Watcher:
             if name in self.jobs and self.jobs[name].done():
                 self.finish(name, self.jobs.pop(name), now)
                 changed = True
-        self.poll("git", now, sources.read_handoff_history, s["cursor"])
+        self.poll("git", now, sources.read_handoff, s["cursor"])
         self.poll("status", now, sources.read_status, stamp(now))
         self.poll("goals", now, sources.read_goals)
         self.poll("backlog", now, sources.read_backlog)
@@ -281,9 +282,8 @@ class Watcher:
     def dashboard(self, now: float) -> dict:
         s = self.state
         fields = s["fields"]
-        milestone, _, stage = fields.get("stage", "").partition(" | ")
         work = {k: fields.get(k) for k in ("activity", "nextAction", "openDecision")}
-        work.update(milestoneId=milestone if stage else None, stage=stage or None)
+        work.update(s["milestone"])
         public = ("identity", "counts", "sourceHealth", "usage", "runs", "roadmap", "pr", "recent", "narrative", "narratedThrough", "narratedAt")
         return {
             "schemaVersion": 1,

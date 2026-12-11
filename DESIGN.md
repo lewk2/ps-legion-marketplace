@@ -72,11 +72,11 @@ Why: agents are good at prose and bad at keeping structured files consistent. Ea
 
 What must stay true: members can read goals and backlog. The strategy service refuses member writes, and the MCP server refuses member requests for account status and limits. The strategy service holds the repository's takeover guard through the write and commit. A free lease permits the write. An unreadable lease blocks the write because ownership cannot be established.
 
-Narrator reads `state/` from the inner Git repository in Private mode and `.legion/state/` from the outer repository in Shared mode. It compares each committed handoff with all its parents to find new stages and settled outcomes. State changes also refresh goals and backlog. [Narrator](plugins/legion/skills/legion-narrator/SKILL.md)
+Narrator reads the current committed handoff in `state/` from the inner Git repository in Private mode and in `.legion/state/` from the outer repository in Shared mode. A change to that state tree refreshes goals and backlog. The goals list supplies the current milestone and stage. [Narrator](plugins/legion/skills/legion-narrator/SKILL.md)
 
-The watcher keeps its cursor, open dispatches, pending evidence and prose in memory. At startup or when the cursor leaves reachable history, it rebuilds Activity from Git without calling the model. [Published snapshot](AI.md#narrator-snapshot)
+The watcher's first healthy status read fills Activity from the closed dispatches without calling the model. For each closed dispatch, it reads a bounded prefix of the exact report supplied by status if the path leads to a regular file inside the repository or a linked Git worktree and contains no symlink or junction. [Published snapshot](AI.md#narrator-snapshot)
 
-New handoff events become eligible for narration after 15 quiet seconds. Call starts are at least 60 seconds apart. One worker sends up to 8 KiB of redacted evidence and instructions. The watcher applies completed source reads before accepting a reply, so newer evidence can supersede prose still in flight. [Provider isolation](plugins/legion/skills/legion-narrator/references/run.md)
+Newly observed closed dispatches become eligible for narration after 15 quiet seconds. Call starts are at least 60 seconds apart. One worker sends up to 8 KiB of redacted evidence and instructions. The watcher applies completed source reads before accepting a reply, so newer evidence can supersede prose still in flight. [Provider isolation](plugins/legion/skills/legion-narrator/references/run.md)
 
 ### Takeover brief
 

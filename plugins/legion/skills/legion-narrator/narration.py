@@ -7,7 +7,7 @@ import subprocess
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
-from sources import Event
+from sources import redact
 
 COMMAND = [
     "claude",
@@ -28,21 +28,6 @@ COMMAND = [
 ]
 RUNTIME = ("PATH", "HOME", "USER", "USERNAME", "USERPROFILE", "SYSTEMROOT", "WINDIR", "APPDATA", "LOCALAPPDATA", "TMPDIR", "TMP", "TEMP", "LANG", "LC_ALL", "LC_CTYPE")
 
-CREDENTIAL = re.compile(
-    r"(?i)-----BEGIN |\bbearer\s+|(?:api[-_ ]?key|access[-_ ]?key|private[-_ ]?key|token|password|passwd|secret|authorization)[\"']?\s*[:=]"
-    r"|\b(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-|eyJ[\w-]+\.eyJ)"
-)
-PATH_START = re.compile(r"file:/|[a-zA-Z]:[/\\]|\\\\|(?<![\w.])[/\\]|~[/\\]")
-
-
-def redact(text: str) -> str:
-    if CREDENTIAL.search(text):
-        return "[redacted]"
-    path = PATH_START.search(text)
-    if path:
-        text = text[: path.start()] + "[path]"
-    return text.encode("utf-8")[:1024].decode("utf-8", "ignore")
-
 
 class IsolationError(ValueError):
     """The client did not establish an isolated session."""
@@ -52,15 +37,16 @@ class ProviderError(ValueError):
     """The provider rejected an isolated call."""
 
 
-def prompt(events: list[Event], handoff: dict) -> bytes:
+def prompt(runs: list[dict], context: dict) -> bytes:
     instructions = (Path(__file__).with_name("references") / "prompt.md").read_bytes().strip()
     body = bytearray(instructions)
     for field in ("stage", "activity"):
-        if value := handoff.get(field):
+        if value := context.get(field):
             body.extend(f"\n\n{field}: {redact(value)}".encode())
     # Show the newest evidence first so the attribution is present even in a large batch.
-    for event in reversed(events):
-        text = f"{event['type']}: {event['detail']}"
+    for run in runs:
+        detail = run["summary"] or " · ".join(text for text in (run["task"], run["intent"]) if text)
+        text = f"{run['state']}: {detail}"
         body.extend(b"\n\n" + redact(text).encode())
         if len(body) >= 8192:
             break
@@ -86,6 +72,7 @@ def validate_reply(raw: str) -> dict:
         if not isinstance(value, str) or len(value) > 240:
             raise ValueError("invalid narration text")
         value.encode("utf-8")  # Reject unpaired surrogate escapes before publication.
+        obj["whatHappened"] = redact(value)
     return obj
 
 
@@ -132,10 +119,10 @@ def stream_reply(output: bytes) -> dict:
     return validate_reply(result)
 
 
-def narrate(repo: Path, login: Path, batch: list[Event], handoff: dict) -> dict:
+def narrate(repo: Path, login: Path, batch: list[dict], context: dict) -> dict:
     env = {name: os.environ[name] for name in RUNTIME if name in os.environ}
     env["CLAUDE_CONFIG_DIR"] = str(login)
-    evidence = prompt(batch, handoff)
+    evidence = prompt(batch, context)
     with TemporaryDirectory(prefix="legion-narrator-") as cwd:
         if Path(cwd).resolve().is_relative_to(repo):
             raise IsolationError
