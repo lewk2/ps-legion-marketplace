@@ -20,4 +20,4 @@ The client’s init event must report both `tools: []` and `mcp_servers: []`. Th
 
 If a narration call fails, the terminal reports the reason once per distinct failure during that watch. The dashboard keeps the last successful narration and its timestamp.
 
-Check the header for the age of the snapshot and the footer for each source’s health. A stale source keeps its last healthy reading. The stage comes from the first active or waiting milestone under the first active or waiting goal in Legion’s list order. It is unknown when that selection has no milestone or recorded stage. Activity shows the recent closed dispatches available at startup. Narration starts after a new dispatch appears there.
+Check the header for the age of the snapshot and the footer for each source’s health. A stale source keeps its last healthy reading. An unknown stage means Legion has no recorded stage for the current milestone. Activity shows the recent closed dispatches available at startup. Narration starts after a new dispatch appears there.
