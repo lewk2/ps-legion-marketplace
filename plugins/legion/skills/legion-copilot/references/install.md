@@ -8,6 +8,8 @@ If setup cannot install legion, after the owner's yes, run `legion run --account
 
 If winget is unavailable or fails, follow the [method choice](../../legion-repository/references/tools.md).
 
+Legion reads installed plugin state with `copilot plugin list --json` and matches the plugin by name and marketplace. [Copilot plugin listing reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference#copilot-plugin-list-options)
+
 ## Platform methods and integrity
 
 On Windows, when Node is already available, the recipe uses `npm install -g @github/copilot` before any explicit method, including `winget`, `msi` or `zip`. This route delegates package integrity to npm. Without Node, native Windows methods do not require it: winget uses `GitHub.Copilot`, `msi` downloads `copilot-x64.msi`, and `zip` downloads `copilot-win32-x64.zip`.

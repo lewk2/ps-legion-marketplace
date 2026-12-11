@@ -20,20 +20,44 @@ runner = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(runner)
 
 
-def test_listing_parses_json_and_text_with_disabled_entries() -> None:
-    json_entry = {"plugin": {"listing": {"format": "json", "idField": "id", "enabledField": "enabled"}}}
-    text_entry = {"plugin": {"listing": {"format": "lines", "rejectPattern": "disabled"}}}
-    assert runner.listed(json_entry, '[{"id":"legion@ps-legion-marketplace","enabled":false}]', include_disabled=True)
-    assert not runner.listed(json_entry, '[{"id":"legion@ps-legion-marketplace","enabled":false}]')
-    assert runner.listed(text_entry, "legion@ps-legion-marketplace 0.16.0")
-    assert not runner.listed(text_entry, "legion@ps-legion-marketplace disabled")
+def test_listing_parses_json_with_disabled_entries() -> None:
+    entry = {"plugin": {"listing": {"format": "json", "idField": "id", "enabledField": "enabled"}}}
+    output = '[{"id":"legion@ps-legion-marketplace","enabled":false}]'
+    assert runner.listed(entry, output, include_disabled=True)
+    assert not runner.listed(entry, output)
+    assert runner.listed(entry, '[{"id":"legion@ps-legion-marketplace","enabled":false},{"id":"legion@ps-legion-marketplace","enabled":true}]')
 
 
-def test_listing_compares_the_whole_plugin_id_on_text_rows() -> None:
-    entry = {"plugin": {"listing": {"format": "lines", "rejectPattern": "disabled"}}}
-    assert not runner.listed(entry, "extra-legion@ps-legion-marketplace 1.0.0")
-    assert not runner.listed(entry, "  • other@marketplace (v1.0.0)\n      from /x/legion@ps-legion-marketplace")
-    assert runner.listed(entry, "  • legion@ps-legion-marketplace (v1.0.0) (enabled)\n      from /x/checkout")
+def test_listing_compares_the_whole_plugin_id() -> None:
+    entry = {"plugin": {"listing": {"format": "json", "idField": "id", "enabledField": "enabled"}}}
+    assert not runner.listed(entry, '[{"id":"extra-legion@ps-legion-marketplace","enabled":true}]')
+    assert not runner.listed(entry, '[{"id":"legion@ps-legion-marketplace-extra","enabled":true}]')
+    assert runner.listed(entry, '[{"id":"legion@ps-legion-marketplace","enabled":true}]')
+
+
+def test_listing_ignores_rows_without_a_boolean_enabled_value() -> None:
+    entry = {"plugin": {"listing": {"format": "json", "idField": "id", "enabledField": "enabled"}}}
+    output = json.dumps([{"id": "legion@ps-legion-marketplace", **fields} for fields in ({}, {"enabled": None}, {"enabled": "true"}, {"enabled": 1})])
+    assert not runner.listed(entry, output, include_disabled=True)
+    assert not runner.listed(entry, output)
+
+
+def test_listing_uses_the_requested_codex_marketplace(tmp_path: Path) -> None:
+    instance = make_runner(tmp_path)
+    folder = instance.folder("codex")
+    instance.cli = Mock(return_value='{"installed":[{"pluginId":"wiki@llm-wiki","enabled":true}],"available":[]}')
+
+    assert instance.listing("codex", folder, wanted="wiki@llm-wiki")
+    instance.cli.assert_called_once_with("codex", ["plugin", "list", "--json", "--marketplace", "llm-wiki"], folder)
+
+
+def test_copilot_listing_matches_name_and_marketplace(tmp_path: Path) -> None:
+    entry = make_runner(tmp_path).catalog["copilot"]
+    output = '[{"name":"wiki","marketplace":"other","enabled":true},{"name":"wiki","marketplace":"llm-wiki","enabled":false}]'
+
+    assert not runner.listed(entry, output, wanted="wiki@llm-wiki")
+    assert runner.listed(entry, output, include_disabled=True, wanted="wiki@llm-wiki")
+    assert runner.listed(entry, output, wanted="wiki@other")
 
 
 @pytest.mark.integration
@@ -870,13 +894,3 @@ time.sleep(120)
 @pytest.mark.integration
 def test_codex_probe_retries_until_legion_appears(tmp_path: Path) -> None:
     assert runner.codex_legion_server(probe(tmp_path, "LISTS_BEFORE_LEGION = 3" + FAKE_APP_SERVER, 30)) is not None
-
-
-@pytest.mark.parametrize("bullet", ["•", "ΓÇó", "?", "*", ""])
-def test_listing_ignores_whatever_bullet_the_cli_prints(bullet: str) -> None:
-    entry = {"plugin": {"listing": {"format": "lines", "rejectPattern": "disabled"}}}
-    prefix = f"  {bullet} " if bullet else "  "
-    assert runner.listed(entry, f"{prefix}legion@ps-legion-marketplace (v1.0.0) (enabled)\n      from /x/checkout")
-    assert not runner.listed(entry, f"{prefix}other@marketplace (v1.0.0)\n      from /x/legion@ps-legion-marketplace")
-    assert not runner.listed(entry, f"{prefix}extra-legion@ps-legion-marketplace (v1.0.0)")
-    assert not runner.listed(entry, f"{prefix}legion@ps-legion-marketplace-extra (v1.0.0)")

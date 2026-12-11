@@ -219,7 +219,15 @@
           "const": "json",
           "type": "string"
         },
+        "collectionField": {
+          "minLength": 1,
+          "type": "string"
+        },
         "idField": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "marketplaceField": {
           "minLength": 1,
           "type": "string"
         },
@@ -232,24 +240,6 @@
         "format",
         "idField",
         "enabledField"
-      ],
-      "type": "object"
-    },
-    "LinesListing": {
-      "additionalProperties": false,
-      "properties": {
-        "format": {
-          "const": "lines",
-          "type": "string"
-        },
-        "rejectPattern": {
-          "format": "regex",
-          "type": "string"
-        }
-      },
-      "required": [
-        "format",
-        "rejectPattern"
       ],
       "type": "object"
     },
@@ -416,20 +406,14 @@
           "type": "array"
         },
         "list": {
+          "description": "Command arguments for the plugin listing. {marketplace} expands to the marketplace from the plugin ID.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "listing": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/LinesListing"
-            },
-            {
-              "$ref": "#/$defs/JsonListing"
-            }
-          ]
+          "$ref": "#/$defs/JsonListing"
         }
       },
       "required": [

@@ -71,7 +71,7 @@ _FIXED_OPTIONS = (
 _CONNECTION_FAILED = 255
 _MISSING_PROGRAM = ("not found", "not recognized", "no such file or directory")
 _DEADLINE = "worker {worker} did not answer before the SSH deadline."
-_PROGRAM: dict[WorkerSystem, str] = {"windows": r".local\bin\legion.exe", "linux": "~/.local/bin/legion", "macos": "~/.local/bin/legion"}
+_PROGRAM: dict[WorkerSystem, str] = {"windows": r".local\bin\legion.exe", "linux": ".local/bin/legion", "macos": ".local/bin/legion"}
 _POSIX_PROBE = r"""printf 'legion-os %s\n' "$(uname -s)"; git --version"""
 _POSIX_MARKERS: dict[bytes, WorkerSystem] = {b"legion-os Linux": "linux", b"legion-os Darwin": "macos"}
 _WINDOWS_MARKER = re.compile(rb"Microsoft Windows \[Version [0-9]+(?:\.[0-9]+){2,3}\]")
@@ -310,7 +310,7 @@ def probe(worker: str) -> SystemProbe:
     for line in lines:
         if (system := _POSIX_MARKERS.get(line)) is not None:
             return SystemProbe(system, git)
-    reply = _run(_call(worker, "cmd", "/c", "ver"), worker, timeout=CONNECT_SECONDS)
+    reply = _run(_call(worker, "cmd.exe", "/c", "ver"), worker, timeout=CONNECT_SECONDS)
     if reply.code == _CONNECTION_FAILED:
         raise WorkerError(FAILURES[reply.failure or "ssh failed"].format(w=worker))
     lines = reply.out.splitlines()

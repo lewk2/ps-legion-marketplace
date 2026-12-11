@@ -27,15 +27,16 @@ def gate_tools(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> GateTools:
     pwsh = str(tmp_path / "pwsh")
     monkeypatch.delenv("UV_PROJECT_ENVIRONMENT", raising=False)
     monkeypatch.delenv("LEGION_TEST_PWSH", raising=False)
+    monkeypatch.delenv("CI", raising=False)
 
-    def run_gate(*args: str, fail_at: int = 0) -> int:
+    def run_gate(*args: str, fail_at: int = 0, pwsh_found: bool = True) -> int:
         def run(command: list[str], *, cwd: Path, env: dict[str, str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
             assert cwd == REPO
             calls.append(command)
             environments.append(env.copy())
             return subprocess.CompletedProcess(command, 17 if len(calls) == fail_at else 0)
 
-        monkeypatch.setattr("shutil.which", lambda name: pwsh if name == "pwsh" else None)
+        monkeypatch.setattr("shutil.which", lambda name: pwsh if name == "pwsh" and pwsh_found else None)
         monkeypatch.setattr(subprocess, "run", run)
         monkeypatch.setattr(sys, "argv", [str(CHECK), *args])
         with pytest.raises(SystemExit) as exit_info:
@@ -64,6 +65,17 @@ def test_gate_runs_static_checks_then_unit_tests(gate_tools: GateTools, capsys: 
         "== pytest",
         f"PASSED all checks in {REPO}",
     ]
+
+
+def test_gate_goes_on_without_pwsh_locally_and_fails_in_ci(gate_tools: GateTools, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    run_gate, calls, environments, _ = gate_tools
+    assert run_gate(pwsh_found=False) == 0
+    assert all("LEGION_TEST_PWSH" not in env for env in environments)
+    assert "PowerShell 7 not found: its test cases are skipped on this machine" in capsys.readouterr().out
+    monkeypatch.setenv("CI", "true")
+    calls.clear()
+    assert run_gate(pwsh_found=False) == 1
+    assert not calls
 
 
 def test_gate_passes_pytest_arguments_and_stops_on_failure(gate_tools: GateTools, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

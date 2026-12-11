@@ -40,9 +40,9 @@ def confine_powershell_cache(fence: Fence, monkeypatch: pytest.MonkeyPatch) -> N
 
 
 @pytest.fixture(params=["pwsh", pytest.param("powershell", marks=WINDOWS_ONLY)])
-def runtime(request: pytest.FixtureRequest, pwsh_path: Path) -> str:
+def runtime(request: pytest.FixtureRequest) -> str:
     if request.param == "pwsh":
-        return str(pwsh_path)
+        return str(request.getfixturevalue("pwsh_path"))
     legacy = shutil.which("powershell.exe")
     assert legacy, "Windows PowerShell 5.1 (powershell.exe) is required for bootstrap tests"
     return legacy

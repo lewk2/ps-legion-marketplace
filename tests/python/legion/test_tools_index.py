@@ -70,6 +70,8 @@ def test_command_checks_writes_and_skips(generator: ModuleType, plugin: Path, mo
     generation = runner.invoke(generator.main)
     assert generation.exit_code == 0, generation.output
     assert "updated: tool.schema.json" in generation.output
+    list_schema = json.loads(schema.read_bytes())["$defs"]["Plugin"]["properties"]["list"]
+    assert "{marketplace}" in list_schema.get("description", "")
     for script in bootstraps:
         assert f"updated: bootstrap copy {script.name}" in generation.output
         assert script.read_bytes() == (REPO / script.name).read_text(encoding="utf-8").encode("utf-8")
@@ -175,7 +177,7 @@ def test_rejects_tool_argument_type(generator: ModuleType, plugin: Path, field: 
         ("plugin", [], "plugin"),
         ("plugin.listing", [], "listing"),
         ("plugin.listing.format", ["json"], "listing"),
-        ("plugin.listing.rejectPattern", "[", "regular expression"),
+        ("plugin.listing.collectionField", "", "collectionField"),
         ("install.windows.portableCommand", "../outside.exe", "portableCommand"),
         ("overseerArgs", ["--flag", 42], "overseerArgs"),
         ("hooks.hint", ["status"], "hooks.hint"),

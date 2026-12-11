@@ -35,6 +35,8 @@ Install targets the stock CLI folders (`~/.claude`, `~/.codex`, `~/.copilot`) fo
 - **Missing command** — install and update report the registered target as failed. Uninstall skips its folder.
 - **Install and uninstall results** — skipped targets show `already done`, an empty plan prints `Nothing to do`, and a failed target shows `failed: <reason>` while others continue. Dry runs show commands and end with `Nothing changed (dry run).`
 
+For Codex, Legion lists installed plugins only from the marketplace it is checking. Copilot supplies a JSON list of installed plugins, which Legion matches by name and marketplace.
+
 ### Running sessions and the stop event
 
 1. Save your work, close Legion, and run `legion update` from a separate terminal. Windows refuses updates from a registered session. Uninstall and purge first reconcile dispatches and refuse while any are active.
@@ -657,10 +659,10 @@ Use a dedicated, trusted standard login for Claude Code or Codex. One Legion hos
 ### Set up a worker
 
 1. Prepare the worker once as its administrator. Create a dedicated standard login for Legion and enable SSH for it.
-   - **Windows.** Enable OpenSSH Server, start `sshd`, set it to start automatically and allow inbound SSH in the firewall. [Windows OpenSSH setup](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse)
-   - **Ubuntu.** Run `sudo apt install openssh-server git curl` and make sure SSH is reachable. [Ubuntu OpenSSH setup](https://ubuntu.com/server/docs/how-to/security/openssh-server/)
+   - **Windows.** Run the administrator setup script using [Prepare a Windows PC as a remote worker](remote-windows.md).
+   - **Linux.** Run the administrator setup script using [Prepare a Linux PC as a remote worker](remote-linux.md).
    - **macOS.** In System Settings, open General, then Sharing. Turn on Remote Login and allow the dedicated login. Install Git with `xcode-select --install` if needed. [macOS Remote Login](https://support.apple.com/guide/mac-help/allow-a-remote-computer-to-access-your-mac-mchlp1066/mac)
-2. Use an SSH key on this machine or create one with `ssh-keygen -t ed25519`. Authorize its public key in `.ssh/authorized_keys` under the worker login's home. Keep the private key on this machine. Keep SSH startup files silent for non-interactive connections. Ubuntu and macOS need `bash` and `curl` available to the login.
+2. Use an SSH key on this machine or create one with `ssh-keygen -t ed25519`. Authorize its public key in `.ssh/authorized_keys` under the worker login's home. Keep the private key on this machine. Keep SSH startup files silent for non-interactive connections. Linux and macOS need `bash` and `curl` available to the login.
 3. On this machine, add a `Host build-box` entry to your OpenSSH config with the worker's `HostName` and the dedicated `User`. Set `IdentityFile` if you use a separate key. Connect yourself with `ssh build-box`. Compare the server's host key fingerprint with one you get directly from the worker or its administrator before accepting it. Make sure key authentication works without a password prompt for the worker login.
 4. Run `legion account add claude --remote build-box`, or use `codex` in place of `claude`. Use the exact SSH alias. Review the plan and answer `y` once. That approval covers preparation, enrollment and creating or adopting the account with its Legion plugin. On a fresh login, Legion checks for administrator rights when applying the plan and refuses before writing anything on the worker. Run the printed `legion account signin <id>` command. It signs you in on the worker. Dispatch and collect a first task to check the account from a fresh SSH session.
 

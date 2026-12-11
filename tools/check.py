@@ -14,10 +14,13 @@ def main(pytest_args: list[str]) -> int:
     env.setdefault("UV_PROJECT_ENVIRONMENT", str(REPO / ".legion/temp/python/env-gate"))
     if "LEGION_TEST_PWSH" not in env:
         pwsh = shutil.which("pwsh")
-        if pwsh is None:
+        if pwsh is not None:
+            env["LEGION_TEST_PWSH"] = pwsh
+        elif env.get("CI"):
             print(f"FAILED to find pwsh in {REPO}", flush=True)
             return 1
-        env["LEGION_TEST_PWSH"] = pwsh
+        else:
+            print("PowerShell 7 not found: its test cases are skipped on this machine", flush=True)
 
     # Put the gate's marker after caller options and before any literal paths.
     path_separator = pytest_args.index("--") if "--" in pytest_args else len(pytest_args)

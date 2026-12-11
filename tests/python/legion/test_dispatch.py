@@ -1499,7 +1499,7 @@ def test_remote_admission_records_the_plan_and_repeats_without_ssh(dispatch: Dis
     assert args[args.index("-o") + 1] == run_folder + sep.join(("out", "report.md.last.md"))
     calls = remote_dispatch.calls()
     assert len(calls) == 4
-    program = r".local\bin\legion.exe" if os_name == "windows" else "~/.local/bin/legion"
+    program = r".local\bin\legion.exe" if os_name == "windows" else ".local/bin/legion"
     assert [argv[argv.index("--") + 2] for argv in remote_dispatch.remote_calls()] == [program, program]
     operands = [argv[argv.index("--") + 4 :] for argv in remote_dispatch.remote_calls()]
     assert operands == [["hello", str(EXCHANGE_PROTOCOL)], ["account", str(EXCHANGE_PROTOCOL), "a" * 32, "codex-one"]]

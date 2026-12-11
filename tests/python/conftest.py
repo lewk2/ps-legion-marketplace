@@ -130,7 +130,10 @@ def fence_sockets(monkeypatch: pytest.MonkeyPatch, fence: Fence) -> None:
 def pwsh_path() -> Path:
     value = os.environ.get("LEGION_TEST_PWSH")
     if not value:
-        pytest.fail("set LEGION_TEST_PWSH to the absolute path of pwsh, e.g. (Get-Command pwsh).Source")
+        # CI sets CI=true: there a missing PowerShell 7 is a failure, not a skip.
+        if os.environ.get("CI"):
+            pytest.fail("set LEGION_TEST_PWSH to the absolute path of pwsh, e.g. (Get-Command pwsh).Source")
+        pytest.skip("PowerShell 7 not installed; CI covers it")
     path = Path(value)
     assert path.is_absolute(), f"PowerShell interpreter path is not absolute: {path}"
     assert path.is_file(), f"PowerShell interpreter is missing: {path}"

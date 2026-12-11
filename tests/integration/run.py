@@ -144,34 +144,30 @@ def probe_codex_mcp(command: list[str], env: dict[str, str], cwd: Path, seconds:
     return servers
 
 
-# The id is the first word of a listing row, or the second after a bullet in any spelling (the Windows console may print it as other
-# characters). A continuation line such as "from <path>" has none. This is an identical copy of _row_id in the installer.
-def _row_id(line: str) -> str | None:
-    words = line.split()
-    if words and "@" in words[0]:
-        return words[0]
-    if len(words) > 1 and "@" in words[1] and words[0].rstrip(":") != "from":
-        return words[1]
-    return None
-
-
 def listed(entry: dict[str, Any], output: str, include_disabled: bool = False, kind: str = "plugin", *, wanted: str | None = None) -> bool:
-    """Read CLI listings using the formats advertised by tools.json."""
-    # Hand-built, reason: the three public CLIs expose different listing formats described by tools.json.
+    """Read JSON CLI listings using the fields advertised by tools.json."""
     if not output.strip():
         return False
     wanted = wanted or ("ps-legion-marketplace" if kind == "marketplace" else "legion@ps-legion-marketplace")
     listing = entry["plugin"]["marketplaceListing" if kind == "marketplace" else "listing"]
-    if listing["format"] == "json":
-        items = json.loads(output)
-        if "collectionField" in listing:
-            items = items[listing["collectionField"]]
-        for item in items:
-            if item.get(listing.get("nameField", listing.get("idField"))) == wanted:
-                return include_disabled or kind == "marketplace" or item.get(listing["enabledField"]) is True
-        return False
-    matches = [line for line in output.splitlines() if _row_id(line) == wanted and "not installed" not in line]
-    return bool(matches) if include_disabled else any(not re.search(listing["rejectPattern"], line) for line in matches)
+    items = json.loads(output)
+    collection_field = listing.get("collectionField")
+    if collection_field is not None:
+        items = items[collection_field]
+    if kind == "marketplace":
+        return any(isinstance(item, dict) and item.get(listing["nameField"]) == wanted for item in items)
+    marketplace_field = listing.get("marketplaceField")
+    name, _, marketplace = wanted.partition("@")
+    id_value = name if marketplace_field else wanted
+    for item in items:
+        if not isinstance(item, dict) or item.get(listing["idField"]) != id_value:
+            continue
+        if marketplace_field is not None and item.get(marketplace_field) != marketplace:
+            continue
+        enabled = item.get(listing["enabledField"])
+        if isinstance(enabled, bool) and (enabled or include_disabled):
+            return True
+    return False
 
 
 def write_report(out: Path, system: str, cases: list[Case], probe: list[str], extra: str = "") -> None:
@@ -442,10 +438,13 @@ class Runner:
         return self.run([self.command(entry["command"]), *args], env=env, cwd=self.work)
 
     def listing(self, tool: str, folder: Path, kind: str = "plugin", include_disabled: bool = False, *, wanted: str | None = None) -> bool:
-        return listed(self.catalog[tool], self.listing_output(tool, folder, kind), include_disabled, kind, wanted=wanted)
+        return listed(self.catalog[tool], self.listing_output(tool, folder, kind, wanted=wanted), include_disabled, kind, wanted=wanted)
 
-    def listing_output(self, tool: str, folder: Path, kind: str = "plugin") -> str:
+    def listing_output(self, tool: str, folder: Path, kind: str = "plugin", *, wanted: str | None = None) -> str:
         args = self.catalog[tool]["plugin"]["marketplaceList" if kind == "marketplace" else "list"]
+        if kind == "plugin":
+            marketplace = wanted.partition("@")[2] if wanted else "ps-legion-marketplace"
+            args = [word.replace("{marketplace}", marketplace) for word in args]
         return self.cli(tool, args, folder)
 
     def plugin_manifests(self, tool: str, folder: Path) -> list[Path]:

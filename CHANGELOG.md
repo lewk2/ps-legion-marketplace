@@ -1,5 +1,27 @@
 # Changelog
 
+## [0.43.0](https://github.com/BlackGad/ps-legion-marketplace/compare/v0.42.0...v0.43.0) (2026-12-11)
+
+
+### Features
+
+* **remote:** scripts and guides to prepare Windows and Linux workers ([#239](https://github.com/BlackGad/ps-legion-marketplace/issues/239)) ([9f63db6](https://github.com/BlackGad/ps-legion-marketplace/commit/9f63db69769d9c227c49ef700c88a0917df80a9b))
+
+
+### Fixes
+
+* **remote:** reach Windows, Linux and macOS workers from any host ([#238](https://github.com/BlackGad/ps-legion-marketplace/issues/238)) ([4b45228](https://github.com/BlackGad/ps-legion-marketplace/commit/4b45228fb640b92b70f7cf53ff883083c0377ee8))
+
+
+### Speed
+
+* **update:** list only Legion's marketplace for Codex ([#237](https://github.com/BlackGad/ps-legion-marketplace/issues/237)) ([c65e38e](https://github.com/BlackGad/ps-legion-marketplace/commit/c65e38e67ab039bd63b3cb33120a58fe213e629e))
+
+
+### Tests
+
+* run the gate without PowerShell 7 ([#240](https://github.com/BlackGad/ps-legion-marketplace/issues/240)) ([bd58102](https://github.com/BlackGad/ps-legion-marketplace/commit/bd581028ae2e5c7d127cb84e3e5be6cf48ed8b34))
+
 ## [0.42.0](https://github.com/BlackGad/ps-legion-marketplace/compare/v0.41.0...v0.42.0) (2026-12-11)
 
 

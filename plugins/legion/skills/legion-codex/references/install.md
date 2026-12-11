@@ -6,6 +6,8 @@ If installation reports a new terminal is needed for PATH, ask the owner to open
 
 If winget is unavailable or fails, follow the [method choice](../../legion-repository/references/tools.md).
 
+Legion reads installed plugin state with `codex plugin list --json --marketplace <marketplace>`. It uses `ps-legion-marketplace` for Legion and the pinned marketplace for the knowledge plugin.
+
 ## Platform methods and integrity
 
 On Windows, the default and `--method winget` use `OpenAI.Codex`. `--method msi` and `--method zip` both run the official PowerShell installer. Worker deploy uses that installer in the dedicated login. The installer manages `%LOCALAPPDATA%/Programs/OpenAI/Codex/bin` by default and adds it to the user's PATH. [Codex PowerShell installer](https://chatgpt.com/codex/install.ps1)

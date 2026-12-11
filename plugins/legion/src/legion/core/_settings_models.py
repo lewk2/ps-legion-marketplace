@@ -398,14 +398,11 @@ class MarketplaceListing(ToolModel):
     name_field: Text
 
 
-class LinesListing(ToolModel):
-    format: Literal["lines"]
-    reject_pattern: Regex
-
-
 class JsonListing(ToolModel):
     format: Literal["json"]
+    collection_field: Optional[Text] = None
     id_field: Text
+    marketplace_field: Optional[Text] = None
     enabled_field: Text
 
 
@@ -422,8 +419,8 @@ class Plugin(ToolModel):
     marketplace_listing: MarketplaceListing
     listing_env: Optional[Annotated[dict[EnvironmentName, str], Field(json_schema_extra=_listing_env_schema)]] = None
     marketplace_list: list[str]
-    list_command: list[str] = Field(alias="list")
-    listing: Annotated[Union[LinesListing, JsonListing], Field(discriminator="format")]
+    list_command: list[str] = Field(alias="list", description="Command arguments for the plugin listing. {marketplace} expands to the marketplace from the plugin ID.")
+    listing: JsonListing
 
 
 class Hooks(ToolModel):

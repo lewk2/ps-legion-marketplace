@@ -19,8 +19,8 @@ if sys.platform == "win32":
 
 WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
 SYSTEM: Literal["windows", "linux", "macos"] = "windows" if sys.platform == "win32" else "macos" if sys.platform == "darwin" else "linux"
-PROGRAMS = {r".local\bin\legion.exe", "~/.local/bin/legion"}
-NATIVE_PROGRAM = r".local\bin\legion.exe" if SYSTEM == "windows" else "~/.local/bin/legion"
+PROGRAMS = {r".local\bin\legion.exe", ".local/bin/legion"}
+NATIVE_PROGRAM = r".local\bin\legion.exe" if SYSTEM == "windows" else ".local/bin/legion"
 FIXED = [
     "BatchMode=yes",
     "StrictHostKeyChecking=yes",
@@ -143,7 +143,7 @@ def main(state: Path, args: list[str]) -> int:
         print("legion-os Darwin" if SYSTEM == "macos" else "legion-os Linux")
         print("git version 2.43.0")
         return 0
-    if words == ["cmd", "/c", "ver"] and SYSTEM == "windows":
+    if words == ["cmd.exe", "/c", "ver"] and SYSTEM == "windows":
         print("Microsoft Windows [Version 10.0.22631.1234]")
         return 0
     if len(words) < 3 or words[0] not in PROGRAMS or words[1] != "_remote" or not all(WORD.fullmatch(word) for word in [alias, *words[2:]]):

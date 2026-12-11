@@ -25,8 +25,16 @@ SYSTEM_TEMP_ENV = {name: os.environ.get(name) for name in ("TMPDIR", "TEMP", "TM
 SYSTEM_TEMP = tempfile.gettempdir()
 
 
-def test_missing_powershell_path_fails_with_setup_hint(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_missing_powershell_path_skips_locally(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("LEGION_TEST_PWSH", raising=False)
+    monkeypatch.delenv("CI", raising=False)
+    with pytest.raises(pytest.skip.Exception, match="PowerShell 7 not installed; CI covers it"):
+        unwrap(pwsh_path)()
+
+
+def test_missing_powershell_path_fails_in_ci(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LEGION_TEST_PWSH", raising=False)
+    monkeypatch.setenv("CI", "true")
     with pytest.raises(pytest.fail.Exception, match="set LEGION_TEST_PWSH to the absolute path of pwsh"):
         unwrap(pwsh_path)()
 

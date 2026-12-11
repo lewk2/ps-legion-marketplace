@@ -1015,12 +1015,18 @@ def test_install_enables_a_disabled_plugin_with_a_cached_version(lifecycle: Life
     state_file = folder / "fake-cli.json"
     state = read_json(state_file)
     state["disabled"] = [PLUGIN]
+    if tool == "copilot":
+        state["plugins"].insert(0, "legion@other")
     state_file.write_text(json.dumps(state), encoding="utf-8")
     assert f"{tool}  {folder}  legion {lifecycle.version}" in lifecycle.invoke("status").output
     result = lifecycle.install()
     assert f"{tool} plugin {'add' if tool == 'codex' else 'install'} {PLUGIN}" in result.output
     assert "plugin marketplace add" not in result.output
     assert read_json(state_file)["disabled"] == []
+    args = ["plugin", "list", "--json"]
+    if tool == "codex":
+        args += ["--marketplace", "ps-legion-marketplace"]
+    assert args in calls(folder / "fake-cli.log")
 
 
 @pytest.mark.parametrize("fault", ["disabled", "orphaned"])
@@ -2168,6 +2174,7 @@ def test_uninstall_removes_managed_wiki_and_keeps_the_hub(lifecycle: Lifecycle) 
     lifecycle.await_removal()
     assert read_json(state_file) == {"marketplaces": {}, "plugins": []}
     assert hub.is_dir()
+    assert ["plugin", "list", "--json", "--marketplace", "llm-wiki"] in calls(folder / "fake-cli.log")
 
 
 @pytest.mark.integration

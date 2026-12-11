@@ -30,6 +30,8 @@ The release track uses `stable`. For an installed CLI, put `--home <home>` befor
 
 The lifecycle plan prints `Apply? [y/N]` when approval is needed. Success, a no-work plan, a successful preview and a declined plan exit 0. A failed lifecycle step exits 1. A plan with no work reports `Nothing to do.` or a more specific line beginning with that text. A completed preview reports `Nothing changed (dry run).` Skipped work can print `skip: <what> (already done)`.
 
+In tool descriptors, `plugin.list` returns JSON and can use `{marketplace}` from the plugin ID. Set `plugin.listing.collectionField` to name an array inside the response. When `marketplaceField` is set, Legion compares `idField` with the plugin name and `marketplaceField` with the marketplace.
+
 ## CLI
 
 Run repository-scoped commands from the repository unless the command accepts `--repo`. Use `legion help` for command discovery. The first table lists commands with JSON output.
@@ -225,6 +227,8 @@ The watcher atomically publishes `.legion/temp/narrator/data.json` on change and
 - Local members run with the owner's host rights in a private checkout. Contained members use a private checkout and dedicated account. SSH members use a private checkout with the rights of the worker login. Resume on the original account, worktree and worker binding. Repeatable setup and installation steps skip work that is already done.
 
 ### SSH worker protocol
+
+Windows and Linux SSH workers require a standard local login with SSH access before Legion enrolls them. The REMOTE administrator prepares the login using the [Windows worker guide](docs/remote-windows.md) or the [Linux worker guide](docs/remote-linux.md).
 
 Remote add and deploy print a read-only plan. With closed input, use the printed `Apply with:` command after approval. Its `--approval` fingerprint binds the target, plan and command, including the resolved account ID for add. A changed plan requires a new approval. Use the printed `Ready to sign in:` command for the owner after add. [Remote worker setup](docs/reference.md#remote-workers)
 
