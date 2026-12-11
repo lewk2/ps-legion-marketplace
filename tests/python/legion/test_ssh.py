@@ -326,5 +326,5 @@ def test_ssh_timeout_reports_the_limit_selected_before_waiting(monkeypatch: pyte
     else:
         reply = invoke()
         assert reply is not None
-        assert (reply.code, reply.out, reply.failure) == (255, b"", "ssh failed")
+        assert (reply.code, reply.out, reply.failure) == (255, b"", "ssh timeout")
     assert reads == [100.0] * (1 if config else 2)

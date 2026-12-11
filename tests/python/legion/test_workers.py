@@ -111,8 +111,19 @@ def test_fresh_remote_add_previews_install_without_writing(home: Path, transport
     transport.reply(hello=Reply(127, b"", "legion not found"))
     result = CliRunner().invoke(main, ["--home", str(home), "account", "add", "claude", "--remote", "build-box"])
     assert result.exit_code == 0, result.output
-    assert "install uv, Python and Legion" in result.output
-    assert re.search(r"account add claude claude1 --remote build-box --approval [0-9a-f]{64} --yes", result.output)
+    assert "Read-only preview. Nothing changed." in result.stdout
+    assert "Legion will run these steps over SSH after you confirm." in result.stdout
+    assert "standard SSH user" in result.stdout
+    assert "without elevation" in result.stdout
+    assert "Legion verification ID on the worker and this machine" in result.stdout
+    assert "Set up the Claude profile claude1 on build-box" in result.stdout
+    assert "Register the account on this machine" in result.stdout
+    assert "account signin" not in result.stdout
+    command = applied(result)
+    assert command[:-3] == ["--home", str(home), "account", "add", "claude", "claude1", "--remote", "build-box"]
+    assert command[-3] == "--approval"
+    assert re.fullmatch(r"[0-9a-f]{64}", command[-2])
+    assert command[-1] == "--yes"
     assert transport.verbs() == ["hello"]
     assert not (home / ".legion").exists()
 
@@ -262,20 +273,19 @@ def applied(preview: Result) -> list[str]:
     return shlex.split(line.removeprefix("Apply with: legion "))
 
 
-def test_fresh_add_applies_the_printed_id_with_one_yes(home: Path, transport: Transport, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("interactive", [True, False], ids=["interactive", "bound-command"])
+def test_fresh_add_applies_the_printed_id_with_one_yes(home: Path, transport: Transport, monkeypatch: pytest.MonkeyPatch, interactive: bool) -> None:
     only_on_path(monkeypatch, home / "bin")
     transport.reply(hello=Reply(127, b"", "legion not found"))
     args = ["--home", str(home), "account", "add", "claude", "--remote", "build-box"]
     runner = CliRunner()
     preview = runner.invoke(main, args, input="n\n")
     assert preview.stdout.count("Apply? [y/N]") == 1
+    assert "Plan left unapplied. Nothing changed." in preview.stdout
+    assert "account signin" not in preview.stdout
     assert not (home / ".legion").exists()
     command = applied(preview)
     assert command[command.index("claude") + 1] == "claude1"
-    changed = runner.invoke(main, [word if word != "claude1" else "claude2" for word in command])
-    assert changed.exit_code == 1
-    assert changed.stderr.strip() == "The add plan changed. Review the current plan before applying."
-    assert not (home / ".legion").exists()
 
     def send(worker: str, system: str, script: str, identity: str, intent: str, tools: list[str], ref: str, *, progress: Callable[[bytes], None]) -> Reply:
         [pending] = stored(home).workers or []
@@ -298,30 +308,80 @@ def test_fresh_add_applies_the_printed_id_with_one_yes(home: Path, transport: Tr
         return Reply(0, reply, None)
 
     monkeypatch.setattr(_ssh, "send_bootstrap", send)
-    result = runner.invoke(main, command)
+    changed = runner.invoke(main, [word if word != "claude1" else "claude2" for word in command])
+    assert changed.exit_code == 1
+    assert changed.stderr.strip() == "The add plan changed. Review the current plan before applying."
+    assert not (home / ".legion").exists()
+
+    result = runner.invoke(main, args, input="y\n") if interactive else runner.invoke(main, command)
     assert result.exit_code == 0, result.output
-    assert "Apply?" not in result.output
+    assert result.stdout.count("Apply? [y/N]") == int(interactive)
+    assert "Apply with:" not in result.stdout
     assert MARKER not in result.output
-    assert "Git 2.43.0.windows.1" in result.output
-    assert result.output.count("skip: Git ") == 1
+    assert "skip: Git " not in result.stdout
     expected = [
         "build-box: uv installed",
         "build-box: Python ready",
-        "build-box: skip: Git 2.43.0.windows.1 (already done)",
         f"build-box: Legion {LEGION_VERSION} installed",
         "build-box: Claude Code 2.1.38 installed",
         "enrolled: worker build-box",
     ]
     assert [line for line in result.stdout.splitlines() if line in expected] == expected
-    assert result.stdout.splitlines()[-1].endswith("account signin claude1")
+    assert result.stdout.splitlines()[-3:] == [
+        "Account claude1 on build-box is ready for sign-in.",
+        "",
+        f"Ready to sign in: legion --home '{home}' account signin claude1",
+    ]
     assert [agent.id for agent in stored(home).agents] == ["claude1"]
     assert [entry.os for entry in stored(home).workers or []] == ["linux"]
+
+    before = _home.settings_path(home).read_bytes()
+    repeated = runner.invoke(main, command)
+    assert repeated.exit_code == 0, repeated.output
+    assert repeated.stdout.strip() == "skip: account claude1 (already done)"
+    assert transport.verbs().count("account-add") == 1
+    assert _home.settings_path(home).read_bytes() == before
+
+
+def test_deploy_requires_matching_bound_approval_for_pending_refresh(home: Path, transport: Transport, monkeypatch: pytest.MonkeyPatch) -> None:
+    record(home, account_ids=["claude-remote"])
+    transport.reply(hello=hello(IDENTITY))
+    command = applied(deploy(home))
+    before = _home.settings_path(home).read_bytes()
+    calls = []
+
+    def send(_worker: str, _system: str, _script: str, identity: str, intent: str, tools: list[str], ref: str, **_kwargs: object) -> Reply:
+        calls.append((identity, intent, tools, ref))
+        return Reply(0, b"legion-deploy done\n", None)
+
+    monkeypatch.setattr(_ssh, "send_bootstrap", send)
+    transport.reply(hello=hello(IDENTITY, claude="2.1.39"))
+    stale = CliRunner().invoke(main, command)
+    assert stale.exit_code == 1
+    assert "The deploy plan changed." in stale.stderr
+    assert "Refresh Claude Code" in stale.stdout
+    assert stale.stdout.count("New dispatches on this machine pause") == 1
+    assert calls == []
+    assert _home.settings_path(home).read_bytes() == before
+
+    result = CliRunner().invoke(main, applied(stale))
+    assert result.exit_code == 0, result.output
+    assert result.stdout.splitlines()[-1].startswith("skip: worker build-box (already current:")
+    assert calls == [(IDENTITY, "verify", ["claude"], "release")]
 
 
 @pytest.mark.parametrize(
     ("reply", "protocol", "message"),
     [
         (Reply(0, b"legion-step uv installed\n", None), 4, INCOMPLETE),
+        (
+            Reply(255, MARKER.encode(), "cannot connect"),
+            4,
+            (
+                "The SSH connection failed while preparing the worker. Check network reachability, the firewall and the worker's SSH service. "
+                "The worker may still be finishing. Wait a few minutes, then run the same command again."
+            ),
+        ),
         (Reply(0, b"legion-deploy done\n", None), 5, INCOMPLETE),
         (Reply(0, b"x" * (1024**2) + b"\nlegion-deploy done\n", None), 4, INCOMPLETE),
         (Reply(2, b"legion-step codex failed\n", None), 4, "preparing Codex failed; run this again, and check HTTPS access from there if it repeats."),
@@ -347,8 +407,15 @@ def test_deploy_keeps_worker_unavailable_after_interruption(home: Path, transpor
     failed = deploy(home, "--yes")
     assert failed.exit_code == 1, failed.output
     assert failed.stderr.strip() == f"worker build-box: {message}"
+    assert MARKER not in failed.output
     assert [entry.os for entry in stored(home).workers or []] == [None]
     transport.reply(hello=hello(IDENTITY, version=older_version))
+    preview = deploy(home)
+    assert preview.exit_code == 0, preview.output
+    assert "Use the recorded Legion verification ID to finish enrolling the worker on both ends." in preview.stdout
+    assert "Refresh Claude Code" in preview.stdout
+    assert "Install Claude Code" not in preview.stdout
+    assert IDENTITY not in preview.output
     retried = deploy(home, "--yes")
     assert retried.exit_code == 0, retried.output
     assert retried.stdout.splitlines()[-1] == f"worker build-box updated: Legion {older_version} → {LEGION_VERSION} (protocol 4)."
@@ -424,7 +491,8 @@ def test_add_current_worker_does_not_block_on_another_accounts_run(home: Path, t
     transport.reply(hello=hello(IDENTITY), account=account("absent", None))
     result = ssh_add(home)
     assert result.exit_code == 0, result.output
-    assert "already current" in result.output
+    assert "New dispatches on this machine pause" not in result.stdout
+    assert "Create the Claude profile" in result.stdout
 
 
 def test_remove_account_from_unprepared_worker(home: Path, transport: Transport) -> None:
@@ -585,8 +653,7 @@ def test_unnamed_add_offers_the_interrupted_workers_account(home: Path, transpor
     preview = runner.invoke(main, argv, input="n\n")
     assert preview.exit_code == 0, preview.output
     assert "Add Claude account interrupted on SSH worker build-box" in preview.stdout
-    assert "Finish account interrupted already registered on build-box" in preview.stdout
-    assert "Its sign-in may still be there." in preview.stdout
+    assert "The profile interrupted on build-box is ready. Register the account on this machine." in preview.stdout
     assert [agent.id for agent in stored(home).agents] == ["in-use"]
     transport.reply(account_add=Reply(0, b"skip: account interrupted (already done)", None))
     result = runner.invoke(main, applied(preview))
@@ -602,7 +669,7 @@ def test_add_previews_first_enrollment_and_skips_remote_id_collision(home: Path,
     result = CliRunner().invoke(main, ["--home", str(home), "account", "add", "codex", "--remote", "build-box"])
     assert result.exit_code == 0, result.output
     assert "Add Codex account codex2 on SSH worker build-box (linux)." in result.output
-    assert "Enrol" in result.output
+    assert "Legion verification ID" in result.output
     assert "Apply? [y/N]" in result.output
     assert not (home / ".legion").exists()
     assert transport.verbs() == ["hello", "account", "account"]
@@ -611,7 +678,7 @@ def test_add_previews_first_enrollment_and_skips_remote_id_collision(home: Path,
 @pytest.mark.parametrize(
     ("failure", "message"),
     [
-        pytest.param(Reply(255, b"", "cannot connect"), "cannot connect over ssh", id="transport"),
+        pytest.param(Reply(255, b"", "cannot connect"), "The SSH connection failed while checking the worker profile.", id="transport"),
         pytest.param(Reply(2, b"worker identity does not match", None), "now reaches a different machine or login", id="identity"),
     ],
 )
@@ -721,7 +788,7 @@ def test_setup_refuses_bad_hello_protocol(home: Path, transport: Transport, prot
     ("failure", "line"),
     [
         ("host key not trusted", "worker build-box: the host key is not trusted; check it yourself with ssh build-box, then run this again."),
-        ("cannot connect", "worker build-box: cannot connect over ssh; check Host build-box in your SSH config."),
+        ("cannot connect", "worker build-box: The SSH connection failed while checking Legion on the worker. Check network reachability, the firewall and the worker's SSH service."),
     ],
 )
 def test_setup_names_each_transport_failure_without_raw_text(home: Path, transport: Transport, failure: Failure, line: str) -> None:
@@ -782,6 +849,22 @@ def ssh_add(home: Path, name: str = "claude-remote", *flags: str, tool: str = "c
     return CliRunner().invoke(main, ["--home", str(home), "account", "add", tool, name, "--remote", worker, *flags])
 
 
+def test_stale_add_approval_leaves_a_changed_profile_unapplied(home: Path, transport: Transport) -> None:
+    record(home)
+    transport.reply(hello=hello(IDENTITY), account=account("absent", None))
+    command = applied(ssh_add(home))
+    before = _home.settings_path(home).read_bytes()
+    transport.reply(account=account("ok"))
+
+    result = CliRunner().invoke(main, command)
+
+    assert result.exit_code == 1
+    assert "The add plan changed." in result.stderr
+    assert "The profile claude-remote on build-box is ready. Register the account on this machine." in result.stdout
+    assert "account-add" not in transport.verbs()
+    assert _home.settings_path(home).read_bytes() == before
+
+
 @pytest.mark.parametrize("ready", [True, False], ids=["ready", "incomplete"])
 def test_add_remote_plans_adopts_and_repeats(home: Path, transport: Transport, ready: bool) -> None:
     record(home)
@@ -789,8 +872,11 @@ def test_add_remote_plans_adopts_and_repeats(home: Path, transport: Transport, r
     transport.reply(hello=hello(IDENTITY), account=state, account_add=Reply(0, b"skip: account claude-remote (already done)", None))
     preview = ssh_add(home)
     assert preview.exit_code == 0, preview.output
-    assert "Finish account claude-remote already registered on build-box" in preview.output
-    assert "Its sign-in may still be there." in preview.output
+    if ready:
+        assert "The profile claude-remote on build-box is ready. Register the account on this machine." in preview.stdout
+    else:
+        assert "Finish the Claude profile claude-remote on build-box" in preview.stdout
+    assert "install uv" not in preview.stdout
     assert "Nothing changed." in preview.output
     assert stored(home).agents == []
 
@@ -849,7 +935,7 @@ def test_add_remote_adds_on_the_worker_only_with_yes(home: Path, transport: Tran
     transport.reply(hello=hello(IDENTITY), account=account("absent", None), account_add=Reply(0, b"added", None))
     preview = ssh_add(home)
     assert preview.exit_code == 0, preview.output
-    assert "Create account claude-remote on build-box" in preview.output
+    assert "Create the Claude profile claude-remote on build-box" in preview.stdout
     assert transport.verbs() == ["hello", "account"]
 
     transport.replies["account"] = [account("absent", None), account("absent", None), account("absent", None), account("ok")]
@@ -907,11 +993,43 @@ def test_add_remote_refusals_call_nothing(home: Path, transport: Transport) -> N
     assert transport.calls == []
 
 
-def test_add_remote_reports_a_worker_that_cannot_be_reached(home: Path, transport: Transport) -> None:
-    transport.reply(hello=Reply(255, b"", "cannot connect"))
+@pytest.mark.parametrize(
+    ("case", "message"),
+    [
+        ("drop", "The SSH connection failed while checking Legion on the worker."),
+        ("timeout", "SSH timed out while checking Legion on the worker."),
+        ("host-key", "the host key is not trusted; check it yourself with ssh build-box"),
+        ("config", "your SSH config sets SetEnv for this host; remove it for Host build-box."),
+        ("malformed", "the worker gave an answer this Legion does not understand."),
+    ],
+)
+def test_remote_add_reports_safe_ssh_diagnostics(home: Path, monkeypatch: pytest.MonkeyPatch, case: str, message: str) -> None:
+    calls = []
+
+    def run(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        if "-G" in command:
+            config = f"setenv TOKEN={MARKER}".encode() if case == "config" else b""
+            return subprocess.CompletedProcess(command, 0, config, b"")
+        calls.append(command)
+        if len(calls) == 1:
+            return subprocess.CompletedProcess(command, 0, b"legion-os Linux\ngit version 2.43.0\n", b"")
+        private = MARKER.encode()
+        if case == "timeout":
+            raise subprocess.TimeoutExpired(command, 30, stderr=private)
+        if case == "malformed":
+            return subprocess.CompletedProcess(command, 0, private, private)
+        diagnostic = b"Host key verification failed." if case == "host-key" else b"Connection reset by peer"
+        return subprocess.CompletedProcess(command, 255, private, diagnostic + b"\n" + private)
+
+    monkeypatch.setattr(_ssh.shutil, "which", lambda command, **_kwargs: "fake-ssh" if command in ("ssh", "ssh.exe") else None)
+    monkeypatch.setattr(_ssh.subprocess, "run", run)
     result = ssh_add(home, "claude-remote", "--yes")
     assert result.exit_code == 1
-    assert "cannot connect over ssh" in result.output
+    assert message in result.stderr
+    if case in ("drop", "timeout"):
+        assert "Check network reachability, the firewall and the worker's SSH service." in result.stderr
+    assert MARKER not in result.output
+    assert len(calls) == (0 if case == "config" else 2)
     assert not _home.settings_path(home).exists()
 
 
@@ -950,15 +1068,22 @@ def test_signin_refuses_a_changed_identity_before_the_program_opens(home: Path, 
     assert transport.verbs() == ["account"]
 
 
-def test_signin_retry_keeps_the_selected_home(home: Path, transport: Transport, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("code", [0, 7])
+def test_remote_signin_reports_the_ssh_exit(home: Path, transport: Transport, monkeypatch: pytest.MonkeyPatch, code: int) -> None:
     selected_home = home / "another home"
     record(selected_home, account_ids=["claude-remote"])
     transport.reply(account=account("ok"))
     monkeypatch.setattr(_setup, "connect", lambda *_args, **_kwargs: Call(["fixture-ssh"], {}))
-    monkeypatch.setattr(subprocess, "run", lambda command, **_kwargs: subprocess.CompletedProcess(command, 7))
+    monkeypatch.setattr(subprocess, "run", lambda command, **_kwargs: subprocess.CompletedProcess(command, code))
 
-    assert _setup.signin(selected_home, "claude-remote") == 7
-    assert capsys.readouterr().out.strip() == f"Retry: legion --home '{selected_home}' account signin claude-remote"
+    result = CliRunner().invoke(main, ["--home", str(selected_home), "account", "signin", "claude-remote"])
+    assert result.exit_code == code
+    if code:
+        assert result.stdout.strip() == f"Retry: legion --home '{selected_home}' account signin claude-remote"
+    else:
+        assert "Sign-in complete for account claude-remote on build-box." in result.stdout
+        assert "From a Legion session, dispatch and collect a small task" in result.stdout
+        assert "Retry:" not in result.stdout
 
 
 @pytest.mark.parametrize("answer", [account("absent", None), account("ok", "codex"), account("mismatch", "claude")])

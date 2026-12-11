@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Optional
 
 from legion.core import _settings_io
-from legion.core._apply import Plan, Say, Step
+from legion.core._apply import Plan, Say, Step, StepResult
 from legion.services.accounts import _launchers
 from legion.core._home import (
     full_path,
@@ -229,18 +229,19 @@ def remote_add_plan(home: Path, settings: PersonalisationSettings, tool: ToolDes
 
     if not prepare and existing is not None and before == "ok":
         changes.summary = f"skip: account {name} (already done)"
-        changes.notices.append(target.summary())
         return name
 
-    lines = [target.line() if prepare else target.summary()]
-    if target.record is None:
-        lines.append(f"Enroll {alias} with a new identity and record it on this machine.")
-    lines.append(
-        f"Finish account {name} already registered on {alias}, install the Legion plugin into it, and record it on this machine. Its sign-in may still be there."
-        if interrupted is not None or before in ("ok", "incomplete")
-        else f"Create account {name} on {alias}, install the Legion plugin into it, and record it on this machine."
-    )
-    changes.summary = f"Sign in: legion account signin {name}"
+    lines = [target.line()] if prepare else []
+    profile = f"the {tool.id.capitalize()} profile {name} on {alias}"
+    profile_plan = {
+        "ok": f"The profile {name} on {alias} is ready.",
+        "incomplete": f"Finish {profile} with its Legion plugin.",
+        "absent": f"Create {profile} with its Legion plugin.",
+        "unknown": f"Set up {profile} with its Legion plugin.",
+    }
+    lines.append(profile_plan[before])
+    if existing is None:
+        lines[-1] += " Register the account on this machine."
 
     def record_account(after: _setup.Hello, say: Say) -> None:
         assert after.identity is not None
@@ -263,14 +264,14 @@ def remote_add_plan(home: Path, settings: PersonalisationSettings, tool: ToolDes
         except (AccountError, WorkerError, _settings_io.SettingsError, OSError) as error:
             raise RemoteProvisionError(str(error)) from None
 
-    def provision(say: Say) -> str:
+    def provision(say: Say) -> StepResult:
         with target.locked(home, [tool.id], account_tool=tool.id):
             _check_ssh_binding(_settings_io.load_or_empty(home), name, existing, alias, target.record)
             if can_lookup and lookup(name) != before:
                 raise AccountError(f"account {name} on {alias} changed; preview add again.")
             after = target.prepare(home, say).hello if prepare else target.before
             record_account(after, say)
-        return "verified"
+        return StepResult("verified", f"Account {name} on {alias} is ready for sign-in.")
 
     changes.steps.append(Step("\n".join(lines), name, settings_path(home).parent, provision))
     return name
