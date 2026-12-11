@@ -108,9 +108,10 @@ def test_closed_report_falls_back_to_run_fields(tmp_path: Path, sources: ModuleT
         except OSError:
             pytest.skip("symlink creation unavailable")
     elif kind == "fifo":
-        if not hasattr(os, "mkfifo"):
+        make_fifo = getattr(os, "mkfifo", None)
+        if make_fifo is None:
             pytest.skip("FIFO unavailable")
-        os.mkfifo(report)
+        make_fifo(report)
     elif kind != "missing":
         body = {
             "heading": b"## Results\nShould never appear.",
