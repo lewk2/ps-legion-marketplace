@@ -107,8 +107,6 @@ class Watcher:
                 refs.add(value)
             else:
                 fields[kind] = value
-        if s["fields"].get("activity") != fields.get("activity"):
-            self.invalidate_narration()
         if refs != s["pr_refs"]:
             self.replace_targets("github", refs)
             s["pr"] = []
@@ -179,8 +177,6 @@ class Watcher:
                 self.apply_status(result, now)
             elif name == "goals":
                 count, roadmap, milestone = result
-                if milestone != s["milestone"]:
-                    self.invalidate_narration()
                 s["counts"]["openGoals"] = count
                 s.update(roadmap=roadmap, milestone=milestone)
             elif name == "backlog":

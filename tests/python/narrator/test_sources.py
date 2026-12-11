@@ -57,9 +57,10 @@ def status(*runs: dict) -> dict:
     }
 
 
-def test_status_reads_closed_history_from_the_exact_report(tmp_path: Path, sources: ModuleType, commands: dict) -> None:
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig"])
+def test_status_reads_closed_history_from_the_exact_report(tmp_path: Path, sources: ModuleType, commands: dict, encoding: str) -> None:
     report = tmp_path / "report.md"
-    report.write_text("## Summary\n\nVerified the fix.\nChecks passed.\n\n## Checks run\nPrivate body.", encoding="utf-8")
+    report.write_text("## Summary\n\nVerified the fix.\nChecks passed.\n\n## Checks run\nPrivate body.", encoding=encoding)
     raw = commands[STATUS] = status({**dispatch("running"), "intent": "Review watcher", "report": str(report)})
     raw["recent_dispatches"] = [
         {**dispatch("done", "run-new"), "ended": "2026-01-01T09:00:10Z", "report": str(report)},
@@ -185,20 +186,25 @@ def test_reads_current_committed_handoff(tmp_path: Path, sources: ModuleType, pr
 @pytest.mark.parametrize(
     ("goal_status", "milestone_status", "other_goal", "other_milestone", "expected"),
     [
-        ("active", "active", "planned", "waiting", None),
-        ("active", "active", "waiting", "paused", None),
+        ("active", "active", "planned", "waiting", "Judge"),
+        ("waiting", "waiting", "active", "active", "Judge"),
         ("waiting", "active", "paused", "planned", "Judge"),
         ("active", "waiting", "planned", "paused", "Judge"),
         ("paused", "active", "planned", "paused", None),
-        ("active", "paused", "planned", "done", None),
+        ("waiting", "paused", "active", "done", None),
     ],
 )
-def test_goals_choose_only_one_current_milestone(
+def test_goals_choose_the_first_current_milestone_of_the_first_current_goal(
     tmp_path: Path, sources: ModuleType, commands: dict, goal_status: str, milestone_status: str, other_goal: str, other_milestone: str, expected: str | None
 ) -> None:
     first = {"id": MILESTONE, "title": "Monitor", "status": milestone_status, "stage": "Judge", "tasks": []}
     goal = {"id": "g", "title": "Goal", "status": goal_status, "milestones": [first, {**first, "id": "other", "status": other_milestone}]}
-    commands["legion", "goals", "list", "--json"] = {"counts": {"goal": 2}, "problems": [], "goals": [goal, {**goal, "id": "g2", "status": other_goal, "milestones": []}]}
+    second = {**first, "id": "second", "status": "active", "stage": "Tasks"}
+    commands["legion", "goals", "list", "--json"] = {
+        "counts": {"goal": 2},
+        "problems": [],
+        "goals": [goal, {**goal, "id": "g2", "status": other_goal, "milestones": [second]}],
+    }
     _, _, current = sources.read_goals(tmp_path)
     assert current == {"milestoneId": MILESTONE if expected else None, "stage": expected}
 
@@ -230,6 +236,27 @@ def test_status_reads_open_runs_counts_and_elapsed_time(tmp_path: Path, sources:
     commands[STATUS] = {**status(), "recent_dispatches": [dispatch("running")]}
     with pytest.raises(ValueError):
         sources.read_status(tmp_path, DATE)
+
+
+def test_status_prefers_open_rows_when_a_dispatch_closes_between_queries(tmp_path: Path, sources: ModuleType, commands: dict) -> None:
+    running = dispatch("running", "run-running")
+    finished = dispatch("done", "run-finished")
+    raw = commands[STATUS] = status(running, finished)
+    raw["recent_dispatches"] = [
+        {**running, "state": "done", "ended": DATE},
+        {**finished, "ended": DATE},
+        {**dispatch("done", "run-older"), "ended": DATE},
+    ]
+    result = sources.read_status(tmp_path, DATE)
+    assert [(row["id"], row["state"]) for row in result.runs] == [("run-running", "running"), ("run-finished", "done")]
+    assert result.active == result.finished_open == 1
+    assert [row["id"] for row in result.recent] == ["run-older"]
+
+    for key in ("dispatches", "recent_dispatches"):
+        raw[key].append(raw[key][0])
+        with pytest.raises(ValueError):
+            sources.read_status(tmp_path, DATE)
+        raw[key].pop()
 
 
 def test_strategy_and_limits_preserve_order_and_unknowns(tmp_path: Path, sources: ModuleType, commands: dict) -> None:

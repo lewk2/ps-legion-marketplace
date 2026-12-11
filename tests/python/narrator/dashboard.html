@@ -68,6 +68,10 @@ frame.onload = () => {
         sourceHealth:{...data.sourceHealth, narrator:{state:"current"}}});
       check(get("headline").textContent === "Review finished.", "narrated headline missing");
       check(get("next").textContent === work.nextAction && get("owner").textContent === work.openDecision, "handoff text changed");
+      win.render({...data, work:{...work, activity:"none"}, recent:[], mode:"narration", narrative:{whatHappened:"Review finished."},
+        narratedAt:time, narratedThrough:closed.id, sourceHealth:{...data.sourceHealth, narrator:{state:"current"}}});
+      check(get("stage").textContent.includes("Idle."), "idle Activity label missing");
+      check(get("at").textContent.startsWith("Narrated") && !get("at").classList.contains("stale"), "narration freshness changed after history expired");
       results.textContent += width + "×" + height + " " + (errors.join(", ") || "PASS") + "\n";
     }
   } catch (error) { results.textContent += String(error); }

@@ -201,7 +201,7 @@ def test_reply_after_newer_batch_is_discarded(tmp_path: Path, start_watcher: Cal
     assert read(tmp_path)["narratedThrough"] == read(tmp_path)["recent"][0]["id"]
 
 
-def test_stage_change_discards_reply_without_starting_another_call(tmp_path: Path, start_watcher: Callable, client: Client) -> None:
+def test_context_changes_keep_in_flight_and_published_narration(tmp_path: Path, start_watcher: Callable, client: Client) -> None:
     watcher = start_watcher(account="claude-a")
     settle(watcher, 0)
     client.close("Verify the result")
@@ -211,12 +211,22 @@ def test_stage_change_discards_reply_without_starting_another_call(tmp_path: Pat
         settle(watcher, 20, slow="narrator")
         assert client.started.wait(3)
         client.responses[GOALS]["goals"][0]["milestones"][0]["stage"] = "Judge"
+        client.commit("## State\nActivity: Reviewing the result.\n")
         settle(watcher, 60, slow="narrator")
         assert read(tmp_path)["work"]["stage"] == "Judge"
+        assert read(tmp_path)["work"]["activity"] == "Reviewing the result."
     finally:
         client.block.set()
-    settle(watcher, 90)
-    assert read(tmp_path)["narratedAt"] is None
+    settle(watcher, 65)
+    assert read(tmp_path)["narrative"] == PROSE
+    assert read(tmp_path)["narratedThrough"] == "closed-0"
+    client.responses[GOALS]["goals"][0]["milestones"][0]["stage"] = "Reflect"
+    client.commit("## State\nActivity: Closing the milestone.\n")
+    settle(watcher, 130)
+    data = read(tmp_path)
+    assert data["work"]["stage"] == "Reflect"
+    assert data["work"]["activity"] == "Closing the milestone."
+    assert data["sourceHealth"]["narrator"] == {"state": "current", "observedAt": stamp(65)}
     assert len(client.inputs) == 1
 
 

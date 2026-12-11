@@ -76,7 +76,7 @@ Narrator reads the current committed handoff in `state/` from the inner Git repo
 
 The watcher's first healthy status read fills Activity from the closed dispatches without calling the model. For each closed dispatch, it reads a bounded prefix of the exact report supplied by status if the path leads to a regular file inside the repository or a linked Git worktree and contains no symlink or junction. [Published snapshot](AI.md#narrator-snapshot)
 
-Newly observed closed dispatches become eligible for narration after 15 quiet seconds. Call starts are at least 60 seconds apart. One worker sends up to 8 KiB of redacted evidence and instructions. The watcher applies completed source reads before accepting a reply, so newer evidence can supersede prose still in flight. [Provider isolation](plugins/legion/skills/legion-narrator/references/run.md)
+Newly observed closed dispatches become eligible for narration after 15 quiet seconds. Call starts are at least 60 seconds apart. One worker sends up to 8 KiB of redacted evidence and instructions. The watcher applies completed source reads before accepting a reply, so newly observed closed dispatches can supersede prose still in flight. [Provider isolation](plugins/legion/skills/legion-narrator/references/run.md)
 
 ### Takeover brief
 

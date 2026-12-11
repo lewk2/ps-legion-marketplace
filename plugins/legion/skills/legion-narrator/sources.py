@@ -5,6 +5,7 @@ import os
 import re
 import stat
 import subprocess
+from codecs import BOM_UTF8
 from collections.abc import Callable, Iterator
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -252,7 +253,7 @@ def report_summary(path: Path, admitted: Callable[[Path], bool]) -> str | None:
                 return None
             body = stream.read(REPORT_PREFIX + 1)
         truncated = len(body) > REPORT_PREFIX
-        lines = body[:REPORT_PREFIX].splitlines()
+        lines = body[:REPORT_PREFIX].removeprefix(BOM_UTF8).splitlines()
         if truncated:
             lines.pop()  # A partial line cannot terminate the Summary.
         if not lines or lines[0].rstrip() != b"## Summary":
@@ -293,13 +294,19 @@ def read_status(repo: Path, time: str) -> Status:
         runs[run_id] = run
     finished = sum(run["state"] in TERMINAL for run in runs.values())
     recent = []
-    ids = set(runs)
+    recent_ids = set()
     admit_report = report_admission(repo)
     for row in rows(raw["recent_dispatches"]):
+        run_id = text_field(row, "id")
+        if run_id in recent_ids:
+            raise ValueError("Duplicate closed dispatch")
+        recent_ids.add(run_id)
+        # The dispatch can close between the two journal queries.
+        if run_id in runs:
+            continue
         run = run_fields(row)
-        if run["id"] in ids or run["state"] not in TERMINAL:
+        if run["state"] not in TERMINAL:
             raise ValueError("Invalid closed dispatch")
-        ids.add(run["id"])
         ended = text_field(row, "ended")
         if datetime.fromisoformat(ended).tzinfo is None:
             raise ValueError("Invalid closed dispatch time")
@@ -322,23 +329,23 @@ def roadmap_item(item: dict) -> dict:
 
 def read_goals(repo: Path) -> tuple[int, list[dict], dict]:
     data = strategy(repo, "goals", "list")
+    goals = rows(data["goals"])
     roadmap = []
-    current = []
-    current_goals = 0
-    for goal in rows(data["goals"]):
-        current_goal = goal["status"] in ("active", "waiting")
-        current_goals += current_goal
+    for goal in goals:
         milestones = []
         for row in rows(goal["milestones"]):
-            milestone = roadmap_item(row)
-            milestones.append({**milestone, "tasks": [roadmap_item(t) for t in rows(row["tasks"])]})
-            if current_goal and milestone["status"] in ("active", "waiting"):
-                stage = row.get("stage")
-                current.append({"milestoneId": milestone["id"], "stage": stage if isinstance(stage, str) and stage.strip() else None})
+            milestones.append({**roadmap_item(row), "tasks": [roadmap_item(t) for t in rows(row["tasks"])]})
         roadmap.append({**roadmap_item(goal), "milestones": milestones})
     if len(roadmap) != data["counts"]["goal"]:
         raise ValueError("Incomplete goal list")
-    return len(roadmap), roadmap, current[0] if current_goals == len(current) == 1 else {"milestoneId": None, "stage": None}
+    # Match the strategy summary's current item at each level in the returned order.
+    current_states = ("active", "waiting")
+    goal = next((item for item in goals if item["status"] in current_states), None)
+    candidates = goal["milestones"] if goal is not None else []
+    milestone = next((item for item in candidates if item["status"] in current_states), None)
+    stage = milestone.get("stage") if milestone is not None else None
+    current = {"milestoneId": milestone["id"] if milestone is not None else None, "stage": stage if isinstance(stage, str) and stage.strip() else None}
+    return len(roadmap), roadmap, current
 
 
 def read_backlog(repo: Path) -> int:

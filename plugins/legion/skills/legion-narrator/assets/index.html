@@ -428,14 +428,15 @@ function render(data) {
   const detail = run => run.summary || joined(run.task, run.intent) || run.id;
   const narrated = data.mode === "narration" && data.narratedAt;
   const headline = narrated && prose.whatHappened;
-  const current = narrated && data.recent.some(run => run.id === data.narratedThrough) && data.sourceHealth.narrator?.state === "current";
+  const current = data.sourceHealth.narrator?.state === "current";
   const atNode = put(get("at"), headline ? joined(current ? "Narrated" : "Stale narration", when(data.narratedAt)) : (recent ? joined(when(recent.endedAt), recent.state) : ""));
   atNode.classList.toggle("stale", Boolean(headline && !current));
   put(get("headline"), headline || (recent ? detail(recent) : "Awaiting a recorded work update."));
   put(get("next"), work.nextAction || "No recorded next action.");
   put(get("owner"), work.openDecision || "No recorded request.");
   get("owner-well").classList.toggle("attention", Boolean(work.openDecision && !/^none\.?$/i.test(work.openDecision.trim())));
-  rows("stage", [work.stage || "Stage unknown.", work.activity || "Activity unknown."], "", (row,s) => add(row,"span",s,"clip"));
+  const activity = work.activity === "none" ? "Idle." : work.activity || "Activity unknown.";
+  rows("stage", [work.stage || "Stage unknown.", activity], "", (row,s) => add(row,"span",s,"clip"));
   rows("activity", data.recent, "No closed dispatches.", (row,run) => {
     const cls = ["failed", "lost", "stopped"].includes(run.state) ? "clip bad" : "clip";
     add(row, "small", joined(when(run.endedAt), run.state, run.account), cls);
