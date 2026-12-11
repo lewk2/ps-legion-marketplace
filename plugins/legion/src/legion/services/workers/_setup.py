@@ -25,6 +25,7 @@ from legion.services.workers import (
 from legion.services.workers._ssh import (
     FAILURES,
     _checked_worker,
+    setup_failure,
 )
 
 PROTOCOL = str(_exchange_archive.EXCHANGE_PROTOCOL)
@@ -44,6 +45,7 @@ _REFUSALS = {
 _PROTOCOL_REFUSAL = re.compile(r"exchange protocol [0-9]{1,9} expected, worker speaks ([0-9]{1,9}); update Legion on the side that is older\.")
 VERSION = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,9}){1,4}(?:-[a-zA-Z0-9.-]{1,40})?")
 _PROGRAM_MISSING = re.compile(r"the (claude|codex) program is not installed on this worker")
+_ACCOUNT_STEPS = {"account": "checking the worker profile", "accounts": "looking for worker profiles", "account-add": "preparing the worker profile"}
 
 
 class WorkerConnectionError(WorkerError):
@@ -72,9 +74,10 @@ def ask(worker: str, system: WorkerSystem | None, verb: str, *operands: str, std
     # The reply of a verb that succeeded; every other outcome is one plain line.
     reply = run(worker, system, verb, PROTOCOL, *operands, stdin=stdin, timeout=STEP_SECONDS)
     if reply.failure is not None:
-        message = FAILURES[reply.failure].format(w=worker)
         if reply.failure == "legion not found":
-            raise WorkerError(message)
+            raise WorkerError(FAILURES[reply.failure].format(w=worker))
+        step = _ACCOUNT_STEPS.get(verb)
+        message = setup_failure(worker, step, reply.failure) if step else FAILURES[reply.failure].format(w=worker)
         raise WorkerConnectionError(message)
     if reply.code:
         raise _refusal(worker, reply.out)
@@ -130,7 +133,7 @@ def deploy_hello(worker: str, system: WorkerSystem, *, recorded: bool, unknown_i
     if reply.failure == "legion not found":
         return Hello()
     if reply.failure is not None:
-        raise WorkerConnectionError(FAILURES[reply.failure].format(w=worker))
+        raise WorkerConnectionError(setup_failure(worker, "checking Legion on the worker", reply.failure))
     if reply.code:
         text = reply.out.decode("utf-8", errors="replace")
         for line in text.splitlines():
@@ -161,7 +164,7 @@ def with_versions(worker: str, system: WorkerSystem, hello: Hello) -> Hello:
         return hello
     reply = run(worker, system, "versions", PROTOCOL, hello.identity or "0" * 32, stdin=b"", timeout=STEP_SECONDS)
     if reply.failure is not None:
-        raise WorkerConnectionError(FAILURES[reply.failure].format(w=worker))
+        raise WorkerConnectionError(setup_failure(worker, "checking tool versions on the worker", reply.failure))
     if reply.code:
         raise _refusal(worker, reply.out)
     try:
@@ -177,7 +180,7 @@ def _legacy_hello(worker: str, system: WorkerSystem, protocol: int, invalid_iden
     # Older hellos carry the identity, even before they advertise versions.
     reply = run(worker, system, "hello", str(protocol), stdin=b"", timeout=STEP_SECONDS)
     if reply.failure is not None:
-        raise WorkerConnectionError(FAILURES[reply.failure].format(w=worker))
+        raise WorkerConnectionError(setup_failure(worker, "checking the older Legion on the worker", reply.failure))
     if reply.code:
         if reply.out.strip() == b"Legion does not run as an administrator on a worker; use a dedicated login.":
             raise WorkerError(ADMIN.format(w=worker))
@@ -243,4 +246,7 @@ def signin(home: Path, account: str) -> int:
     code = subprocess.run(call.command, env=call.environment, check=False).returncode
     if code:
         print(f"Retry: {signin_command(home, account)}")
+    else:
+        print(f"Sign-in complete for account {account} on {alias}.")
+        print("From a Legion session, dispatch and collect a small task to check the worker.")
     return code

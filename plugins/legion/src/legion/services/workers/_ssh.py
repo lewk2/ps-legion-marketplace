@@ -15,7 +15,7 @@ from typing import Literal
 from legion.core._run import TransferLimitError, hidden_creation_flags, receive_bytes
 from legion.core._settings_models import NAME_PATTERN, WorkerSystem
 
-Failure = Literal["host key not trusted", "cannot connect", "legion not found", "ssh failed"]
+Failure = Literal["host key not trusted", "cannot connect", "legion not found", "ssh failed", "ssh timeout", "bootstrap timeout"]
 
 CONNECT_SECONDS = 15
 CONFIG_SECONDS = 15
@@ -109,7 +109,18 @@ FAILURES = {
     "cannot connect": "worker {w}: cannot connect over ssh; check Host {w} in your SSH config.",
     "legion not found": "worker {w}: Legion was not found at its worker path; run legion remote deploy {w}.",
     "ssh failed": "worker {w}: ssh failed; check Host {w} in your SSH config.",
+    "ssh timeout": "worker {w}: SSH timed out. Check network reachability, the firewall and the worker's SSH service.",
+    "bootstrap timeout": "worker {w}: Worker preparation timed out.",
 }
+
+
+def setup_failure(worker: str, step: str, failure: Failure) -> str:
+    if failure == "ssh failed":
+        return f"worker {worker}: SSH failed while {step}."
+    if failure in ("cannot connect", "ssh timeout"):
+        diagnosis = "SSH timed out" if failure == "ssh timeout" else "The SSH connection failed"
+        return f"worker {worker}: {diagnosis} while {step}. Check network reachability, the firewall and the worker's SSH service."
+    return FAILURES[failure].format(w=worker)
 
 
 def _options(terminal: str) -> list[str]:
@@ -117,6 +128,10 @@ def _options(terminal: str) -> list[str]:
 
 
 class WorkerError(Exception):
+    pass
+
+
+class WorkerConfigError(WorkerError):
     pass
 
 
@@ -214,9 +229,9 @@ def check_config(worker: str, *, deadline: float | None = None) -> None:
         command = [_program(env), "-G", "-T", *_options("no"), "--", worker]
         result = _run_process(Call(command, env), worker, timeout=CONFIG_SECONDS, deadline=deadline)
     except (OSError, subprocess.TimeoutExpired):
-        raise WorkerError(f"worker {worker}: ssh failed to read your SSH config.") from None
+        raise WorkerConfigError(f"worker {worker}: ssh failed to read your SSH config.") from None
     if result.returncode:
-        raise WorkerError(f"worker {worker}: ssh failed to read your SSH config.")
+        raise WorkerConfigError(f"worker {worker}: ssh failed to read your SSH config.")
     settings: dict[str, list[str]] = {}
     for line in result.stdout.decode("utf-8", errors="replace").splitlines():
         key, _, value = line.partition(" ")
@@ -225,7 +240,7 @@ def check_config(worker: str, *, deadline: float | None = None) -> None:
     refused += [key for key, accepted in _ACCEPTED.items() if any(value not in accepted for value in settings.get(key, []))]
     if refused:
         # Only the setting's name is printed, never its value.
-        raise WorkerError(f"worker {worker}: your SSH config sets {_NAMES[refused[0]]} for this host; remove it for Host {worker}.")
+        raise WorkerConfigError(f"worker {worker}: your SSH config sets {_NAMES[refused[0]]} for this host; remove it for Host {worker}.")
 
 
 def connect(worker: str, system: WorkerSystem | None, verb: str, *operands: str, interactive: bool = False, deadline: float | None = None) -> Call:
@@ -255,7 +270,9 @@ def run(worker: str, system: WorkerSystem | None, verb: str, *operands: str, std
 def _run(call: Call, worker: str, *, stdin: bytes = b"", timeout: float, deadline: float | None = None, system: WorkerSystem | None = None) -> Reply:
     try:
         result = _run_process(call, worker, timeout=timeout, deadline=deadline, stdin=stdin)
-    except (OSError, subprocess.TimeoutExpired):
+    except subprocess.TimeoutExpired:
+        return Reply(_CONNECTION_FAILED, b"", "ssh timeout")
+    except OSError:
         return Reply(_CONNECTION_FAILED, b"", "ssh failed")
     return _reply(result.returncode, result.stdout, result.stderr, system)
 
@@ -293,7 +310,9 @@ def send_bootstrap(worker: str, system: WorkerSystem, script: str, identity: str
             stdin=payload.encode("utf-8"),
             progress=progress,
         )
-    except (TransferLimitError, subprocess.TimeoutExpired, OSError):
+    except subprocess.TimeoutExpired:
+        return Reply(_CONNECTION_FAILED, b"", "bootstrap timeout")
+    except (TransferLimitError, OSError):
         return Reply(_CONNECTION_FAILED, b"", "ssh failed")
     return _reply(code, output.getvalue(), stderr)
 
@@ -302,7 +321,7 @@ def probe(worker: str) -> SystemProbe:
     check_config(worker)
     reply = _run(_call(worker, _POSIX_PROBE), worker, timeout=CONNECT_SECONDS)
     if reply.code == _CONNECTION_FAILED:
-        raise WorkerError(FAILURES[reply.failure or "ssh failed"].format(w=worker))
+        raise WorkerError(setup_failure(worker, "checking the worker operating system", reply.failure or "ssh failed"))
     lines = reply.out.splitlines()
     if any(not _SYSTEM_MARKER.fullmatch(line) and not _GIT_MARKER.fullmatch(line) for line in lines):
         raise WorkerError(_PROBE_NOISE.format(w=worker))
@@ -312,7 +331,7 @@ def probe(worker: str) -> SystemProbe:
             return SystemProbe(system, git)
     reply = _run(_call(worker, "cmd.exe", "/c", "ver"), worker, timeout=CONNECT_SECONDS)
     if reply.code == _CONNECTION_FAILED:
-        raise WorkerError(FAILURES[reply.failure or "ssh failed"].format(w=worker))
+        raise WorkerError(setup_failure(worker, "checking the worker operating system", reply.failure or "ssh failed"))
     lines = reply.out.splitlines()
     if any(_WINDOWS_MARKER.fullmatch(line) for line in lines):
         if any(line and not _WINDOWS_MARKER.fullmatch(line) for line in lines):

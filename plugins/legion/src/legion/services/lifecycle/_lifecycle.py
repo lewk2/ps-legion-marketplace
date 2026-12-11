@@ -493,8 +493,8 @@ def add_account(home: Path, tool_id: str, account: str | None, worker: str, *, y
                 existing = _accounts.ssh_add_target(settings, account, tool.id, alias)
                 target = _deploy.inspect(home, settings, alias, [tool.id], account_tool=tool.id)
                 account = _accounts.remote_add_plan(home, settings, tool, account, existing, target, changes, binding)
-                if changes.summary and changes.summary.startswith("Sign in: legion "):
-                    changes.summary = changes.summary.replace("Sign in: legion ", f"Sign in: {legion} ", 1)
+                if changes.steps:
+                    changes.summary = f"Ready to sign in: {legion} account signin {account}"
                 retry = add_command(account)
                 return _apply_account_plan(changes, retry, binding, yes=yes, approval=approval, errors=errors, remote=True)
             account = account or _accounts.next_id(home, settings, tool_id)
@@ -527,7 +527,8 @@ def remote_deploy(home: Path, alias: str, tools: list[str], ref: str, *, yes: bo
         target = _deploy.inspect(home, _settings_io.load_or_empty(home), alias, tools, ref)
         version = target.before.version or "unavailable"
         protocol = target.protocol if target.protocol is not None else "unavailable"
-        changes = Plan("deploy", notices=[f"Update SSH worker {alias} ({target.probe.system}, Legion {version}, protocol {protocol})."])
+        changes = Plan("deploy", notices=[f"Prepare SSH worker {alias} ({target.probe.system}, Legion {version}, protocol {protocol})."])
+        changes.notices.extend(target.preparation_notices)
 
         def prepare(say: Say) -> StepResult:
             with target.locked(home, tools):
@@ -563,32 +564,34 @@ def _apply_account_plan(changes: Plan, apply_command: str, binding: list[str], *
 
 def _apply_remote_plan(changes: Plan, command: str, *, yes: bool, changed: bool) -> int:
     step = next(iter(changes.steps), None)
-    if changed:
-        click.echo("The add plan changed. Review the current plan before applying.", err=True)
-    if changed or not yes:
-        for line in changes.notices:
-            click.echo(line)
-        if step is not None:
-            for number, line in enumerate(step.line.splitlines(), 1):
-                click.echo(f"{number}. {line}")
+    if step is None and (yes or not changed):
         if changes.summary:
             click.echo(changes.summary)
-        if step is not None:
-            click.echo(f"Apply with: {command}")
+        return 0
     if changed:
-        return 1
+        click.echo(f"The {changes.name} plan changed. Review the current plan before applying.", err=True)
     if step is None:
-        if yes and changes.summary:
-            click.echo(changes.summary)
-        return 0
-    if not yes and not _approved():
-        click.echo("Nothing changed. Run again with the apply line above.")
-        return 0
+        return 1
+    if changed or not yes:
+        click.echo("Read-only preview. Nothing changed.")
+        for line in changes.notices:
+            click.echo(line)
+        click.echo("Legion will run these steps over SSH after you confirm.")
+        for number, line in enumerate(step.line.splitlines(), 1):
+            click.echo(f"{number}. {line}")
+        if changed:
+            click.echo(f"Apply with: {command}")
+            return 1
+        if not _approved():
+            click.echo("Plan left unapplied. Nothing changed.")
+            click.echo(f"Apply with: {command}")
+            return 0
     outcome = step.run(click.echo)
     if isinstance(outcome, StepResult):
         click.echo(outcome.summary)
-    elif changes.summary:
-        click.echo(changes.summary.replace("Sign in:", "Ready to sign in:", 1))
+    if changes.summary:
+        click.echo()
+        click.echo(changes.summary)
     return 0
 
 
