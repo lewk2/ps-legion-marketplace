@@ -1,6 +1,7 @@
 /plugins/legion/tools.json text eol=lf
 /plugins/legion/containment/check.sh text eol=lf
 /install.sh text eol=lf
+/remote.sh text eol=lf
 /tests/playground/shims/* text eol=lf
 /tests/playground/usage-loop.sh text eol=lf
 /docs/knowledge-sources/legion-baseline/**/*.md text eol=lf

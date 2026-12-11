@@ -11,7 +11,9 @@ Read account settings and existing workers with the [read tools](../../legion-ov
 
 ### SSH worker accounts
 
-Use the [Remote workers checklist](../../../../../docs/reference.md#remote-workers) for prerequisites, sign-in, recovery and removal.
+Use the [Remote workers checklist](https://github.com/BlackGad/ps-legion-marketplace/blob/main/docs/reference.md#remote-workers) for prerequisites, sign-in, recovery and removal.
+
+Send the REMOTE administrator the [Windows worker guide](https://github.com/BlackGad/ps-legion-marketplace/blob/main/docs/remote-windows.md) or the [Linux worker guide](https://github.com/BlackGad/ps-legion-marketplace/blob/main/docs/remote-linux.md).
 
 - Add with `legion account add <tool> [<id>] --remote <alias>`. Prepare or update with `legion remote deploy <alias>`.
 - Preview with closed input. After the owner's yes, run the exact `Apply with:` command. If work remains and approval no longer matches, show the new preview and ask again. An already-current add reports a skip. After add reports the profile ready, hand the printed sign-in command to the owner.

@@ -14,6 +14,7 @@ A plugin marketplace with one plugin, `legion`: orchestration as skills for Clau
 | `plugins/legion/hooks/` | Session-start hooks for all three tools |
 | `plugins/legion/schemas/` | JSON schemas for personalisation and project files |
 | `install.ps1`, `install.sh` | Root bootstraps: they only obtain uv, then run the Python `legion install` with the same options; `install.ps1` runs on Windows PowerShell 5.1 and 7 |
+| `remote.ps1`, `remote.sh` | Root administrator tools for setting up or removing a Windows or Linux worker login |
 | [DESIGN.md](DESIGN.md) | Architecture, state ownership and maintenance for developers |
 | [AI.md](AI.md) | CLI, MCP and configuration contracts for AI agents using Legion |
 | `docs/reference.md` | Installer options and CLI guides for power users |
@@ -25,7 +26,7 @@ A plugin marketplace with one plugin, `legion`: orchestration as skills for Clau
 
 A settings field exists only if a script reads it, so every field has a runtime purpose. Everything else is a plain-words preference in the owner's `notes.md`, which agents read. Do not add a property for each decision.
 
-- **Legion runs in Python.** The only PowerShell runtime script is the Windows bootstrap `install.ps1` (5.1 and 7). Its bootstrap tests run in pytest and call `pwsh` and, on Windows, `powershell.exe`.
+- **Legion runs in Python.** `install.ps1` is its only PowerShell runtime script (5.1 and 7). The REMOTE administrator runs `remote.ps1` on Windows or `remote.sh` on Linux separately.
 - **Safe to run again.** Every script checks before it acts; a repeat prints `skip: <what> (already done)` and changes nothing.
 - **Ask before installing.** Install commands are shown as hints and run only after the owner's yes (`-Yes`).
 - **No secrets, no personal data.** Never store or print tokens or keys. Never commit user names, host names, local paths, endpoints, chat ids or account names from a real setup; use neutral examples (`codex-a`, `my-project`, `https://<resource>.cognitiveservices.azure.com`).
@@ -59,7 +60,7 @@ Python uses uv only (Python >=3.12.4). The root `pyproject.toml` holds the tool 
 uv run --no-project python tools/check.py
 ```
 
-Run the process tests marked `integration` from the repository root with the same project environment. Set `LEGION_TEST_PWSH` to the absolute path to `pwsh`; without it the PowerShell 7 cases skip. On Windows the process tests also parse `install.ps1` with Windows PowerShell 5.1.
+Run the process tests marked `integration` from the repository root with the same project environment. Set `LEGION_TEST_PWSH` to the absolute path to `pwsh`; without it the PowerShell 7 cases skip. On Windows the process tests also parse `install.ps1` and `remote.ps1` with Windows PowerShell 5.1.
 
 ```powershell
 uv run --project plugins/legion --frozen --extra mcp --group dev pytest -m integration

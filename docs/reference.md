@@ -659,10 +659,10 @@ Use a dedicated, trusted standard login for Claude Code or Codex. One Legion hos
 ### Set up a worker
 
 1. Prepare the worker once as its administrator. Create a dedicated standard login for Legion and enable SSH for it.
-   - **Windows.** Enable OpenSSH Server, start `sshd`, set it to start automatically and allow inbound SSH in the firewall. If you cannot install the optional Windows feature, use the `Microsoft.OpenSSH.Preview` winget package. [Windows OpenSSH setup](https://learn.microsoft.com/en-us/windows-server/administration/openssh/openssh_install_firstuse)
-   - **Ubuntu.** Run `sudo apt install openssh-server git curl` and make sure SSH is reachable. [Ubuntu OpenSSH setup](https://ubuntu.com/server/docs/how-to/security/openssh-server/)
+   - **Windows.** Run the administrator setup script using [Prepare a Windows PC as a remote worker](remote-windows.md).
+   - **Linux.** Run the administrator setup script using [Prepare a Linux PC as a remote worker](remote-linux.md).
    - **macOS.** In System Settings, open General, then Sharing. Turn on Remote Login and allow the dedicated login. Install Git with `xcode-select --install` if needed. [macOS Remote Login](https://support.apple.com/guide/mac-help/allow-a-remote-computer-to-access-your-mac-mchlp1066/mac)
-2. Use an SSH key on this machine or create one with `ssh-keygen -t ed25519`. Authorize its public key in `.ssh/authorized_keys` under the worker login's home. Keep the private key on this machine. Keep SSH startup files silent for non-interactive connections. Ubuntu and macOS need `bash` and `curl` available to the login.
+2. Use an SSH key on this machine or create one with `ssh-keygen -t ed25519`. Authorize its public key in `.ssh/authorized_keys` under the worker login's home. Keep the private key on this machine. Keep SSH startup files silent for non-interactive connections. Linux and macOS need `bash` and `curl` available to the login.
 3. On this machine, add a `Host build-box` entry to your OpenSSH config with the worker's `HostName` and the dedicated `User`. Set `IdentityFile` if you use a separate key. Connect yourself with `ssh build-box`. Compare the server's host key fingerprint with one you get directly from the worker or its administrator before accepting it. Make sure key authentication works without a password prompt for the worker login.
 4. Run `legion account add claude --remote build-box` with your exact SSH alias, or use `codex` in place of `claude`. Review the read-only preview and answer `y` once, or decline to get the command for later. When the account is ready, run the printed `legion account signin <id>` command. After sign-in, dispatch and collect a small task from a Legion session to check the worker.
 

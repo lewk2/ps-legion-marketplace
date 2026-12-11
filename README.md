@@ -44,7 +44,7 @@ When you add an account, you also choose where its member runs. The overseer wor
 
 - **On your machine:** quick to set up, with your own access.
 - **In a container:** once Docker and your worker account are set up, you can get started in Legion's ready-to-use environment. Each task runs as an unprivileged user in a fresh container with its own checkout. The worker's dedicated account folder stays available across tasks, and the container can reach the network.
-- **On another machine:** a Windows, Linux or macOS box you reach over SSH, which keeps the work off your desk and spreads it across hardware.
+- **On another machine:** a Windows, Linux or macOS box you reach over SSH, which keeps the work off your desk and spreads it across hardware. One guided setup prepares a [Windows PC](docs/remote-windows.md) or a [Linux PC](docs/remote-linux.md).
 
 Containers and other machines work with Claude Code and Codex members today.
 
