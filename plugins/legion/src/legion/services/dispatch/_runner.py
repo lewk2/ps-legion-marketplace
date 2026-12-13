@@ -14,11 +14,10 @@ from typing import IO, Literal, Protocol
 
 import psutil
 
-from legion.core._settings_models import parse_worker
-from legion.core import _home, _stop_event
+from legion.core import _home, _settings_io, _stop_event
 from legion.core._detach import DetachError
 from legion.core._settings_io import SettingsError
-from legion.core._settings_models import Agent
+from legion.core._settings_models import Agent, parse_worker
 from legion.services.accounts._launch import UPDATE_STOP
 from legion.services.dispatch import (
     _attachments,
@@ -41,6 +40,8 @@ from legion.services.dispatch._security import SecurityError
 from legion.services.limits import check_account, limit_reached_line
 from legion.services.limits.limit_probes import Measurement
 from legion.services.repository import _lease
+from legion.services.workers._setup import enrolled_worker
+from legion.services.workers._ssh import WorkerError, require_system
 
 
 SILENCE_SECONDS = 15 * 60
@@ -74,7 +75,18 @@ def _placement(home: Path, id: str, launch: Mapping[str, str], *, recover: bool 
         return None
     if alias := _journal.recorded_ssh_alias(launch):
         identity = launch.get("identity")
-        return _remote_run.RemoteRun(alias, identity, token) if identity else None
+        if not identity:
+            return None
+        system = launch.get("os")
+        if system == "windows" or system == "linux" or system == "macos":
+            return _remote_run.RemoteRun(alias, identity, token, system)
+        try:
+            enrolled = enrolled_worker(_settings_io.load_or_empty(home, references=False), alias)
+            known = enrolled.os if enrolled else None
+            system = known if recover else require_system(alias, known)
+        except (SettingsError, WorkerError) as error:
+            raise CollectError(str(error)) from None
+        return _remote_run.RemoteRun(alias, identity, token, system)
     if selector is None:
         # A named exchange can still owe settlement from before host selectors were recorded.
         if not recover or launch.get("identity") or not (launch.get("remote") or launch.get("remote_outcome")):
@@ -92,7 +104,11 @@ def run_dispatch(home: Path, id: str, *, monotonic: Callable[[], float] = time.m
         print(f"dispatch {id} could not claim the run", file=sys.stderr)
         return 0
     request, launch = json.loads(row["request"]), json.loads(row["launch"])
-    if placement := _placement(home, id, launch):
+    try:
+        placement = _placement(home, id, launch)
+    except CollectError as error:
+        return _finish_exchange(home, id, pid, "failed", str(error))
+    if placement is not None:
         return _run_exchange(home, id, pid, request, launch, placement, monotonic)
     return _finish_exchange(home, id, pid, "failed", "the dispatch has no named member run", clear_pending=launch.get("remote") == "pending")
 

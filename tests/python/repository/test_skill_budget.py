@@ -10,8 +10,7 @@ CAPS = {
     "legion-codex/references/accounts.md": 45,
     "legion-copilot/references/accounts.md": 45,
     "legion-personalisation/references/launcher.md": 12,
-    "legion-repository/SKILL.md": 35,
-    "legion-repository/references/setup.md": 20,
+    "legion-overseer/references/setup.md": 40,
     "legion-telegram/references/connect.md": 10,
     "legion-teams/SKILL.md": 20,
     "legion-personalisation/SKILL.md": 40,
@@ -60,10 +59,10 @@ FLOWS = [
     ("remove account", 60, ("legion-personalisation/references/create.md",)),
     (
         "repository",
-        80,
+        125,
         (
-            "legion-repository/SKILL.md",
-            "legion-repository/references/setup.md",
+            "legion-overseer/SKILL.md",
+            "legion-overseer/references/setup.md",
         ),
     ),
     ("launch", 60, ("legion-personalisation/references/launcher.md",)),
@@ -99,8 +98,7 @@ OWNED = (
     "legion-claude/SKILL.md",
     "legion-codex/SKILL.md",
     "legion-copilot/SKILL.md",
-    "legion-repository/SKILL.md",
-    "legion-repository/references/setup.md",
+    "legion-overseer/references/setup.md",
     "legion-telegram/references/connect.md",
     "legion-telegram/references/install.md",
     "legion-teams/references/install.md",
@@ -147,3 +145,10 @@ def test_personalisation_and_launcher_rules() -> None:
     assert "Only the owner logs in" in read("legion-personalisation/references/fields.md")
     for tool in ("claude", "codex", "copilot"):
         assert "## Foundry agent" in read(f"legion-{tool}/references/accounts.md")
+
+
+def test_setup_request_routes_before_the_orchestrated_repo_guard() -> None:
+    overseer = read("legion-overseer/SKILL.md")
+    setup_route = overseer.index("goes straight to [setup.md](references/setup.md), in any repository")
+    assert setup_route < overseer.index("activate only on the owner's request in an orchestrated repo")
+    assert "Member mode disables this skill" in overseer

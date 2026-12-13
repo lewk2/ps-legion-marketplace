@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "fixture-chat",
+  "pairing": {
+    "label": "Pair a Fixture Chat channel",
+    "steps": [
+      "Fixture Chat setup starts here.",
+      "Save the fixture credential privately in {token_path}.",
+      "Run {command} to continue."
+    ]
+  },
+  "launch": {"claude": []},
+  "state": {
+    "claude": {
+      "variable": "FIXTURE_CLAUDE_DIR",
+      "folder": "channels/fixture-chat",
+      "remove": [],
+      "tokenFile": "secret.txt",
+      "setup": "configure the fixture"
+    }
+  }
+}

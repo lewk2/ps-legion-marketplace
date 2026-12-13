@@ -144,17 +144,22 @@
         },
         "list": [
           "plugin",
-          "list"
+          "list",
+          "--json",
+          "--marketplace",
+          "{marketplace}"
         ],
         "listing": {
-          "format": "lines",
-          "rejectPattern": "not installed|disabled"
+          "format": "json",
+          "collectionField": "installed",
+          "idField": "pluginId",
+          "enabledField": "enabled"
         }
       },
       "hooks": {
         "hint": "Codex: approve the legion hooks once with /hooks in a Codex session."
       },
-      "installHint": "npm install -g @openai/codex"
+      "installHint": "irm https://chatgpt.com/codex/install.ps1 | iex"
     },
     {
       "id": "copilot",
@@ -215,11 +220,14 @@
         },
         "list": [
           "plugin",
-          "list"
+          "list",
+          "--json"
         ],
         "listing": {
-          "format": "lines",
-          "rejectPattern": "not installed|disabled"
+          "format": "json",
+          "idField": "name",
+          "marketplaceField": "marketplace",
+          "enabledField": "enabled"
         }
       },
       "hooks": {

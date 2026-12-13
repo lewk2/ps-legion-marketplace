@@ -2,9 +2,9 @@
 # The placement-specific boundaries stay in test_dispatch, test_contained, test_remote_dispatch and test_exchange.
 
 import json
+import os
 import shutil
 import sqlite3
-import time
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -35,6 +35,7 @@ from legion.services.dispatch import (
 from legion.services.dispatch._exchange import CollectError
 from legion.services.repository import _lease
 from legion.services.status import dispatch_status
+from waiting import WaitTimeoutError, eventually
 
 pytestmark = pytest.mark.integration
 
@@ -102,28 +103,32 @@ class Placement:
     def kill_supervisor(self) -> None:
         pid, _ = json.loads((self.run_folder() / "supervisor").read_text(encoding="ascii"))
         supervisor = psutil.Process(pid)
+        # On Windows the supervisor's job can still be terminating the member after the supervisor exits.
+        members = supervisor.children(recursive=True) if os.name == "nt" and self.name == "standard" else []
         supervisor.kill()
-        supervisor.wait(20)
+        supervisor.wait(timeout=20)
+        _, alive = psutil.wait_procs(members, timeout=20)
+        assert not alive, f"Held member processes did not exit: {alive}"
 
     def wait(self, id: str = ID) -> Waited:
         result = CliRunner().invoke(main, ["--home", str(self.home), "wait", id, "--timeout", CONTAINED_WAIT])
-        deadline = time.monotonic() + 30
-        while self.phase(id) == "cleanup" and time.monotonic() < deadline:
-            time.sleep(0.05)
+        with suppress(WaitTimeoutError):
+            eventually(lambda: self.phase(id) != "cleanup", f"dispatch {id} to finish cleaning up", timeout=30)
         return Waited(result.exit_code, result.output)
 
     def collect(self, *, abandon: bool = False) -> str:
         return collect(self.home, ID, abandon=abandon, codex_thread=SESSION)
 
     def collect_when_sealed(self) -> str:
-        deadline = time.monotonic() + 60
-        while True:
+        def collect() -> str:
             try:
                 return self.collect()
             except CollectError as error:
-                if error.exit_code != 5 or time.monotonic() > deadline:
+                if error.exit_code != 5:
                     raise
-                time.sleep(0.2)
+                return ""
+
+        return eventually(collect, "dispatch to seal its result")
 
     def imported(self) -> bool:
         return git(self.worktree, "log", "-1", "--format=%s") != self.baseline
@@ -137,7 +142,9 @@ class Placement:
         assert _journal.reserved_outputs(self.home) == set()
         assert _journal.unsettled(self.home) == []
         assert not git(self.worktree, "status", "--porcelain", "--untracked-files=all")
-        assert close_dispatch(self.home, ID, codex_thread=SESSION) == f"closed: dispatch {ID}"
+        close_result, limits = close_dispatch(self.home, ID, codex_thread=SESSION).splitlines()
+        assert close_result == f"closed: dispatch {ID}"
+        assert limits.strip()
         # The target and outputs are free in practice: after the owner clears the old results, another public dispatch on them is admitted, stages and ends on its own.
         for output in self.temp.glob(f"{ID}.md*"):
             output.unlink()
@@ -222,6 +229,7 @@ class Ssh(Placement):
             id=id,
             account=ACCOUNT,
             mode=mode,
+            intent="Verify dispatch through the run lifecycle.",
             commit=commit,
             brief=self.temp / "brief.md",
             report=self.report,
@@ -268,13 +276,21 @@ def test_a_successful_build_returns_its_report_and_commit(placement: Placement) 
     placement.assert_released()
 
 
-def test_a_failed_build_returns_evidence_and_no_commit(placement: Placement) -> None:
+def test_a_failed_build_returns_evidence_and_keeps_its_commit_for_review(placement: Placement) -> None:
+    admitted = git(placement.worktree, "rev-parse", "HEAD")
     placement.admit("build", fail=True)
     waited = placement.wait()
     assert (waited.code, placement.row()["state"]) == (1, "failed")
     assert f"report: {placement.report} (present)" in waited.text
     assert "legion collect" not in waited.text
-    assert not placement.imported()
+    assert git(placement.worktree, "rev-parse", "HEAD") == admitted
+
+    bundle = placement.report.with_name(f"{placement.report.name}.{ID}.unimported.bundle")
+    assert bundle.is_file()
+    assert str(bundle) not in waited.text.splitlines()[0]
+    assert f"bundle: {bundle}" in waited.text.splitlines()
+    git(placement.worktree, "fetch", "--no-tags", str(bundle), "refs/heads/legion-result")
+    assert git(placement.worktree, "rev-parse", "FETCH_HEAD^") == admitted
     placement.assert_released()
 
 
@@ -360,15 +376,37 @@ def test_a_late_collect_settles_the_run_like_the_runner_would(placement: Placeme
     placement.assert_released()
 
 
+def test_a_build_stopped_after_its_commit_keeps_the_commit_in_a_bundle(dispatch: DispatchBench) -> None:
+    placement = Standard(dispatch)
+    admitted = git(placement.worktree, "rev-parse", "HEAD")
+    for flag in ("commit", "hold-after-commit"):
+        (placement.temp / flag).touch()
+    placement.bench.admit(ID, mode="build", report=str(placement.report))
+    dispatch.wait_for_file(placement.temp / "committed")
+    _stop_event.raise_stop(placement.home)
+    try:
+        waited = placement.wait()
+    finally:
+        _stop_event.clear_stop(placement.home)
+        (placement.temp / "hold-after-commit").unlink(missing_ok=True)
+    row = placement.row()
+    assert (waited.code, row["state"]) == (3, "stopped")
+    assert row["reason"]
+    assert f"stopped: {ID}: {row['reason']}" in waited.text
+    assert not placement.imported()
+    assert git(placement.worktree, "rev-parse", "HEAD") == admitted
+    bundle = placement.report.with_name(f"{placement.report.name}.{ID}.unimported.bundle")
+    assert f"bundle: {bundle}" in waited.text.splitlines()
+    git(placement.worktree, "fetch", "--no-tags", str(bundle), "refs/heads/legion-result")
+    assert git(placement.worktree, "log", "-1", "--format=%s", "FETCH_HEAD") == "member result"
+
+
 def test_a_stop_racing_a_successful_seal_wins(placement: Placement) -> None:
     held_build(placement)
     repo = _home.resolve_directory(Path(json.loads(placement.row()["request"])["repo"]))
     with _lease.guard(repo, timeout=30):
         placement.release()
-        deadline = time.monotonic() + 60
-        while not placement.sealed():
-            assert time.monotonic() < deadline
-            time.sleep(0.05)
+        eventually(placement.sealed, "dispatch to seal before requesting stop")
         _stop_event.raise_stop(placement.home)
     try:
         waited = placement.wait()
@@ -376,15 +414,19 @@ def test_a_stop_racing_a_successful_seal_wins(placement: Placement) -> None:
         _stop_event.clear_stop(placement.home)
     assert (waited.code, placement.row()["state"], placement.row()["exit_code"]) == (3, "stopped", 0)
     assert f"report: {placement.report} (present)" in waited.text
+    bundle = placement.report.with_name(f"{placement.report.name}.{ID}.unimported.bundle")
+    assert bundle.is_file()
+    assert str(bundle) not in waited.text.splitlines()[0]
+    assert f"bundle: {bundle}" in waited.text.splitlines()
     assert not placement.imported()
     placement.assert_released()
 
 
 def test_abandoning_an_unreachable_run_is_final_and_releases_the_target(placement: Placement) -> None:
     held_build(placement)
-    placement.kill_runner()
-    placement.kill_supervisor()
     try:
+        placement.kill_runner()
+        placement.kill_supervisor()
         assert placement.wait().code == 4
         assert placement.collect(abandon=True).startswith(f"abandoned: dispatch {ID}")
     finally:

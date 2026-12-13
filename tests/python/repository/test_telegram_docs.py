@@ -35,5 +35,5 @@ def test_menu_commands_in_communication_and_the_skill_match_the_code() -> None:
     line = re.search(r"(?m)^A channel message that is exactly one menu command.*$", communication)
     assert line
     assert re.findall(r"`/(\w+)`", line[0]) == [item["command"] for item in _MENU_COMMANDS]
-    assert "legion --home <session home> telegram menu --channel <channel id>" in (SKILL / "references/connect.md").read_text(encoding="utf-8")
-    assert "command menu" in (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    assert "Legion checks the command menu on connected launches" in (SKILL / "references/connect.md").read_text(encoding="utf-8")
+    assert "Legion checks the bot's command menu when a Guardian starts with Telegram connected." in (SKILL / "SKILL.md").read_text(encoding="utf-8")

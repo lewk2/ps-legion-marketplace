@@ -3,7 +3,6 @@ import math
 import os
 import re
 import sys
-import tempfile
 from collections.abc import Callable
 from contextlib import nullcontext
 from pathlib import Path
@@ -20,8 +19,7 @@ from legion.core import _home, _plugin
 from legion.core._plugin import DEFAULT_SOURCE
 
 if TYPE_CHECKING:
-    from legion.core._settings_models import Agent, ResolvedWorker
-    from legion.services.limits.limit_probes import Measurement
+    from legion.services.status._remember import MemoryScope
 
 
 def _show_version(context: click.Context, _parameter: click.Parameter, value: bool) -> None:
@@ -141,7 +139,7 @@ def _launch_command(verb: str) -> click.Command:
 
     if not verb:
         click.option("--pair", help="Pair a channel in a terminal with its Guardian stopped.")(launch)
-        click.option("--kind", help="Pairing kind: telegram (default, opens Claude) or teams (pairs or repairs in the console).")(launch)
+        click.option("--kind", help="Choose a channel kind from its descriptor, including telegram (default, opens Claude) and teams (pairs or repairs in the console).")(launch)
     return launch
 
 
@@ -354,19 +352,22 @@ def status(context: click.Context, as_json: bool) -> None:
 @main.command(
     "limits",
     help=(
-        "Read account quota live without a model turn, with up to five seconds per account. Each call shows that call's reading, or unknown with the reason, and live member counts. "
+        "Read account quota live without a model turn, with one check per account. Each call shows that call's reading, or unknown with the reason, and live member counts. "
         "A bare text call selects all accounts. JSON and the MCP tool require explicit account IDs."
     ),
 )
 @click.option("--id", "accounts", multiple=True, help="Account to check. Repeat to select several.")
+@click.option("--details", is_flag=True, help="Show all windows and resets in the detailed text table.")
 @click.option("--json", "as_json", is_flag=True, help="Print typed limits as JSON; requires explicit --id values.")
 @click.pass_context
-def limits(context: click.Context, accounts: tuple[str, ...], as_json: bool) -> None:
+def limits(context: click.Context, accounts: tuple[str, ...], details: bool, as_json: bool) -> None:
     from pydantic import TypeAdapter
 
+    from legion.services.dispatch._remote_run import probe_worker_account
     from legion.services.limits.limit_probes import LimitsError
     from legion.services.limits import (
         AccountLimits,
+        bars_lines,
         configured_accounts,
         limits as limits_report,
         report_lines,
@@ -380,26 +381,15 @@ def limits(context: click.Context, accounts: tuple[str, ...], as_json: bool) -> 
                 click.echo("No accounts yet; run legion account add.")
                 return
 
-        def progress(account: str) -> None:
-            click.echo(f"Checking limits for {account}...", err=True)
-
-        reports = limits_report(context.obj, accounts, progress=None if as_json else progress, remote_probe=_probe_worker_account)
+        reports = limits_report(context.obj, accounts, progress=None if as_json else _limit_check_progress, remote_probe=probe_worker_account)
     except LimitsError as error:
         click.echo(str(error), err=True)
         context.exit(1)
     if as_json:
         click.echo(TypeAdapter(list[AccountLimits]).dump_json(reports).decode("utf-8"))
         return
-    for line in report_lines(reports):
+    for line in report_lines(reports) if details else bars_lines(reports):
         click.echo(line)
-
-
-def _probe_worker_account(worker: "ResolvedWorker", agent: "Agent", deadline: float) -> "Measurement":
-    from legion.services.dispatch._remote_run import probe_account
-
-    assert worker.identity is not None
-    with tempfile.TemporaryDirectory(prefix="legion-limits-") as folder:
-        return probe_account(worker.selector, worker.identity, agent, Path(folder), deadline)
 
 
 def _print_strategy(read: Callable[[], Any], lines: Callable[[Any], list[str]], as_json: bool) -> None:
@@ -494,13 +484,21 @@ def inbox_send(home: Optional[Path], target: Path, sender: Optional[str], text: 
     _inbox.send(target, sender, text, home)
 
 
-@inbox.command("read", help="Read this repository's inbox")
+@inbox.command("read", help="Read the leased repository's inbox, or the one named by --repo")
 @click.option("--repo", type=click.Path(path_type=Path), default=None)
-@click.pass_obj
-def inbox_read(home: Optional[Path], repo: Optional[Path]) -> None:
+@click.pass_context
+def inbox_read(context: click.Context, repo: Optional[Path]) -> None:
     from legion.services.channels import _inbox
+    from legion.services.repository import _lease
 
-    _inbox.read(repo or Path.cwd(), home)
+    if repo is not None:
+        _inbox.read(repo, context.obj)
+        return
+    try:
+        _inbox.read_leased(context.meta["session_home"])
+    except _lease.LeaseError as error:
+        click.echo(f"inbox: {error}", err=True)
+        context.exit(1)
 
 
 @main.group(help="Manage the Telegram bot, send messages or bridge them into the inbox")
@@ -643,19 +641,24 @@ _repo_option = click.option("--repo", type=click.Path(path_type=Path), default=N
 def takeover_brief(context: click.Context, repo: Path | None) -> None:
     from legion.services.status._takeover import takeover_brief as collect
 
-    _report_lease(context, lambda: collect(repo or Path.cwd(), context.meta["session_home"]).model_dump_json())
+    _report_lease(context, lambda: collect(repo or Path.cwd(), context.meta["session_home"], progress=_limit_check_progress).model_dump_json())
+
+
+def _limit_check_progress(account: str) -> None:
+    click.echo(f"Checking limits for {account}...", err=True)
 
 
 @main.command(help="Save a durable owner choice or lesson for later sessions")
 @click.argument("text")
-@click.option("--scope", type=click.Choice(["repo", "global", "knowledge"]), default="repo", show_default=True)
+@click.option("--scope", type=click.Choice(["repo", "global", "team", "knowledge"]), default="repo", show_default=True)
+@click.option("--override", is_flag=True, help="Save an explicit owner override in a personal layer.")
 @click.option("--json", is_flag=True, required=True, expose_value=False, help="Print the shared memory receipt as JSON.")
 @_repo_option
 @click.pass_context
-def remember(context: click.Context, text: str, scope: Literal["repo", "global", "knowledge"], repo: Path | None) -> None:
+def remember(context: click.Context, text: str, scope: "MemoryScope", repo: Path | None, override: bool) -> None:
     from legion.services.status._remember import remember as save
 
-    _report_lease(context, lambda: save(repo or Path.cwd(), context.meta["session_home"], text, scope).model_dump_json())
+    _report_lease(context, lambda: save(repo or Path.cwd(), context.meta["session_home"], text, scope, override=override).model_dump_json())
 
 
 # Prints the lease message, or its refusal on stderr with exit code 1.
@@ -826,14 +829,19 @@ def remote() -> None:
     pass
 
 
-@remote.command("setup", help="Check and enroll an SSH alias")
+@remote.command("deploy", help="Prepare or update an SSH worker")
 @click.argument("alias")
-@click.option("--yes", is_flag=True, help="Apply the remote setup plan.")
+@click.option("--tool", type=click.Choice(["claude", "codex"]), multiple=True)
+@click.option("--ref", type=click.Choice(["release", "main"]), default="release")
+@click.option("--yes", is_flag=True, help="Apply the worker deployment plan.")
+@click.option("--approval", hidden=True, help="Apply a specific preview.")
 @click.pass_context
-def remote_setup(context: click.Context, alias: str, yes: bool) -> None:
-    from legion.services.workers import _setup
+def remote_deploy(context: click.Context, alias: str, tool: tuple[str, ...], ref: str, yes: bool, approval: str | None) -> None:
+    from legion.core._generated import owner_shell_literal
+    from legion.services.lifecycle import _lifecycle
 
-    _report_worker(context, lambda: _setup.setup(_home.legion_home(context.obj), alias, yes))
+    legion = f"legion --home {owner_shell_literal(str(context.obj))}" if context.obj is not None else "legion"
+    context.exit(_lifecycle.remote_deploy(_home.legion_home(context.obj), alias, list(tool), ref, yes=yes, legion=legion, approval=approval))
 
 
 @remote.command("remove", help="Remove an SSH enrollment from local settings")
@@ -850,27 +858,34 @@ def remote_remove(context: click.Context, alias: str) -> None:
 @click.pass_context
 def account_signin(context: click.Context, account_id: str) -> None:
     from legion.core import _settings_io
-    from legion.core._settings_models import placement
+    from legion.core._settings_models import resolve_worker
     from legion.services.accounts._accounts import AccountError
     from legion.services.accounts._launch import run_account_result
     from legion.services.accounts._launchers import LauncherError
+    from legion.services.limits import _pool
+    from legion.services.limits._summary import forget_reading
     from legion.services.workers import WorkerError, _container, _setup
 
     home = _home.legion_home(context.obj)
     try:
-        agent = next((row for row in _settings_io.load(home).agents if row.id == account_id), None)
+        settings = _settings_io.load(home)
+        agent = next((row for row in settings.agents if row.id == account_id), None)
         if agent is None:
             raise AccountError(f"unknown account '{account_id}'")
-        destination = placement(agent)
-        if destination == "container":
-            context.exit(_container.container_signin(home, account_id))
-        if destination == "ssh":
-            context.exit(_setup.signin(home, account_id))
-        result = run_account_result(agent, [], home)
-        code = 0 if result.stop_reason else result.code
-        if code:
-            click.echo(f"Retry: {_setup.signin_command(home, account_id)}", err=True)
-        context.exit(code)
+        worker = resolve_worker(settings, agent.worker)
+        try:
+            if worker.kind == "container":
+                context.exit(_container.container_signin(home, account_id))
+            if worker.kind == "ssh":
+                context.exit(_setup.signin(home, account_id))
+            result = run_account_result(agent, [], home)
+            code = 0 if result.stop_reason else result.code
+            if code:
+                click.echo(f"Retry: {_setup.signin_command(home, account_id)}", err=True)
+            context.exit(code)
+        finally:
+            _pool.forget(home, agent, worker)
+            forget_reading(home, agent, worker)
     except (AccountError, LauncherError, WorkerError, _settings_io.SettingsError, ValueError, OSError) as error:
         click.echo(" ".join(str(error).split()), err=True)
         context.exit(1)
@@ -1085,6 +1100,20 @@ def collect_command(context: click.Context, dispatch_id: str, abandon: bool) -> 
     click.echo(result)
 
 
+@main.command("dispatch-close", help="Close a finished dispatch and show its account limits")
+@click.argument("dispatch_id")
+@click.pass_context
+def dispatch_close_command(context: click.Context, dispatch_id: str) -> None:
+    from legion.services.dispatch import DispatchError, close_dispatch
+    from legion.services.repository._lease import LeaseError
+
+    try:
+        result = close_dispatch(_home.legion_home(context.meta["session_home"]), dispatch_id, codex_thread=os.environ.get("CODEX_THREAD_ID"), progress=_limit_check_progress)
+    except (DispatchError, LeaseError, OSError, ValueError) as error:
+        raise click.ClickException(str(error)) from error
+    click.echo(result)
+
+
 @main.command("progress", help="Read the latest output from a dispatched member")
 @click.argument("dispatch_id")
 @click.pass_context
@@ -1116,7 +1145,7 @@ def forget_container_command(context: click.Context, dispatch_id: str) -> None:
 
 
 # Starts an account's program with its config folder: `legion run --account <id> -- <tool arguments>`.
-@main.command("run", hidden=True, context_settings={"ignore_unknown_options": True, "allow_interspersed_args": False})
+@main.command("run", help="Run an account's tool with that account's folder", context_settings={"ignore_unknown_options": True, "allow_interspersed_args": False})
 @click.option("--account", required=True)
 @click.argument("arguments", nargs=-1, type=click.UNPROCESSED)
 @click.pass_context
@@ -1145,11 +1174,12 @@ def account_rename(context: click.Context, account_id: str, new_id: str) -> None
 
 @account.command("remove", help="Remove an account (its folder is kept)")
 @click.argument("account_id", metavar="ID")
+@click.option("--forget", is_flag=True, help="Forget the account here even if its worker cannot be reached (it stays set up on the worker).")
 @click.pass_context
-def account_remove(context: click.Context, account_id: str) -> None:
+def account_remove(context: click.Context, account_id: str, forget: bool) -> None:
     from legion.services.accounts import _remove
 
-    _report_account(context, lambda: _remove.remove(_home.legion_home(context.obj), account_id))
+    _report_account(context, lambda: _remove.remove(_home.legion_home(context.obj), account_id, forget=forget))
 
 
 main.add_command(_launch_command("pick"))
@@ -1159,9 +1189,23 @@ main.add_command(_launch_command("pick"))
 @click.argument("words", nargs=-1, type=click.UNPROCESSED)
 @click.pass_context
 def remote_command(context: click.Context, words: tuple[str, ...]) -> None:
+    from legion.services.lifecycle._lifecycle import saved_path
     from legion.services.workers._remote import main as worker_main
 
-    context.exit(worker_main(words, home=context.meta["session_home"]))
+    home = _home.legion_home(context.meta["session_home"])
+    own_bin = Path(sys.argv[0]).absolute().parent
+    with saved_path(own_bin, home / ".local" / "bin"):
+        context.exit(worker_main(words, home=home))
+
+
+@main.command("_worker-apply", hidden=True)
+@click.argument("tools", nargs=-1, type=click.Choice(["claude", "codex"]))
+@click.option("--ref", type=click.Choice(["main"]), default=None)
+@click.pass_context
+def worker_apply_command(context: click.Context, tools: tuple[str, ...], ref: str | None) -> None:
+    from legion.services.workers._worker_apply import apply_worker
+
+    context.exit(apply_worker(_home.legion_home(context.meta["session_home"]), tools, ref or "release"))
 
 
 @main.command("_dispatch-run", hidden=True)

@@ -6,18 +6,24 @@ from collections.abc import Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
-from decimal import Decimal
+from decimal import Decimal, DecimalException
 from email.utils import parsedate_to_datetime
 from pathlib import Path, PurePath
+from typing import TypeGuard
 
-from legion.core._skill_limits import load_limits
+from legion.core._run import _native_command
+from legion.core._skill_limits import CLEANUP_SECONDS, load_limits
 from legion.services.accounts._account_command import AccountCommand
 from legion.core._limit_hit import epoch_reset
 from legion.services.limits._models import LimitRow
-from legion.services.limits.limit_probes._stdio import ProbeError, Stdio, open_stdio
+from legion.services.limits.limit_probes._stdio import (
+    MAX_REPLY,
+    ProbeError,
+    Stdio,
+    open_stdio,
+)
 
 
-PROBE_SECONDS = 5
 AUTH_PREFIXES = ("ANTHROPIC_", "CLAUDE_CODE_", "CODEX_", "OPENAI_", "COPILOT_", "GH_", "GITHUB_", "AZURE_OPENAI_")
 AMBIENT_HOOKS = {"BASH_ENV", "ENV", "NODE_OPTIONS", "GIT_DIR", "GIT_WORK_TREE", "GIT_ASKPASS", "SSH_ASKPASS", "CLAUDE_ENV_FILE"}
 
@@ -28,6 +34,9 @@ class Measurement:
     observed_at: float
     # None is the account-wide scope. Other keys are explicit model IDs.
     blocks: dict[str | None, datetime]
+    identity: list[str] | None = None
+    plan: str | None = None
+    unlimited: bool = False
 
 
 def keep_block(blocks: dict[str | None, datetime], model: str | None, reset: datetime | None) -> None:
@@ -123,7 +132,7 @@ def rpc(pipe: Stdio, id: int, method: str, params: dict[str, object] | None = No
         raise ProbeError("check failed")
 
 
-def identified(value: object) -> bool:
+def identified(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and bool(value.strip())
 
 
@@ -136,12 +145,65 @@ def row_for(name: str, used: int | Decimal | None, reset: object, *, status: str
     return LimitRow(window=name, used="unknown" if used is None else f"{round(used)}%", reset_at=instant(reset), status=status)
 
 
+def nonnegative_amount(value: object) -> int | Decimal | None:
+    amount = number(value)
+    return amount if amount is not None and amount >= 0 else None
+
+
+def amount_text(value: int | Decimal | None) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, int):
+        return str(value)
+    if value == 0:
+        return "0"
+    # A short wire exponent can expand past the entire reply size.
+    if abs(value.adjusted()) >= MAX_REPLY:
+        return None
+    plain = format(value, "f")
+    return plain.rstrip("0").rstrip(".") if "." in plain else plain
+
+
+def budget_used_percent(used: int | Decimal | None, cap: int | Decimal | None) -> Decimal | None:
+    if used is not None and cap:
+        with suppress(DecimalException):
+            return Decimal(used) / cap * 100
+    return None
+
+
+def paid_row(
+    unit: str | None = None,
+    used: int | Decimal | None = None,
+    cap: int | Decimal | None = None,
+    *,
+    status: str = "paid usage unknown",
+    used_percent: int | Decimal | None = None,
+) -> LimitRow:
+    return LimitRow(
+        window="paid",
+        used="unknown" if used_percent is None else f"{round(min(100, used_percent))}%",
+        status=status,
+        unit=unit,
+        used_amount=amount_text(used),
+        limit_amount=amount_text(cap) if cap else None,
+    )
+
+
 # Run one exchange with an already selected command and account environment.
 def probe(tool: str, command: AccountCommand, cwd: Path, deadline: float) -> Measurement:
     reader = load_limits(tool)
     environment = probe_account_environment(command, reader.CONFIG_ENV, cwd)
-    words = [sys.executable, *reader.ARGUMENTS] if tool == "claude" else command.words(reader.ARGUMENTS)
-    return probe_stdio(tool, words, environment, cwd, deadline)
+    return probe_stdio(tool, probe_words(tool, command, deadline), environment, cwd, deadline)
+
+
+def probe_words(tool: str, command: AccountCommand, deadline: float) -> list[str]:
+    reader = load_limits(tool)
+    if tool == "claude":
+        renewal = _native_command(str(command.program), [*command.prefix, *reader.RENEWAL_ARGUMENTS])
+        status = _native_command(str(command.program), [*command.prefix, *reader.AUTH_STATUS_ARGUMENTS])
+        # The reader needs time to return its own failure reason before the outer exchange expires.
+        return [sys.executable, *reader.probe_arguments(deadline - 2 * CLEANUP_SECONDS, renewal, status)]
+    return command.words(reader.ARGUMENTS)
 
 
 def probe_account_environment(command: AccountCommand, config_variable: str, cwd: Path) -> dict[str, str]:
@@ -194,6 +256,6 @@ def probe_stdio(
     except ProbeError:
         if measurement is None:
             raise
-    if measurement is None or not measurement.rows:
+    if measurement is None or (not measurement.rows and not measurement.unlimited):
         raise ProbeError("no limit readout")
     return measurement

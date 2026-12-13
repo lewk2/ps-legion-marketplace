@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections.abc import Callable
 import base64
 import io
 import json
@@ -22,6 +23,7 @@ import pytest
 from cli_runner import run
 from filelock import FileLock
 from launcher_fakes import recording_cli, write_executable
+from pydantic import JsonValue
 from settings_fakes import save_settings
 from teams_fakes import patch_probe, write_teams_binding
 
@@ -45,6 +47,7 @@ from legion.core import (
 )
 from legion.core._settings_models import PersonalisationSettings
 from legion.core._lease_record import Lease
+from waiting import eventually
 
 TELEGRAM_SETUP = "restore this bot's token privately. For a new binding, run legion --pair <id> to pair on Claude, save the token in the named file, then run it again"
 THREAD = "12345678-1234-1234-1234-123456789abc"
@@ -219,7 +222,7 @@ def test_tab_admission_refuses_when_the_row_changed_after_build(
     repo = unassigned_repo
     _home.guardian_profile(home, "fixture").unlink()
     (_home.guardian_profile(home, "fixture").parent).rmdir()
-    scripted_input(monkeypatch, "fixture\nFixture\nPlain\n")
+    scripted_input(monkeypatch, "Fixture\nPlain\n")
     token = home / ".legion/channels/telegram/main/.env"
     token.parent.mkdir(parents=True)
     token.touch()
@@ -308,14 +311,14 @@ def test_missing_token_file_refuses_for_claude_and_codex_naming_the_file(
     if kind != "telegram":
         renamed_channel(home, tmp_path, monkeypatch)
     token = home / f".legion/channels/{kind}/main" / (".env" if kind == "telegram" else "secret.txt")
+
     # Stock Codex previously tried to start a bridge, so trap that external launch as well.
-    real_popen = subprocess.Popen
+    class Child(subprocess.Popen[bytes]):
+        def __init__(self, words: list[str], **kwargs: Any) -> None:
+            assert "bridge" not in words
+            super().__init__(words, **kwargs)
 
-    def child(words: list[str], **kwargs: Any) -> Any:
-        assert "bridge" not in words
-        return real_popen(words, **kwargs)
-
-    monkeypatch.setattr(subprocess, "Popen", child)
+    monkeypatch.setattr(subprocess, "Popen", Child)
     assert run(["--home", str(home), "--repo", str(unassigned_repo), "--guardian", "fixture", "--account", f"{tool}-a"]) == 1
     setup = TELEGRAM_SETUP if kind == "telegram" else "configure the fixture"
     assert capsys.readouterr().err.splitlines() == [f"{token} is missing; {setup}"]
@@ -396,12 +399,18 @@ def test_status_warns_once_per_tool_default_token_folder(repo: Path, home: Path,
 def test_receipt_names_the_admitted_channel_before_the_bridge_starts(repo: Path, home: Path, recording_account: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
     folder = home / ".legion/channels/telegram/main"
     folder.mkdir(parents=True)
-    (folder / ".env").touch()
+    (folder / ".env").write_text("TELEGRAM_BOT_TOKEN=123:fixture\n", encoding="utf-8")
     real_popen = subprocess.Popen
     bridge_receipts = []
+    menu_calls = []
+
+    def bot(_token: str, method: str, _fields: dict[str, str], _files: list[tuple[str, Path]]) -> JsonValue:
+        menu_calls.append(method)
+        return [] if method == "getMyCommands" else True
 
     def child(words: list[str], **kwargs: Any) -> Any:
         if words[1:3] == ["-m", "legion.cli"] and "bridge" in words:
+            assert menu_calls == ["getMyCommands", "setMyCommands"]
             [registration] = _home.run_folder(home).glob("*.pid")
             launch_id = registration.read_text(encoding="utf-8").splitlines()[3]
             path = _launch_record.launch_path(home, launch_id)
@@ -410,6 +419,7 @@ def test_receipt_names_the_admitted_channel_before_the_bridge_starts(repo: Path,
             return real_popen([sys.executable, "-c", "pass"], **kwargs)
         return real_popen(words, **kwargs)
 
+    monkeypatch.setattr(_telegram, "call_bot", bot)
     monkeypatch.setattr(subprocess, "Popen", child)
     if mode == "resume":
         write_saved_launch(repo, home, account="codex-a")
@@ -421,6 +431,7 @@ def test_receipt_names_the_admitted_channel_before_the_bridge_starts(repo: Path,
     receipt = recorded["receipt"]
     assert receipt.get("channel") == ("" if mode == "console" else "main")
     if mode == "console":
+        assert menu_calls == []
         assert recorded["environment"]["TELEGRAM_STATE_DIR"] == str(folder.with_name(".none"))
     assert bridge_receipts == ([] if mode == "console" else [receipt])
     if mode == "resume":
@@ -448,7 +459,7 @@ def test_fast_start_assigns_or_creates_then_launches_without_questions(
         assert git
         subprocess.run([git, "config", "user.name", "Fixture"], check=True)
         subprocess.run([git, "config", "user.email", "fixture@example.invalid"], check=True)
-    scripted_input(monkeypatch, "2\nsentinel\nSentinel\nKeep it short.\ny\n" if create else "1\n")
+    scripted_input(monkeypatch, "2\nSentinel\nKeep it short.\ny\n" if create else "1\n")
 
     assert run(words) == 0
     first = capfd.readouterr().out
@@ -458,6 +469,8 @@ def test_fast_start_assigns_or_creates_then_launches_without_questions(
     guardian = "sentinel" if create else "fixture"
     assert (repo / ".legion/guardian").read_bytes() == f"{guardian}\n".encode()
     if create:
+        assert "Guardian id: sentinel" in first
+        assert "Guardian id [" not in first
         assert (repo / ".legion/configuration/project.json").is_file()
         profile = home / ".legion/guardians/sentinel/profile.md"
         assert profile.read_text(encoding="utf-8") == "# Sentinel\n\n## Persona and tone\nKeep it short.\n"
@@ -470,18 +483,18 @@ def test_fast_start_assigns_or_creates_then_launches_without_questions(
 
 
 @pytest.mark.integration
-def test_guardian_menu_retries_with_a_number_hint(unassigned_repo: Path, home: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+def test_guardian_menu_retries_invalid_choices(unassigned_repo: Path, home: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
     use_python_account(home)
     which = shutil.which
     monkeypatch.setattr(shutil, "which", lambda name, *args, **kwargs: None if name == "wt" else which(name, *args, **kwargs))
     monkeypatch.chdir(unassigned_repo)
-    scripted_input(monkeypatch, "new\n1\n")
+    scripted_input(monkeypatch, "new\n3\n1\n")
 
     assert run(["--home", str(home), "--no-channel", "--argument=-c", "--argument=print('tool started')"]) == 0
     output = capfd.readouterr().out
-    assert output.count("Type a number from 1 to 2.\n") == 1
-    assert output.count("Type the number of a Guardian to assign, or 2 to create a new one") == 2
-    assert "integer range" not in output
+    assert "'new' is not a valid integer" in output
+    assert "3 is not in the range 1<=x<=2" in output
+    assert output.count("Type the number of a Guardian to assign, or 2 to create a new one") == 3
     assert "tool started" in output
     assert (unassigned_repo / ".legion/guardian").read_text(encoding="utf-8") == "fixture\n"
 
@@ -490,9 +503,9 @@ def test_guardian_menu_retries_with_a_number_hint(unassigned_repo: Path, home: P
 @pytest.mark.parametrize(
     ("answers", "question", "code"),
     [
-        ("sentinel\nSentinel\n", "Persona and tone", 1),
-        ("sentinel\nSentinel\nKeep it short.\n1\n", "Which account leads?", 1),
-        ("sentinel\nSentinel\nKeep it short.\n1\n3\nn\n", "Set it up (private)?", 0),
+        ("Sentinel\n", "Persona and tone", 1),
+        ("Sentinel\nKeep it short.\n1\n", "Which account leads?", 1),
+        ("Sentinel\nKeep it short.\n1\n3\nn\n", "Set it up (private)?", 0),
     ],
 )
 def test_declining_fast_start_leaves_an_unprepared_repo_untouched(
@@ -513,7 +526,7 @@ def test_declining_fast_start_leaves_an_unprepared_repo_untouched(
 
     assert run(["--home", str(home)]) == code
     output = capsys.readouterr().out
-    assert output.startswith("Guardian id:")
+    assert output.startswith("Guardian name:")
     assert "Create a new Guardian" not in output
     assert question in output
     assert not (repo / ".legion").exists()
@@ -523,33 +536,42 @@ def test_declining_fast_start_leaves_an_unprepared_repo_untouched(
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize("blank", ["", "   "])
 @pytest.mark.parametrize(
-    ("answers", "error"),
+    ("name_input", "name", "guardian", "taken"),
     [
-        ("2\nsentinel\n{blank}\nKeep it short.\n", "Display name cannot be blank"),
-        ("2\nsentinel\nSentinel\n{blank}\n", "Persona and tone cannot be blank"),
+        ("\n   \n North!  Star 42 ", "North!  Star 42", "north-star-42", ()),
+        ("Fixture", "Fixture", "fixture-2", ()),
+        ("Fixture", "Fixture", "fixture-3", ("fixture-2",)),
+        ("Страж", "Страж", "guardian", ()),
+        ("Страж", "Страж", "guardian-2", ("guardian",)),
     ],
 )
-def test_fast_start_refuses_blank_profile_answers(
+def test_fast_start_derives_an_available_guardian_id(
     unassigned_repo: Path,
     home: Path,
+    recording_account: Path,
     monkeypatch: pytest.MonkeyPatch,
     capsys: pytest.CaptureFixture[str],
-    answers: str,
-    error: str,
-    blank: str,
+    name_input: str,
+    name: str,
+    guardian: str,
+    taken: tuple[str, ...],
 ) -> None:
     monkeypatch.chdir(unassigned_repo)
-    scripted_input(monkeypatch, answers.format(blank=blank))
+    for identifier in taken:
+        (home / ".legion/guardians" / identifier).mkdir()
+    scripted_input(monkeypatch, f"2\n{name_input}\n\n1\n")
 
-    assert run(["--home", str(home)]) == 1
+    assert run(["--home", str(home), "--no-channel"]) == 0
     output = capsys.readouterr()
-    assert output.err.splitlines() == [error]
-    assert "Which account leads?" not in output.out
-    assert not (unassigned_repo / ".legion/guardian").exists()
-    assert sorted(path.name for path in (home / ".legion/guardians").iterdir()) == ["fixture"]
-    assert not history(home).exists()
+    assert output.err == ""
+    assert output.out.count("Guardian name cannot be blank") == name_input.count("\n")
+    assert f"Guardian id: {guardian}" in output.out
+    assert output.out.count("Guardian id") == 1
+    assert "Persona and tone (optional, you can change it later in conversation)" in output.out
+    assert (unassigned_repo / ".legion/guardian").read_text(encoding="utf-8") == f"{guardian}\n"
+    assert (home / ".legion/guardians" / guardian / "profile.md").read_text(encoding="utf-8") == f"# {name}\n"
+    assert recording_account.is_file()
 
 
 @pytest.mark.integration
@@ -684,9 +706,7 @@ def test_live_guardian_refuses_early_and_in_a_delayed_tab(unassigned_repo: Path,
     delayed.saved = _overseer.LastLaunch(account=delayed.account, launch_id=delayed.launch_id)
     with start_tab(repo, first) as winner:
         try:
-            deadline = time.monotonic() + 20
-            while not started.exists() and winner.poll() is None and time.monotonic() < deadline:
-                time.sleep(0.05)
+            eventually(lambda: started.exists() or winner.poll() is not None, "winning tool to start or exit")
             assert started.exists(), winner.stderr.read() if winner.poll() is not None and winner.stderr else "tool did not start"
             [registration] = _home.run_folder(home).glob("*.pid")
             assert registration.read_text(encoding="utf-8").splitlines() == [registration.stem, "copilot", "copilot-a", first.launch_id, "first", _overseer.repo_key(repo)]
@@ -717,9 +737,7 @@ def test_simultaneous_guardian_creations_admit_only_one(unassigned_repo: Path, h
     launches = [_overseer.Launch(account="copilot-a", home=str(home), arguments=arguments, guardian=name, assign=True, profile=f"# {name}\n") for name in ("first", "second")]
     with start_tab(repo, launches[0]) as first, start_tab(repo, launches[1]) as second:
         try:
-            deadline = time.monotonic() + 20
-            while first.poll() is None and second.poll() is None and time.monotonic() < deadline:
-                time.sleep(0.05)
+            eventually(lambda: first.poll() is not None or second.poll() is not None, "losing tool to exit")
             loser, winner = (first, second) if first.poll() is not None else (second, first)
             output, errors = loser.communicate(timeout=1)
             assigned = _repository.read_guardian(repo, home)
@@ -752,9 +770,7 @@ def test_simultaneous_creations_of_one_guardian_leave_one_folder(unassigned_repo
     second_launch = _overseer.Launch(account="copilot-a", home=str(home), arguments=arguments, guardian="shared", assign=True, profile="# Second\n")
     with start_tab(unassigned_repo, first_launch) as first, start_tab(other_repo, second_launch) as second:
         try:
-            deadline = time.monotonic() + 20
-            while first.poll() is None and second.poll() is None and time.monotonic() < deadline:
-                time.sleep(0.05)
+            eventually(lambda: first.poll() is not None or second.poll() is not None, "losing tool to exit")
             loser, winner = (first, second) if first.poll() is not None else (second, first)
             winning_repo, losing_repo = (unassigned_repo, other_repo) if winner is first else (other_repo, unassigned_repo)
             output, errors = loser.communicate(timeout=1)
@@ -1021,6 +1037,73 @@ def test_saved_launch_replays_its_channel(home: Path, repo: Path, monkeypatch: p
     assert calls[0][5] == {"telegram": folder}
 
 
+@pytest.mark.parametrize("scenario", ["connected", "failed-menu", "console", "pairing"])
+def test_guardian_launch_checks_the_connected_telegram_menu(home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], scenario: str) -> None:
+    folder = home / ".legion/channels/telegram/main"
+    folder.mkdir(parents=True)
+    (folder / ".env").write_text("TELEGRAM_BOT_TOKEN=123:fixture\n", encoding="utf-8")
+    (folder / "access.json").write_text('{"allowFrom":["123"]}', encoding="utf-8")
+    if scenario == "pairing":
+        settings = _settings_io.load(home)
+        save_settings(home, settings.model_copy(update={"channels": []}))
+    connected = scenario in ("connected", "failed-menu")
+    launch = _overseer.Launch(
+        account="claude-a",
+        tool="claude",
+        home=str(home),
+        guardian="fixture",
+        arguments=[],
+        channels={"telegram": "main"} if connected else {},
+        pairing=("telegram", "main") if scenario == "pairing" else None,
+    )
+    menus: dict[str, JsonValue] = {}
+    events: list[str] = []
+
+    def bot(key: str, method: str, fields: dict[str, str], files: list[tuple[str, Path]]) -> JsonValue:
+        assert connected
+        assert key == "123:fixture"
+        assert files == []
+        events.append(method)
+        if scenario == "failed-menu":
+            raise _telegram.TelegramError("fixture offline")
+        scope = fields["scope"]
+        if method == "getMyCommands":
+            return menus.get(scope, [])
+        assert method == "setMyCommands"
+        menus[scope] = json.loads(fields["commands"])
+        return True
+
+    def account(*_args: object, before_start: Callable[[dict[str, str]], None], **_kwargs: object) -> int:
+        before_start({})
+        events.append("started account")
+        return 0
+
+    monkeypatch.setattr(_telegram, "call_bot", bot)
+    monkeypatch.setattr(_overseer, "run_account", account)
+    assert _overseer.start_launch(repo, launch, in_place=True) == 0
+    output = capsys.readouterr()
+    if scenario == "connected":
+        assert events == ["getMyCommands", "setMyCommands", "getMyCommands", "setMyCommands", "started account"]
+        assert list(menus) == ['{"type": "default"}', '{"type": "chat", "chat_id": 123}']
+        assert output.out.splitlines() == ["checking: telegram menu", "set: telegram menu"]
+        assert output.err == ""
+        events.clear()
+
+        assert _overseer.start_launch(repo, launch, in_place=True) == 0
+        output = capsys.readouterr()
+        assert events == ["getMyCommands", "getMyCommands", "started account"]
+        assert output.out.splitlines() == ["checking: telegram menu", "skip: telegram menu (already done)"]
+        assert output.err == ""
+    elif scenario == "failed-menu":
+        assert events == ["getMyCommands", "started account"]
+        assert output.out.splitlines() == ["checking: telegram menu"]
+        assert output.err.splitlines() == ["warning: Telegram menu for channel main: getMyCommands failed (network error)"]
+    else:
+        assert events == ["started account"]
+        assert "telegram menu" not in output.out
+        assert output.err == ""
+
+
 @pytest.mark.integration
 @pytest.mark.parametrize("mode", ["in-place", "tab", "resume"])
 def test_selected_launch_ignores_inherited_and_default_bot_folders(home: Path, repo: Path, recording_account: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
@@ -1085,7 +1168,20 @@ def test_claude_receiver_stops_without_warning_on_normal_close(home: Path, repo:
     (folder / ".env").touch()
     launch = _overseer.Launch(account="claude-a", home=str(home), arguments=[], guardian="fixture", tool="claude", channels={"telegram": "main"})
     seen = threading.Event()
+    exit_observed = threading.Event()
+    watch_receiver = _receivers.watch_receiver
     receiver_checks = 0
+
+    def observe_receiver(pid_file: Path, stop: Callable[[], bool], *, wait: Callable[[float], bool], clock: Callable[[], float], home: Path) -> str | None:
+        def observe_wait(seconds: float) -> bool:
+            # The grace period starts only after the watcher has observed the exit.
+            if seconds == _receivers.RECEIVER_EXIT_GRACE:
+                exit_observed.set()
+            return wait(seconds)
+
+        return watch_receiver(pid_file, stop, wait=observe_wait, clock=clock, home=home)
+
+    monkeypatch.setattr(_receivers, "watch_receiver", observe_receiver)
 
     with subprocess.Popen([sys.executable, "-c", "import time; time.sleep(60)"]) as receiver:
 
@@ -1102,10 +1198,10 @@ def test_claude_receiver_stops_without_warning_on_normal_close(home: Path, repo:
         def child(*_args: object, before_start: Any, **_kwargs: object) -> int:
             (folder / "bot.pid").write_text(str(receiver.pid), encoding="utf-8")
             before_start(dict(os.environ))
-            assert seen.wait(5)
+            eventually(seen.is_set, "receiver watcher to find the running receiver")
             receiver.kill()
             receiver.wait(timeout=5)
-            time.sleep(0.5)
+            eventually(exit_observed.is_set, "receiver watcher to observe receiver exit", timeout=5)
             return 0
 
         monkeypatch.setattr(psutil, "Process", ObservedProcess)
@@ -1132,6 +1228,10 @@ def test_claude_receiver_warning_while_the_fake_tool_runs(repo: Path, home: Path
     sends = []
 
     def post(_token, method, fields, files):
+        if method == "getMyCommands":
+            return []
+        if method == "setMyCommands":
+            return True
         sends.append((method, fields, files))
         raise _telegram.TelegramError("fixture send failed")
 
@@ -1167,7 +1267,15 @@ def test_intentional_stop_sends_no_receiver_failure_warning(
         stream.write("import time\nfrom legion.core._stop_event import raise_stop\nraise_stop(Path(environment['LEGION_HOME']))\ntime.sleep(30)\n")
     monkeypatch.setattr(_receivers, "RECEIVER_START_TIMEOUT", 15)
     monkeypatch.setattr(_stop_event, "CHECK_SECONDS", 2)
-    monkeypatch.setattr(_telegram, "call_bot", lambda *_args: pytest.fail("an intentional stop tried to send a receiver warning"))
+
+    def post(_token: str, method: str, _fields: dict[str, str], _files: list[tuple[str, Path]]) -> JsonValue:
+        assert not pairing, "pairing contacted Telegram"
+        if method == "getMyCommands":
+            return []
+        assert method == "setMyCommands", "an intentional stop tried to send a receiver warning"
+        return True
+
+    monkeypatch.setattr(_telegram, "call_bot", post)
     monkeypatch.chdir(repo)
     args = ["--home", str(home), "--account", "claude-a"]
     if pairing:
@@ -1729,7 +1837,8 @@ def test_bridge_surrounds_child_even_on_failure(repo: Path, home: Path, monkeypa
 def test_supervision_stops_before_the_registration_is_released(home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], stop_at: str) -> None:
     folder = home / ".legion/channels/telegram/main"
     folder.mkdir(parents=True)
-    (folder / ".env").touch()
+    (folder / ".env").write_text("TELEGRAM_BOT_TOKEN=123:fixture\n", encoding="utf-8")
+    monkeypatch.setattr(_telegram, "call_bot", lambda _token, method, _fields, _files: [] if method == "getMyCommands" else True)
     bridge_pid = folder / "bridge.pid"
     crashed = folder / "crashed"
     bridge_script = folder / "fake_bridge.py"
@@ -1822,7 +1931,7 @@ def test_supervision_stops_before_the_registration_is_released(home: Path, repo:
         assert stopped
         assert all(registered == [("fixture", _overseer.repo_key(repo))] for _, registered in stopped)
         assert all(worker != threading.get_ident() for worker, _ in stopped)
-        assert all(child.poll() is not None for child in bridge_children)
+        assert all(child.poll() is not None for child in bridge_children)  # wait-ok: bridge shutdown waits for its child before the launch returns
         assert not bridge_pid.exists()
         assert list(_stop_event.awake_guardians(home)) == []
         if stop_at:
@@ -1920,6 +2029,21 @@ def teams_folder(home: Path) -> Path:
     settings.channels = [row]
     save_settings(home, settings)
     return write_teams_binding(home, row)
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("teams_folder")
+def test_two_bound_kinds_resume_the_selected_channel(home: Path, repo: Path, recording_account: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings = _settings_io.load(home)
+    settings.channels.append(settings.channels[0].model_copy(update={"kind": "telegram", "id": "bot", "target": "123"}))
+    save_settings(home, settings)
+    folder = home / ".legion/channels/telegram/bot"
+    folder.mkdir(parents=True)
+    (folder / ".env").touch()
+    patch_probe(monkeypatch, lambda command, **_options: subprocess.CompletedProcess(command, _teams.CheckCode.READY))
+    for account, channels, expected in (("claude-a", (), "main"), ("claude-a", ("bot",), "bot"), (None, (), "bot")):
+        assert _overseer.run(repo, home, account=account, channels=channels) == 0
+        assert json.loads(recording_account.read_bytes())["receipt"]["channel"] == expected
 
 
 @pytest.mark.integration
@@ -2028,10 +2152,7 @@ def test_codex_launch_starts_and_stops_the_teams_receiver(
 
     def socket_state(marker: str, state: str, launch_id: str) -> None:
         (teams_folder / marker).touch()
-        deadline = time.monotonic() + 5
-        while _teams.receiver_status(home, "main", launch_id) != (True, state):
-            assert time.monotonic() < deadline, f"Teams socket never reached {state}. bridge.err: {(teams_folder / 'bridge.err').read_text(encoding='utf-8', errors='replace')}"
-            time.sleep(0.02)
+        eventually(lambda: _teams.receiver_status(home, "main", launch_id) == (True, state), f"Teams socket to reach {state}")
         wait_for_watcher()
 
     def account(*_args: object, before_start: Any, launch_id: str, **_kwargs: Any) -> int:
@@ -2061,7 +2182,7 @@ def test_codex_launch_starts_and_stops_the_teams_receiver(
         assert _overseer.run(repo, home, tool="codex") == 0
         launch = saved_launch(repo, home)
         assert len(children) == 1
-        assert children[0].poll() is not None
+        assert children[0].poll() is not None  # wait-ok: launch cleanup waits for its bridge before returning
         assert _teams.receiver_status(home, "main", launch.launch_id) == (False, "stopped")
         assert not (teams_folder / "bridge.pid").exists()
         assert not (teams_folder / "health.json").exists()

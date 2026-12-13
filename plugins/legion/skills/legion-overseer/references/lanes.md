@@ -4,7 +4,7 @@ Run as many lanes as there is independent work (owner notes may set a cap), each
 
 By default, allow two lanes to run the full test suite at once, or divide the test workers among the lanes to stay within the same worker budget.
 
-Dispatch planned tasks with the lane worktree as `request.worktree`. A build needs a linked worktree. Put its brief, report and logs under its own `.legion/temp/`. Supply ignored inputs, including specs and plans, through [dispatch attachments](task-loop.md#dispatch). Copy evidence out before removing the worktree.
+Dispatch planned tasks with the lane worktree as `request.worktree`. A build needs a linked worktree. Put its brief, report and logs under its own `.legion/temp/`. Supply local plans and any approved spec the lane cannot read yet through [dispatch attachments](task-loop.md#dispatch). Copy evidence out before removing the worktree.
 
 In Private mode, a new lane or review worktree has no `.legion/`. Before dispatch, the overseer copies `.legion/configuration/` and `.legion/scripts/` from the main tree into the same paths in the worktree. Workers treat these copies as read-only; script or rules changes go through the main tree. Shared mode needs no copy. Git shares `info/exclude` across worktrees, so its `.legion/` entry keeps the copies and scratch ignored.
 

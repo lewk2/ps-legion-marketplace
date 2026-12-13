@@ -68,6 +68,8 @@ class Pairing:
         assert repo == self.repo
         if arguments == ("rev-parse", "--show-toplevel"):
             return str(self.repo) + "\n"
+        if arguments == ("rev-parse", "--git-path", "info/exclude"):
+            return ".git/info/exclude\n"
         assert arguments == ("ls-files", "--", ".legion/guardian"), failure
         return ""
 
@@ -151,12 +153,30 @@ def pairing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.Capt
     return Pairing(tmp_path, monkeypatch, capsys)
 
 
+def test_fast_start_adds_teams_alongside_telegram_without_a_client(pairing: Pairing) -> None:
+    (pairing.repo / ".legion/guardian").unlink()
+    with _settings_io.writer(pairing.home):
+        settings = _settings_io.load(pairing.home)
+        settings.channels.append(Channel(id="bot", guardian="keeper", kind="telegram", target="123"))
+        _settings_io.save_locked(pairing.home, settings)
+    answers = iter((CLIENT, TENANT, VAULT_VALUE))
+    pairing.monkeypatch.setattr("getpass.getpass", lambda _prompt: next(answers))
+    pairing.monkeypatch.setattr(_teams, "installed", lambda: True)
+    input_text(pairing.monkeypatch, "1\n2\n1\n\ny\n")
+    assert run(["--home", str(pairing.home), "--repo", str(pairing.repo)]) == 0
+    assert "Pair a Teams channel" in pairing.output
+    assert "Pair a Telegram channel" not in pairing.output
+    rows = _settings_io.load(pairing.home).channels
+    assert [(row.kind, row.id, row.guardian) for row in rows] == [("telegram", "bot", "keeper"), ("teams", "keeper-teams", "keeper")]
+
+
 def test_pair_teams_without_a_coding_account_or_settings(pairing: Pairing) -> None:
     plugin = pairing.home.parent / "plugin"
     shutil.copytree(_validate.PLUGIN_ROOT / "skills", plugin / "skills")
     path = plugin / "skills/legion-teams/channel.json"
     descriptor = json.loads(path.read_bytes())
     del descriptor["state"]
+    del descriptor["pairing"]
     path.write_text(json.dumps(descriptor), encoding="utf-8")
     pairing.monkeypatch.setattr(_validate, "PLUGIN_ROOT", plugin)
     _home.settings_path(pairing.home).unlink()

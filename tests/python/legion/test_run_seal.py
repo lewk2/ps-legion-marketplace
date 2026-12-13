@@ -1,0 +1,33 @@
+# The member's exit code in a sealed result when its commits cannot be packaged.
+import json
+from pathlib import Path
+
+import pytest
+from test_dispatch import git
+
+from legion.services.runs._named_run import _seal
+
+UNKNOWN_COMMIT = "1" * 40
+
+
+def sealed_result(tmp_path: Path, *, code: int, hit: str | None = None, stopped: bool = False) -> dict[str, object]:
+    # The member's branch exists but the admitted commit is not in its history, so packaging fails.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    git(repo, "init", "-q")
+    git(repo, "-c", "user.name=a", "-c", "user.email=a@example.com", "commit", "-q", "--allow-empty", "-m", "member")
+    git(repo, "branch", "-f", "legion-result")
+    _seal(tmp_path, code=code, hit=hit, stopped=stopped, admitted=UNKNOWN_COMMIT)
+    assert (tmp_path / "result" / "stderr.tail").read_text(encoding="utf-8") == "could not package the result commits\n"
+    return json.loads((tmp_path / "result" / "result.json").read_text(encoding="utf-8"))
+
+
+@pytest.mark.parametrize(
+    ("code", "hit", "stopped", "expected"),
+    [(0, None, False, 1), (3, None, False, 3), (0, "2030-01-01T00:00:00+00:00", False, 0), (0, None, True, 0)],
+    ids=["success becomes failure", "member failure kept", "usage limit kept", "stopped kept"],
+)
+def test_failed_packaging_fails_only_an_otherwise_successful_build(tmp_path: Path, code: int, hit: str | None, stopped: bool, expected: int) -> None:
+    manifest = sealed_result(tmp_path, code=code, hit=hit, stopped=stopped)
+    assert manifest["exit"] == expected
+    assert manifest["hit"] == hit

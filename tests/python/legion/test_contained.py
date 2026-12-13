@@ -8,7 +8,6 @@ import stat
 import subprocess
 import sys
 import tarfile
-import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -17,7 +16,7 @@ from pathlib import Path
 import psutil
 import pytest
 from click.testing import CliRunner
-from container_fakes import Containers, _script
+from container_fakes import FAKE_DOCKER, Containers, _script
 from dispatch_fakes import hold_attachment_open, reserve
 from launcher_fakes import only_on_path
 from ssh_fake import Workers
@@ -36,10 +35,12 @@ from test_lifecycle import lifecycle as lifecycle_fixture
 from legion.cli import main
 from legion.core import _home, _stop_event
 from legion.core._exchange_archive import EXCHANGE_PROTOCOL, INPUT_LAUNCH, INPUT_PACK
+from legion.core._pack import build_member_pack
 from legion.core._run import hidden_creation_flags
 from legion.core._plugin import PLUGIN_ROOT
 from legion.services.accounts._launch import run_account_result
 from legion.services.accounts._launchers import LauncherError
+from legion.services.installation._uv_tool import plugin_version
 from legion.core._settings_models import Agent
 from settings_fakes import settings_for
 from legion.services.dispatch import (
@@ -62,6 +63,7 @@ from legion.services.dispatch import container_environments
 from legion.services.installation import _uv_tool
 from legion.services.limits import limit_reached_line
 from legion.services.workers import _container
+from waiting import eventually
 
 if sys.platform == "win32":
     import _winapi
@@ -78,11 +80,7 @@ CONTAINED_WAIT = "120"
 
 
 def wait_for_guest_file(path: Path) -> None:
-    deadline = time.monotonic() + MEMBER_START_TIMEOUT
-    while not path.is_file():
-        if time.monotonic() >= deadline:
-            pytest.fail(f"the Docker fixture did not create {path.name}")
-        time.sleep(0.05)
+    eventually(path.is_file, f"Docker fixture to create {path.name}", timeout=MEMBER_START_TIMEOUT)
 
 
 # A symlink, or a junction where Windows does not allow symlinks.
@@ -114,10 +112,7 @@ def containers(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Cont
     fakes.on_path(monkeypatch)
     yield fakes
     home = tmp_path / "home"
-    deadline = time.monotonic() + 10
-    while any(pid != os.getpid() for pid in _stop_event.running(home)):
-        assert time.monotonic() < deadline
-        time.sleep(0.05)
+    eventually(lambda: not any(pid != os.getpid() for pid in _stop_event.running(home)), "contained workers to unregister")
 
 
 # --- Project reader ----------------------------------------------------------------------------------------------
@@ -812,7 +807,7 @@ def test_one_repository_admits_local_container_and_qualified_ssh_accounts(dispat
     path = _home.settings_path(dispatch.home)
     data = json.loads(path.read_text(encoding="utf-8"))
     identity = "a" * 32
-    data["workers"] = [{"id": "container", "identity": identity}]
+    data["workers"] = [{"id": "container", "identity": identity, "os": "linux"}]
     data["agents"].append({"id": "codex-remote", "tool": "codex", "worker": "ssh:container"})
     path.write_text(json.dumps(data), encoding="utf-8")
     write_project(dispatch.repo, '{"schemaVersion": 1}')
@@ -838,7 +833,14 @@ def test_one_repository_admits_local_container_and_qualified_ssh_accounts(dispat
     assert dispatch.wait("boxed", CONTAINED_WAIT).returncode == 0
 
     workers = Workers(tmp_path)
-    hello = {"protocol": EXCHANGE_PROTOCOL, "os": "linux", "root": "/worker/run", "identity": identity}
+    hello = {
+        "protocol": EXCHANGE_PROTOCOL,
+        "os": "linux",
+        "root": "/worker/run",
+        "identity": identity,
+        "version": plugin_version(PLUGIN_ROOT),
+        "programs": {"claude": False, "codex": True, "git": True},
+    }
     account = {"state": "ok", "tool": "codex"}
     # Admission succeeds. Refuse the later stage so this case needs no second worker-process fixture.
     worker_script = f"""import json, sys
@@ -962,7 +964,9 @@ def test_contained_dispatch_checks_the_container_before_running_the_guest(dispat
     assert report == "guest report\n"
     assert "guest fallback" in (dispatch.temp / "boxed.md.stdout.md").read_text(encoding="utf-8")
     assert f"session: {SESSION}" in result.stdout
-    assert member["stdin"] == member["brief"] == BRIEF_TEXT
+    assert member["stdin"] == member["brief"]
+    assert member["brief"].startswith(build_member_pack("claude"))
+    assert member["brief"].endswith(BRIEF_TEXT)
     assert str(dispatch.worktree) not in " ".join(member["argv"])
     assert dispatch.start("boxed", account="claude-g")["skip"]
     assert sum(call[:2] == ["devcontainer", "up"] for call in containers.calls()) == 1
@@ -1012,7 +1016,7 @@ def test_attachment_copy_allows_competing_admission(
     (snapshot,) = dispatch.snapshots()
     assert [path.name for path in (snapshot / "inbox").iterdir()] == [winner_source.name]
     assert dispatch.wait("same", CONTAINED_WAIT).returncode == 0
-    assert close_run(dispatch.home, "same", codex_thread=SESSION) == "closed: dispatch same"
+    assert close_run(dispatch.home, "same", codex_thread=SESSION).splitlines()[0] == "closed: dispatch same"
     assert not dispatch.snapshots()
 
 
@@ -1040,10 +1044,7 @@ def test_contained_build_delivers_attachment_snapshot(
         wait_for_guest_file(containers.state / "stage-entered")
         assert not list(dispatch.temp.rglob("input.tar"))
         log = Path(receipt.log)
-        deadline = time.monotonic() + 30
-        while "Still sending attachments to the Contained member..." not in log.read_text(encoding="utf-8"):
-            assert time.monotonic() < deadline
-            time.sleep(0.05)
+        eventually(lambda: "Still sending attachments to the Contained member..." in log.read_text(encoding="utf-8"), "attachment progress in the log")
     finally:
         before_start.unlink(missing_ok=True)
         during_stage.unlink(missing_ok=True)
@@ -1070,7 +1071,7 @@ def test_contained_build_delivers_attachment_snapshot(
     assert dispatch.admit("boxed", account="claude-g", attachments=[note, binary]).warning == receipt.warning
     (snapshot,) = dispatch.snapshots()
     assert list(snapshot.iterdir()) == [snapshot / "inbox"]
-    assert close_run(dispatch.home, "boxed", codex_thread=SESSION) == "closed: dispatch boxed"
+    assert close_run(dispatch.home, "boxed", codex_thread=SESSION).splitlines()[0] == "closed: dispatch boxed"
     assert not snapshot.exists()
 
 
@@ -1101,7 +1102,7 @@ def test_contained_attachment_transfer_failure_is_sanitized_and_discards_the_arc
     assert not list(dispatch.temp.rglob("input.tar"))
     (snapshot,) = dispatch.snapshots()
     assert list(snapshot.iterdir()) == [snapshot / "inbox"]
-    assert close_run(dispatch.home, "boxed", codex_thread=SESSION) == "closed: dispatch boxed"
+    assert close_run(dispatch.home, "boxed", codex_thread=SESSION).splitlines()[0] == "closed: dispatch boxed"
     assert not snapshot.exists()
 
 
@@ -1430,7 +1431,7 @@ def test_contained_retries_removal_of_only_the_recorded_container(dispatch: Disp
     assert not original.exists()
     assert "container_pending" not in dict(journal_rows(dispatch))["boxed"]
     assert not any(call[3:4] in (["cp"], ["stop"]) for call in containers.calls()[before:])
-    assert close_run(dispatch.home, "boxed", codex_thread=SESSION) == "closed: dispatch boxed"
+    assert close_run(dispatch.home, "boxed", codex_thread=SESSION).splitlines()[0] == "closed: dispatch boxed"
 
 
 def second_worktree(bench: DispatchBench) -> Path:
@@ -1440,6 +1441,20 @@ def second_worktree(bench: DispatchBench) -> Path:
     temp.mkdir(parents=True)
     (temp / "brief-é.md").write_text(BRIEF_TEXT, encoding="utf-8")
     return worktree
+
+
+def test_fake_container_tools_record_all_concurrent_calls(containers: Containers) -> None:
+    calls = [(name, f"call-{index}") for index in range(32) for name in ("docker", "devcontainer")]
+
+    def invoke(call: tuple[str, str]) -> None:
+        name, marker = call
+        args = ["context", "inspect", marker] if name == "docker" else ["--version", marker]
+        subprocess.run([sys.executable, str(FAKE_DOCKER), name, *args], env={**os.environ, "FAKE_STATE": str(containers.state)}, check=True, capture_output=True, timeout=30)
+
+    with ThreadPoolExecutor(max_workers=8) as executor:
+        list(executor.map(invoke, calls))
+
+    assert sorted((call[0], call[-1]) for call in containers.calls()) == sorted(calls)
 
 
 def test_contained_parallel_builds_share_a_codex_account_in_separate_containers(dispatch: DispatchBench, containers: Containers) -> None:
@@ -1616,7 +1631,8 @@ def test_contained_codex_review_uses_guest_paths_and_can_resume(
     assert member["inbox_files"] == {"review.txt": b"next turn".hex()}
     assert member["container"] != container
     container = member["container"]
-    assert member["stdin"] == member["brief"] == second_brief.read_text(encoding="utf-8")
+    assert member["stdin"] == member["brief"]
+    assert member["brief"].endswith(second_brief.read_text(encoding="utf-8"))
     monkeypatch.setenv("LEGION_INBOX", member["inbox"])
     third_brief = dispatch.temp / "third-brief.md"
     third_brief.write_bytes(b"This turn uses the checkout only.")
@@ -1816,7 +1832,7 @@ def test_contained_forged_seal_waits_for_docker_even_with_a_detached_writer(disp
         hold.unlink(missing_ok=True)
     result = dispatch.wait("boxed", CONTAINED_WAIT)
     assert result.returncode == 0, result.stdout
-    assert not psutil.pid_exists(pid)
+    eventually(lambda: not psutil.pid_exists(pid), f"contained writer {pid} to exit", timeout=5)
     assert (dispatch.temp / "boxed.md").read_text(encoding="utf-8") == "forged report\n"
     assert git(dispatch.worktree, "log", "-1", "--format=%s") == "initial"
 
@@ -1831,7 +1847,8 @@ def test_contained_supervisor_ends_descendants_before_docker_collection(dispatch
         wait_for_guest_file(containers.state / "stop-entered")
         (writer,) = containers.state.glob("*.writer")
         pid = int(writer.read_text(encoding="ascii"))
-        assert not psutil.pid_exists(pid)
+        # Docker cannot terminate the writer or collect while stop is held.
+        eventually(lambda: not psutil.pid_exists(pid), f"supervised writer {pid} to exit before Docker collection", timeout=5)
     finally:
         hold.unlink(missing_ok=True)
     assert dispatch.wait("boxed", CONTAINED_WAIT).returncode == 0
@@ -1996,17 +2013,14 @@ def test_contained_runner_loss_during_up_keeps_the_cleanup_obligation(dispatch: 
     finally:
         hold.unlink(missing_ok=True)
     wait_for_guest_file(containers.state / "up-created")
-    deadline = time.monotonic() + 15
-    while not list(_home.run_folder(dispatch.home).glob("*/up.json")):
-        assert time.monotonic() < deadline
-        time.sleep(0.05)
+    eventually(lambda: list(_home.run_folder(dispatch.home).glob("*/up.json")), "contained startup receipt")
     assert "abandoned:" in collect_run(dispatch.home, "boxed", abandon=True, codex_thread=SESSION)
-    while True:
+
+    def reconciled() -> bool:
         _journal.reconcile(dispatch.home)
-        if not _journal.pending_containers(dispatch.home):
-            break
-        assert time.monotonic() < deadline
-        time.sleep(0.05)
+        return not _journal.pending_containers(dispatch.home)
+
+    eventually(reconciled, "contained cleanup to reconcile")
     assert not dispatch.close_dispatch("boxed")["isError"]
     assert list(containers.state.glob("*.container")) == [sibling]
     assert not any(call[0] == "docker" and call[3:4] == ["exec"] for call in containers.calls())
@@ -2225,33 +2239,55 @@ def test_contained_guest_runs_its_packaged_reader(packaged_guest: Path, tmp_path
     (account / ".credentials.json").write_text('{"claudeAiOauth":{"accessToken":"guest-fixture","expiresAt":1}}', encoding="utf-8")
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(account))
     driver = """import json, os, runpy, sys, subprocess
+import time as clock
+from pathlib import Path
 from time import time
+
+# The image installs psutil and pydantic with their dependencies.
+allowed_packages = {"legion", "psutil", "pydantic", "pydantic_core", "annotated_types", "typing_extensions", "typing_inspection"}
+
+class GuestImports:
+    def find_spec(self, fullname, path=None, target=None):
+        package = fullname.partition(".")[0]
+        # Python's platform build data is named per platform (for example _sysconfigdata__linux_x86_64-linux-gnu), so sys.stdlib_module_names omits it.
+        if package not in sys.stdlib_module_names and package not in allowed_packages and not package.startswith("_sysconfigdata_"):
+            raise ModuleNotFoundError(f"No module named {fullname!r} in the Contained image", name=fullname)
+
+sys.meta_path.insert(0, GuestImports())
 
 def check_argv(event, args):
     if event in ("subprocess.Popen", "os.exec"):
         assert "guest-fixture" not in repr(args[1])
 
 sys.addaudithook(check_argv)
-if sys.platform == "darwin":
-    def keychain_miss(words, **kwargs):
-        assert "guest-fixture" not in repr(words)
+def run(words, **kwargs):
+    if words[0] == "/usr/bin/security":
         return subprocess.CompletedProcess(words, 44)
-    subprocess.run = keychain_miss
+    assert words == ["/usr/local/bin/claude", "-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config"]
+    assert kwargs["stdin"] == kwargs["stdout"] == kwargs["stderr"] == subprocess.DEVNULL
+    assert kwargs["timeout"] > 5
+    (Path(os.environ["CLAUDE_CONFIG_DIR"]) / "renewal-attempted").touch()
+    return subprocess.CompletedProcess(words, 0)
+
+subprocess.run = run
 
 def exec_probe(program, words):
     assert program == "/usr/bin/timeout"
     assert words[:2] == ["timeout", "--signal=KILL"]
-    assert 0 < float(words[2].removesuffix("s")) <= 5
+    assert 5 < float(words[2].removesuffix("s")) <= 8
     if words[3] == sys.executable:
         assert words[4] == "-I"
+        assert abs(float(words[6]) - (clock.monotonic() + float(words[2].removesuffix("s")) - 0.2)) < 0.00001
+        sys.argv = words[5:]
         runpy.run_path(words[5], run_name="__main__")
     else:
         print(json.dumps(words[3:]))
 
 os.execv = exec_probe
 os.getuid = lambda: 1000
+clock.monotonic = lambda: 10.0
 
-sys.argv = [sys.argv[1], "probe", "a" * 32, str(time() + 5), "/usr/local/bin/" + sys.argv[2]]
+sys.argv = [sys.argv[1], "probe", "a" * 32, str(time() + 8), "/usr/local/bin/" + sys.argv[2]]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
     result = subprocess.run([sys.executable, "-I", "-B", "-c", driver, str(packaged_guest), tool], capture_output=True, timeout=10, creationflags=hidden_creation_flags(), check=False)
@@ -2259,6 +2295,7 @@ runpy.run_path(sys.argv[0], run_name="__main__")
     reply = json.loads(result.stdout)
     if tool == "claude":
         assert reply == {"error": "account login expired"}
+        assert (account / "renewal-attempted").is_file()
     else:
         assert reply == ["/usr/local/bin/codex", "app-server", "--listen", "stdio://"]
     assert result.stderr == b""

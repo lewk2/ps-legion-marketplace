@@ -15,12 +15,12 @@
     "update": ["plugin", "add", "legion@ps-legion-marketplace"],
     "marketplaceList": ["plugin", "marketplace", "list", "--json"],
     "marketplaceListing": {"format": "json", "collectionField": "marketplaces", "nameField": "name", "rootField": "root"},
-    "list": ["plugin", "list"],
-    "listing": {"format": "lines", "rejectPattern": "not installed|disabled"}
+    "list": ["plugin", "list", "--json", "--marketplace", "{marketplace}"],
+    "listing": {"format": "json", "collectionField": "installed", "idField": "pluginId", "enabledField": "enabled"}
   },
   "hooks": {"hint": "Codex: approve the legion hooks once with /hooks in a Codex session."},
   "install": {
-    "check": ["codex", "--version"], "hint": "npm install -g @openai/codex",
+    "check": ["codex", "--version"], "hint": "irm https://chatgpt.com/codex/install.ps1 | iex",
     "windows": {
       "wingetId": "OpenAI.Codex", "portableCommand": "codex.exe",
       "download": {
@@ -28,7 +28,7 @@
         "zip": {"kind": "script", "url": "https://chatgpt.com/codex/install.ps1"}
       }
     },
-    "macos": {"needs": ["node"], "commands": [["npm", "install", "-g", "@openai/codex"]], "docs": ""},
-    "linux": {"needs": ["node"], "commands": [["npm", "install", "-g", "@openai/codex"]], "docs": ""}
+    "macos": {"needs": [], "commands": [["bash", "-c", "exec </dev/null; set -o pipefail; curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh"]], "docs": ""},
+    "linux": {"needs": [], "commands": [["bash", "-c", "exec </dev/null; set -o pipefail; curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh"]], "docs": ""}
   }
 }

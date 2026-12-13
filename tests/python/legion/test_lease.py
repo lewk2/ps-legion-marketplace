@@ -87,7 +87,7 @@ def test_older_launch_can_repeat_take_only_as_the_holder(tmp_path: Path, monkeyp
     existing = write_lease(tmp_path, launchId=launch_id, session="fixture-thread")
     original = existing.read_bytes()
     assert run(take) == 0
-    assert capsys.readouterr().out == "skip: lease take (already done)\n"
+    assert capsys.readouterr().out.splitlines() == ["skip: lease take (already done)", "context pack not built: no matching Guardian launch receipt"]
     assert existing.read_bytes() == original
 
 

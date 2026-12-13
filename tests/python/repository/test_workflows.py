@@ -27,15 +27,16 @@ def gate_tools(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> GateTools:
     pwsh = str(tmp_path / "pwsh")
     monkeypatch.delenv("UV_PROJECT_ENVIRONMENT", raising=False)
     monkeypatch.delenv("LEGION_TEST_PWSH", raising=False)
+    monkeypatch.delenv("CI", raising=False)
 
-    def run_gate(*args: str, fail_at: int = 0) -> int:
+    def run_gate(*args: str, fail_at: int = 0, pwsh_found: bool = True) -> int:
         def run(command: list[str], *, cwd: Path, env: dict[str, str], **_kwargs: object) -> subprocess.CompletedProcess[str]:
             assert cwd == REPO
             calls.append(command)
             environments.append(env.copy())
             return subprocess.CompletedProcess(command, 17 if len(calls) == fail_at else 0)
 
-        monkeypatch.setattr("shutil.which", lambda name: pwsh if name == "pwsh" else None)
+        monkeypatch.setattr("shutil.which", lambda name: pwsh if name == "pwsh" and pwsh_found else None)
         monkeypatch.setattr(subprocess, "run", run)
         monkeypatch.setattr(sys, "argv", [str(CHECK), *args])
         with pytest.raises(SystemExit) as exit_info:
@@ -66,6 +67,17 @@ def test_gate_runs_static_checks_then_unit_tests(gate_tools: GateTools, capsys: 
         "== pytest",
         f"PASSED all checks in {REPO}",
     ]
+
+
+def test_gate_goes_on_without_pwsh_locally_and_fails_in_ci(gate_tools: GateTools, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    run_gate, calls, environments, _ = gate_tools
+    assert run_gate(pwsh_found=False) == 0
+    assert all("LEGION_TEST_PWSH" not in env for env in environments)
+    assert "PowerShell 7 not found: its test cases are skipped on this machine" in capsys.readouterr().out
+    monkeypatch.setenv("CI", "true")
+    calls.clear()
+    assert run_gate(pwsh_found=False) == 1
+    assert not calls
 
 
 def test_gate_passes_pytest_arguments_and_stops_on_failure(gate_tools: GateTools, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -198,11 +210,40 @@ def test_reusable_tests_checkout_the_requested_commit_with_read_only_permissions
     pinned_refs = [line for line in tests.splitlines() if line.strip().lower() == PINNED_REF.lower()]
     assert re.search(r"(?m)^    inputs:\n      sha:\s*$", tests, re.IGNORECASE), "reusable tests accept a sha input"
     assert not re.search(r"inputs\.ref", tests, re.IGNORECASE), "reusable tests must not resolve a moving ref input"
-    assert len(checkouts) == len(pinned_refs) == 1, "every test checkout uses the supplied sha or the triggering commit"
+    default_refs = [line for line in tests.splitlines() if line.strip() == "ref: ${{ github.event.repository.default_branch }}"]
+    assert len(pinned_refs) == 1, "the unit tests check out the supplied sha or the triggering commit"
+    assert len(checkouts) == len(pinned_refs) + len(default_refs) == 2, "the sign-off check runs the default branch, never the pull request's code"
+    assert "ref: ${{ github.event.repository.default_branch }}" in jobs["sign-off"]
+    assert "github.event.pull_request.head.repo.full_name != github.repository" in jobs["sign-off"], "the sign-off check runs for forks only"
     assert job_name("gate", jobs["gate"]) == GATE_NAME, "gate displays exactly gate for ordinary PRs and a separate name for bot release PRs and reusable calls"
     for job_id, body in jobs.items():
         if job_id != "gate":
             assert job_name(job_id, body).lower() not in {"gate", "integration"}, f"job '{job_id}' must not display a reserved required check name"
+
+
+def asked_permissions(body: str) -> dict[str, str]:
+    block = re.search(r"(?m)^    permissions:[ \t]*\n((?:      [\w-]+: \w+[ \t]*\n)+)", body)
+    return dict(re.findall(r"([\w-]+): (\w+)", block[1])) if block else {}
+
+
+@pytest.mark.parametrize("file", sorted(WORKFLOWS.glob("*.yml")), ids=lambda path: path.name)
+def test_callers_grant_what_the_called_workflow_asks(file: Path) -> None:
+    levels = {"none": 0, "read": 1, "write": 2}
+    for job_id, body in job_blocks(file.read_text(encoding="utf-8")).items():
+        called = re.search(r"(?m)^    uses: \./\.github/workflows/([\w.-]+)[ \t]*$", body)
+        if not called:
+            continue
+        granted = asked_permissions(body)
+        for callee_id, callee_body in job_blocks((WORKFLOWS / called[1]).read_text(encoding="utf-8")).items():
+            for name, level in asked_permissions(callee_body).items():
+                assert levels[granted.get(name, "none")] >= levels[level], f"{file.name} job '{job_id}' must grant {name}: {level} for '{callee_id}' in {called[1]}"
+
+
+def test_gate_fails_when_sign_off_fails() -> None:
+    gate = job_blocks((WORKFLOWS / "tests.yml").read_text(encoding="utf-8"))["gate"]
+    assert "needs: [python, pr-title, sign-off]" in gate
+    assert "SIGN_OFF_RESULT: ${{ needs.sign-off.result }}" in gate
+    assert "$env:SIGN_OFF_RESULT -notin 'success', 'skipped'" in gate
 
 
 def test_release_checks_use_the_trusted_resolved_head() -> None:
@@ -275,13 +316,24 @@ def test_integration_process_matrix_and_gate() -> None:
     jobs = job_blocks(integration)
     process = jobs["process"]
     assert "os: [windows-2025, macos-15, ubuntu-24.04]" in process
+    assert "shard: [contained, dispatch, rest]" in process
+    workers = re.findall(r"- \{os: ([\w.-]+), workers: (\d+)\}", process)
+    assert workers == [("windows-2025", "4"), ("macos-15", "3"), ("ubuntu-24.04", "4")]
+    assert "timeout-minutes: 25" in process
     assert "fail-fast: false" in process
     assert process.count("uses: actions/checkout@") == process.count(PINNED_REF) == 1
     assert "persist-credentials: false" in process
     assert "LEGION_TEST_PWSH=$pwsh" in process
     assert "python-version: ${{ env.PYTHON_VERSION }}" in process
-    assert "run: uv run --project plugins/legion --frozen --extra mcp --extra teams --group dev pytest -n 2 -m integration" in process
-    assert "name: process-${{ runner.os }}" in process
+    assert "PROCESS_SHARD: ${{ matrix.shard }}" in process
+    assert "PYTEST_WORKERS: ${{ matrix.workers }}" in process
+    assert "'rest' { ($contained + $dispatch) | ForEach-Object { \"--ignore=$_\" } }" in process
+    selected = re.findall(r"'(tests/python/[\w/]+\.py)'", process)
+    assert selected
+    assert len(selected) == len(set(selected))
+    assert all((REPO / path).is_file() for path in selected)
+    assert "uv run --project plugins/legion --frozen --extra mcp --extra teams --group dev pytest -n $env:PYTEST_WORKERS -m integration @selection" in process
+    assert "name: process-${{ runner.os }}-${{ matrix.shard }}" in process
     assert "path: .legion/temp/python/junit.xml" in process
     report = jobs["report-process"]
     assert "needs: process" in report

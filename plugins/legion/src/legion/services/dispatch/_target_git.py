@@ -6,6 +6,7 @@ import shutil
 import stat
 import subprocess
 import sys
+import tempfile
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -48,8 +49,10 @@ def git_command(folder: Path, *args: str, isolated: bool = False) -> tuple[list[
     return [command, "-C", str(folder), "--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true", *args], env
 
 
-def _git(folder: Path, *args: str, isolated: bool = False, input: str | None = None) -> subprocess.CompletedProcess[str]:
+def _git(folder: Path, *args: str, isolated: bool = False, input: str | None = None, index: Path | None = None) -> subprocess.CompletedProcess[str]:
     command, env = git_command(folder, *args, isolated=isolated)
+    if index is not None:
+        env["GIT_INDEX_FILE"] = str(index)
     try:
         result = subprocess.run(
             command,
@@ -66,32 +69,53 @@ def _git(folder: Path, *args: str, isolated: bool = False, input: str | None = N
         raise DispatchError(f"Git {args[0]} did not finish during the exchange") from None
 
 
-def _checked(folder: Path, *args: str, failure: str, isolated: bool = False, input: str | None = None) -> str:
-    result = _git(folder, *args, isolated=isolated, input=input)
+def _checked(folder: Path, *args: str, failure: str, isolated: bool = False, input: str | None = None, index: Path | None = None) -> str:
+    result = _git(folder, *args, isolated=isolated, input=input, index=index)
     if result.returncode:
         raise DispatchError(failure)
     return result.stdout
 
 
-def _check_files(worktree: Path, *, isolated: bool = False) -> None:
+def _check_files(worktree: Path, *, isolated: bool = False, index: Path | None = None) -> None:
     failure = "dispatch could not check the Git index"
-    entries = _checked(worktree, "ls-files", "-v", "--stage", "-z", failure=failure, isolated=isolated).split("\0")
+    entries = _checked(worktree, "ls-files", "-v", "--stage", "-z", failure=failure, isolated=isolated, index=index).split("\0")
     paths = []
     for entry in filter(None, entries):
         flags, mode, *_ = entry.split(" ", 3)
         if flags != "H" or mode == "160000":
             raise DispatchError("dispatch needs a complete index without submodules, skipped or hidden files")
         paths.append(entry.split("\t", 1)[1])
-    _check_filters(worktree, "\0".join([*paths, ""]), isolated=isolated)
+    _check_filters(worktree, "\0".join([*paths, ""]), isolated=isolated, index=index)
 
 
-def _check_filters(worktree: Path, paths: str, *, isolated: bool = False) -> None:
-    attrs = _checked(worktree, "check-attr", "--cached", "-z", "--stdin", "filter", failure="could not check Git filters", isolated=isolated, input=paths).split("\0")
+def _check_filters(worktree: Path, paths: str, *, isolated: bool = False, index: Path | None = None) -> None:
+    attrs = _checked(worktree, "check-attr", "--cached", "-z", "--stdin", "filter", failure="could not check Git filters", isolated=isolated, input=paths, index=index).split("\0")
     if any(value not in ("unspecified", "unset") for value in attrs[2::3]):
         raise DispatchError("dispatch needs a checkout without Git filters such as LFS")
 
 
-def capture(worktree: Path, *, review_commit: str | None = None) -> Target:
+def commit_paths(target: Target) -> set[Path]:
+    entries = _checked(target.worktree, "ls-tree", "-rz", "--name-only", target.commit, failure="dispatch could not list the admitted commit")
+    return {Path(name) for name in entries.split("\0") if name}
+
+
+def check_review_index(repo: Path, commit: str, scratch: Path) -> None:
+    # Check the pinned tree without touching the repository index or registering a worktree.
+    with tempfile.TemporaryDirectory(dir=scratch, prefix="review-index-") as directory:
+        index = Path(directory) / "index"
+        _checked(repo, "read-tree", "--reset", commit, failure="Git could not read the review commit's index", index=index)
+        _check_files(repo, index=index)
+
+
+def populate_review_checkout(worktree: Path, commit: str) -> None:
+    # Check the pinned index before materializing files so checkout cannot run an external filter.
+    failure = "Git could not populate the detached review checkout"
+    _checked(worktree, "read-tree", "--reset", commit, failure=failure)
+    _check_files(worktree)
+    _checked(worktree, "checkout-index", "--all", failure=failure)
+
+
+def capture(worktree: Path, *, review_commit: str | None = None, check_inputs: Callable[[Target], None] | None = None) -> Target:
     # Admission calls this while holding its repository guard, after the linked-worktree check.
     worktree = _home.resolve_directory(worktree)
     failure = _CLEAN_CHECKOUT
@@ -114,9 +138,12 @@ def capture(worktree: Path, *, review_commit: str | None = None) -> Target:
     elif head.returncode != 1 or commit != review_commit:
         raise DispatchError("reviews need a detached Git worktree at the requested commit")
     _check_files(worktree)
+    target = Target(worktree, commit, ref)
+    if check_inputs is not None:
+        check_inputs(target)
     if dirty := _dirty_paths(worktree):
         raise DispatchError(f"{failure}. Inspect and restore the dirty paths before retrying: {', '.join(map(repr, dirty))}")
-    return Target(worktree, commit, ref)
+    return target
 
 
 def _dirty_paths(worktree: Path) -> list[str]:
@@ -299,7 +326,27 @@ def _advance(target: Target, ref: str, staging: Path, bundle: Path, tip: str, st
     return True
 
 
-def import_result(target: Target, exchange: Exchange, *, stop_requested: Callable[[], bool] | None = None) -> str | None:
+def _bundle_heads(folder: Path, bundle: Path) -> dict[str, str]:
+    listing = _checked(folder, "bundle", "list-heads", str(bundle), failure="result bundle is invalid or incomplete", isolated=True)
+    heads = {ref: commit for commit, _, ref in (line.partition(" ") for line in listing.split("\n") if line)}
+    if not heads or not all(ref.startswith("refs/heads/") for ref in heads):
+        raise DispatchError("result bundle must advertise only branches")
+    return heads
+
+
+def _keep(worktree: Path, bundle: Path, heads: dict[str, str], id: str) -> None:
+    # Every branch other than the result branch is stored by full name under refs/legion/kept/<id>/, never checked out.
+    kept = {f"refs/legion/kept/{id}/{ref.removeprefix('refs/heads/')}": (ref, commit) for ref, commit in heads.items() if ref != RESULT_REF}
+    if kept:
+        specs = [f"+{ref}:{destination}" for destination, (ref, _) in kept.items()]
+        failure = "could not keep the member's other branches"
+        _checked(worktree, "fetch", "--no-tags", "--no-write-fetch-head", "--no-recurse-submodules", "--no-auto-maintenance", str(bundle), *specs, failure=failure, isolated=True)
+    # One line per kept branch once its ref is stored: the runner log, or the terminal for a manual collect.
+    for destination, (_, commit) in kept.items():
+        print(f"kept: {destination} {commit}", file=sys.stderr, flush=True)
+
+
+def import_result(target: Target, exchange: Exchange, *, stop_requested: Callable[[], bool] | None = None, keep_as: str | None = None) -> str | None:
     # The runner calls this after guest writers have stopped, under the repository guard.
     ref = target.ref
     if ref is None:
@@ -313,13 +360,18 @@ def import_result(target: Target, exchange: Exchange, *, stop_requested: Callabl
     except OSError as error:
         raise DispatchError("could not create private import staging") from error
     failure = "result bundle is invalid or incomplete"
-    heads = _checked(staging, "bundle", "list-heads", str(bundle), failure=failure, isolated=True).split()
-    if len(heads) != 2 or heads[1] != RESULT_REF:
-        raise DispatchError(f"result bundle must advertise only {RESULT_REF}")
+    heads = _bundle_heads(staging, bundle)
     _checked(staging, "bundle", "verify", str(bundle), failure=failure, isolated=True)
+    if RESULT_REF not in heads:
+        # Only other branches came back: the target must still be the clean admitted one.
+        if capture(target.worktree) != target:
+            raise DispatchError("target moved since admission")
+        if keep_as is not None:
+            _keep(target.worktree, bundle, heads, keep_as)
+        return target.commit
     _checked(staging, "fetch", "--no-tags", "--no-write-fetch-head", "--no-auto-maintenance", str(bundle), f"{RESULT_REF}:{RESULT_REF}", failure=failure, isolated=True)
     tip = _checked(staging, "rev-parse", "--verify", f"{RESULT_REF}^{{commit}}", failure=failure, isolated=True).strip()
-    if tip != heads[0] or _git(staging, "merge-base", "--is-ancestor", target.commit, tip, isolated=True).returncode:
+    if tip != heads[RESULT_REF] or _git(staging, "merge-base", "--is-ancestor", target.commit, tip, isolated=True).returncode:
         raise DispatchError("result must descend from the admitted commit")
     _checked(staging, "fsck", "--strict", "--no-dangling", tip, failure=failure, isolated=True)
     _checked(staging, "read-tree", tip, failure=failure, isolated=True)
@@ -327,6 +379,9 @@ def import_result(target: Target, exchange: Exchange, *, stop_requested: Callabl
     current = capture(target.worktree)
     if current.ref != ref or current.commit not in (target.commit, tip):
         raise DispatchError("target moved since admission")
+    # Keep the other branches first, so a failure there leaves the target branch untouched.
+    if keep_as is not None:
+        _keep(target.worktree, bundle, heads, keep_as)
     if current.commit != tip and not _advance(target, ref, staging, bundle, tip, stop_requested):
         return None
     return tip

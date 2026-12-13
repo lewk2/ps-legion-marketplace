@@ -10,7 +10,12 @@ from legion.core._atomic_write import atomic_write_bytes
 from legion.core._home import check_guardian_id, guardian_profile, owner_path_safe
 from legion.core._plugin import PLUGIN_ROOT
 from legion.core._run import run_command
-from legion.core._text import decode_text, encode_text
+from legion.core._text import (
+    OVERRIDES_HEADING,
+    RULES_FILE_CHOICE,
+    decode_text,
+    encode_text,
+)
 
 PROJECT_FILE = Path(".legion/configuration/project.json")
 REQUIRED_FILES = (
@@ -24,10 +29,9 @@ GENERATED_FILES = (
     "state/handoff.md",
     "state/history/.gitkeep",
 )
-SCAFFOLD_FOLDERS = ("docs/specs", "docs/plans", "temp")
+SCAFFOLD_FOLDERS = ("docs/plans", "temp")
 DEFAULT_RULES_FILES = ("AGENTS.md", "CLAUDE.md")
 RULES_HEADING = "## legion orchestration"
-RULES_FILE_CHOICE = "- Rules file: "
 SHARED_IGNORE_LINES = (".legion/temp/", ".legion/docs/")
 EXCLUDE_LINE = ".legion/"
 GUARDIAN_FILE = ".legion/guardian"
@@ -84,7 +88,7 @@ def read_optional(path: Path) -> str:
 
 
 def reference(name: str) -> str:
-    path = PLUGIN_ROOT / "skills/legion-repository/references" / name
+    path = PLUGIN_ROOT / "skills/legion-overseer/references" / name
     if not path.is_file():
         raise RepositoryError(f"Required repository template is missing: {name}")
     text = _validate.read_text(path)
@@ -240,7 +244,7 @@ def _gate_text(command: str) -> str:
 def _workflow(rules: Optional[str], has_gate: bool, private: bool) -> str:
     choices = [
         RULES_FILE_CHOICE + (f"`{rules}`" if rules else "none"),
-        "- Specs: `.legion/docs/specs`; plans: `.legion/docs/plans`",
+        "- Plans: `.legion/docs/plans`",
         "- Delivery: `merge-request`",
     ]
     if has_gate:
@@ -248,6 +252,7 @@ def _workflow(rules: Optional[str], has_gate: bool, private: bool) -> str:
     text = reference("workflow-template.md").rstrip() + "\n\n" + "\n".join(choices) + "\n"
     if private:
         text += "\n" + reference("rules-file-lines.md").rstrip() + "\n"
+        text += f"\n## {OVERRIDES_HEADING}\n"
     return text
 
 

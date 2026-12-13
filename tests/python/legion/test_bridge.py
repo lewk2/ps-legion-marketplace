@@ -81,7 +81,7 @@ def test_telegram_bridge_requires_configured_local_subscription(tmp_path: Path, 
     elif change == "foundry":
         agent.provider = Provider.model_validate({"kind": "foundry", "endpoint": "https://example.invalid", "default": "a", "deployments": [{"name": "a"}]})
     elif change == "ssh":
-        settings.workers = [Worker(id="fixture-worker", identity="b" * 32)]
+        settings.workers = [Worker(id="fixture-worker", identity="b" * 32, os="linux")]
         settings.agents = [Agent.model_validate({"id": agent.id, "tool": agent.tool, "worker": "fixture-worker"})]
     else:
         agent.worker = "container"

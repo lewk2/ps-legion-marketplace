@@ -19,10 +19,10 @@ SOURCE_FORMS = "Choose a local checkout or a GitHub owner/repository for the mar
 
 
 def load_catalog(source: str | Path, ref: str) -> ToolsCatalog:
-    if Path(source).is_dir():
-        data = (Path(source) / "plugins/legion/tools.json").read_bytes()
-    elif str(source) == DEFAULT_SOURCE and ref != "main":
+    if source == DEFAULT_SOURCE and ref != "main":
         data = (PLUGIN_ROOT / "tools.json").read_bytes()
+    elif Path(source).is_dir():
+        data = (Path(source) / "plugins/legion/tools.json").read_bytes()
     elif re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", str(source)):
         branch = "main" if ref == "main" else "stable"
         url = f"https://raw.githubusercontent.com/{source}/{branch}/plugins/legion/tools.json"

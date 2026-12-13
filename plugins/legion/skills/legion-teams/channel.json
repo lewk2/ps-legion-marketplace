@@ -1,6 +1,10 @@
 {
   "schemaVersion": 1,
   "id": "teams",
+  "pairing": {
+    "label": "Pair a Teams channel",
+    "steps": ["Have the bot client ID, tenant ID and client secret ready for the private console prompts."]
+  },
   "launch": {"claude": ["--channels", "plugin:legion@ps-legion-marketplace"], "codex": []},
   "state": {
     "claude": {

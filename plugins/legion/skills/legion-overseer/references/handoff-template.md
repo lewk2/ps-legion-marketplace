@@ -2,7 +2,9 @@
 <branch or detached commit, and base commit>
 
 ## State
-<milestone-flow step, ad hoc work, or none>
+Activity: none
+
+<!-- Set `Activity:` to the current work or `none`. -->
 
 ## Legion running
 none

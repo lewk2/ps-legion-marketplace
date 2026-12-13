@@ -16,13 +16,19 @@ import psutil
 import pytest
 from click.testing import CliRunner, Result
 from dispatch_fakes import reserve
+from fake_cli import (
+    MARKETPLACE,
+    PLUGIN,
+    plugin_root,
+)
 from lease_fakes import write_lease
 from mcp_protocol_fake import Connection
-from ssh_fake import Workers, windows_executable
+from ssh_fake import SYSTEM, Workers, windows_executable
 
 from legion.cli import main
-from legion.core import _home, _stop_event
+from legion.core import _home, _plugin, _stop_event
 from legion.core._launch_record import LAUNCH_ID
+from legion.core._pack import build_member_pack
 from legion.services.dispatch import (
     DispatchError,
     Request,
@@ -39,8 +45,10 @@ from legion.services.dispatch import (
     wait,
 )
 from legion.core._lifetime import administrator
+from waiting import WaitTimeoutError, eventually
 
 ID = "task-1"
+INTENT = "Verify dispatch through a remote worker."
 WORKER = "build-box"
 ACCOUNT = "claude-a"
 IDENTITY = "a" * 32
@@ -59,7 +67,7 @@ class UsageEndpoint:
         assert host == 'api.anthropic.com'
         self.folder = Path(os.environ['CLAUDE_CONFIG_DIR'])
     def request(self, method, path, *, headers):
-        assert method == 'GET' and path == '/api/oauth/usage?skip_spend=1'
+        assert method == 'GET' and path == '/api/oauth/usage'
         assert headers['Authorization'] == 'Bearer worker-fixture'
     def getresponse(self):
         if (self.folder / 'offline').exists():
@@ -97,12 +105,14 @@ if sys.platform == 'darwin':
             return subprocess.CompletedProcess(words, 44)
         return run(words, **kwargs)
     subprocess.run = run_without_keychain
-runpy.run_path(sys.argv[1], run_name="__main__")
+sys.argv.pop(0)
+runpy.run_path(sys.argv[0], run_name="__main__")
 """
 WORKER_CLI = """
-import sys
+import os, sys
 from pathlib import Path
 sys.path.pop(0)
+os.environ['LEGION_TEST_USER_PATH_FILE'] = str(Path('empty-user-path').resolve())
 from legion.core._skill_limits import load_limits
 reader = load_limits("claude")
 reader.ARGUMENTS = ("-I", str(Path("reader.py").resolve()), reader.__file__)
@@ -112,6 +122,23 @@ main()
 MEMBER = """
 import os, subprocess, sys, time
 from pathlib import Path
+
+if sys.argv[1:] == ["auth", "status"]:
+    config = Path(os.environ["CLAUDE_CONFIG_DIR"])
+    if not (config / "auth-status.json").exists():
+        print("private auth diagnostic", file=sys.stderr)
+        sys.exit(1)
+    print((config / "auth-status.json").read_text(encoding="utf-8"))
+    sys.exit(0)
+
+if sys.argv[1:] == ["-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config"]:
+    config = Path(os.environ["CLAUDE_CONFIG_DIR"])
+    assert sys.stdin.read() == ""
+    assert os.environ["CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC"] == "1"
+    if (config / "renew-login").exists():
+        (config / ".credentials.json").write_text('{"claudeAiOauth":{"accessToken":"worker-fixture"}}', encoding="utf-8")
+    print("private diagnostic")
+    sys.exit(0)
 
 root = Path(os.environ['LEGION_TASK']).parent
 attachment = Path(os.environ['LEGION_INBOX'], 'attachment.txt')
@@ -173,7 +200,7 @@ class Bench:
 
     @property
     def remote(self) -> _remote_run.RemoteRun:
-        return _remote_run.RemoteRun(WORKER, IDENTITY, TOKEN)
+        return _remote_run.RemoteRun(WORKER, IDENTITY, TOKEN, SYSTEM)
 
     def row(self) -> _journal.Row:
         row = _journal.get(self.home, ID)
@@ -217,11 +244,10 @@ class Bench:
         return CliRunner().invoke(main, ["--home", str(self.home), *words])
 
     def wait_for(self, path: Path, text: str = "") -> None:
-        deadline = time.monotonic() + 30
-        while not path.exists() or (text and text.encode() not in path.read_bytes()):
-            if time.monotonic() >= deadline:
-                pytest.fail(f"{path.name} did not arrive; calls {self.verbs()}, state {self.remote.state()}")
-            time.sleep(0.05)
+        try:
+            eventually(lambda: path.exists() and (not text or text.encode() in path.read_bytes()), f"worker marker {path.name}", timeout=90)
+        except WaitTimeoutError as error:
+            pytest.fail(f"{error}; calls {self.verbs()}, state {self.remote.state()}")
 
 
 @pytest.fixture
@@ -261,17 +287,28 @@ def bench(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPa
     (worker_root / "identity").write_bytes(f"{IDENTITY}\n".encode("ascii"))
     account = worker_home / ".legion/agents" / ACCOUNT
     account.mkdir(parents=True)
+    cache = plugin_root("claude", account)
+    cache.mkdir(parents=True)
+    shutil.copyfile(_plugin.PLUGIN_ROOT / "plugin.json", cache / "plugin.json")
+    (account / "fake-cli.json").write_text(json.dumps({"marketplaces": {MARKETPLACE: str(worker_home)}, "plugins": [PLUGIN]}), encoding="utf-8")
     (account / ".credentials.json").write_text('{"claudeAiOauth":{"accessToken":"worker-fixture"}}', encoding="utf-8")
     for root, placement in [(home, {"worker": WORKER}), (worker_home, {"configDir": f"~/.legion/agents/{ACCOUNT}"})]:
         settings = _home.settings_path(root)
         settings.parent.mkdir(parents=True, exist_ok=True)
         payload = {"schemaVersion": 1, "agents": [{"id": ACCOUNT, "tool": "claude", **placement}], "channels": []}
         if root == home:
-            payload["workers"] = [{"id": WORKER, "identity": IDENTITY}]
+            payload["workers"] = [{"id": WORKER, "identity": IDENTITY, "os": SYSTEM}]
         settings.write_text(json.dumps(payload), encoding="utf-8")
     binary = worker_home.parent / "bin"
     script = worker_home.parent / "member.py"
-    script.write_text(MEMBER, encoding="utf-8")
+    script.write_text(
+        "import sys\n"
+        "if sys.argv[1:2] == ['plugin']:\n"
+        f"    sys.path.insert(0, {str(Path(__file__).parent)!r})\n"
+        "    from fake_cli import main\n"
+        "    raise SystemExit(main('claude', sys.argv[1:]))\n" + MEMBER,
+        encoding="utf-8",
+    )
     if sys.platform == "win32":
         windows_executable(binary / "claude.exe", [sys.executable, str(script)])
     else:
@@ -320,6 +357,72 @@ def test_cli_and_mcp_limits_probe_the_worker_and_keep_no_saved_evidence(bench: B
     assert offline["reason"] == "worker unreachable"
     assert (offline["state"], offline["observed_at"], offline["rows"][0]["left"]) == ("unknown", None, "unknown")
     assert bench.verbs() == ["probe", "probe", "probe"]
+
+
+@pytest.mark.integration
+def test_claude_guest_auth_status_groups_pools_and_failure_keeps_pool_and_reading(bench: Bench) -> None:
+    mate = "claude-mate"
+    accounts = bench.worker_home / ".legion/agents"
+    auth = {"loggedIn": True, "authMethod": "claude.ai", "email": "member@example.test", "orgId": "example-organization", "subscriptionType": "max"}
+    (accounts / ACCOUNT / "auth-status.json").write_text(json.dumps(auth), encoding="utf-8")
+    shutil.copytree(accounts / ACCOUNT, accounts / mate)
+    (accounts / mate / "auth-status.json").write_text(json.dumps({**auth, "email": "MEMBER@example.test", "subscriptionType": "pro"}), encoding="utf-8")
+    for root in (bench.home, bench.worker_home):
+        path = _home.settings_path(root)
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        second = {**settings["agents"][0], "id": mate}
+        if root == bench.worker_home:
+            second["configDir"] = f"~/.legion/agents/{mate}"
+        settings["agents"].append(second)
+        path.write_text(json.dumps(settings), encoding="utf-8")
+
+    result = bench.cli("limits", "--json", "--id", ACCOUNT, "--id", mate)
+    assert result.exit_code == 0, result.output
+    reports = json.loads(result.stdout)
+    assert [report["pool"] for report in reports] == [[ACCOUNT, mate]] * 2
+    assert [report["plan"] for report in reports] == ["max", "pro"]
+    assert "member@example.test" not in result.output
+    assert "example-organization" not in result.output
+    assert not (bench.worker_home / ".legion/temp/limits/pool-key").exists()
+    connection = Connection(bench.home)
+    try:
+        connection.ready()
+        connection.send("tools/call", {"name": "limits", "arguments": {"accounts": [mate]}}, request=3)
+        payload = connection.receive(3)["result"]
+        [report] = payload["structuredContent"]["result"]
+        assert (report["pool"], report["plan"]) == ([ACCOUNT, mate], "pro")
+    finally:
+        connection.close()
+    (accounts / mate / "auth-status.json").unlink()
+    result = bench.cli("limits", "--json", "--id", mate)
+    assert result.exit_code == 0, result.output
+    [report] = json.loads(result.stdout)
+    assert (report["pool"], report["plan"], report["state"], report["rows"][0]["left"]) == ([ACCOUNT, mate], "pro", "current", "60%")
+    assert "private auth diagnostic" not in result.output
+
+
+@pytest.mark.integration
+def test_worker_renews_expired_claude_login_before_reading_limits(bench: Bench) -> None:
+    account = bench.worker_home / ".legion/agents" / ACCOUNT
+    (account / ".credentials.json").write_text('{"claudeAiOauth":{"accessToken":"stale-fixture","expiresAt":1}}', encoding="utf-8")
+    (account / "renew-login").touch()
+    result = bench.cli("limits", "--json", "--id", ACCOUNT)
+    assert result.exit_code == 0, result.output
+    (reading,) = json.loads(result.stdout)
+    assert (reading["state"], reading["rows"][0]["left"]) == ("current", "60%")
+    assert "private diagnostic" not in result.output
+    assert bench.verbs() == ["probe"]
+
+
+def test_cli_limits_refuses_an_old_worker_record_without_ssh(bench: Bench) -> None:
+    path = _home.settings_path(bench.home)
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    del settings["workers"][0]["os"]
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    result = bench.cli("limits", "--json", "--id", ACCOUNT)
+    assert result.exit_code == 1
+    assert result.stderr.strip() == f"worker {WORKER} was set up before deploy; run legion remote deploy {WORKER} once."
+    assert bench.workers.calls() == []
 
 
 @pytest.mark.integration
@@ -394,6 +497,7 @@ def test_remote_dispatch_wait_collect_and_close(bench: Bench) -> None:
     bench.workers.mark("drop-reply-discard")
     request = Request(
         id=ID,
+        intent=INTENT,
         account=ACCOUNT,
         mode="build",
         brief=output / "brief.md",
@@ -407,7 +511,10 @@ def test_remote_dispatch_wait_collect_and_close(bench: Bench) -> None:
     waited = bench.cli("wait", ID, "--timeout", "45")
     assert waited.exit_code == 0, waited.output
     assert waited.stdout.startswith(f"done: {ID}"), waited.output
-    assert (output / "report.md").read_text(encoding="utf-8") == "brief contents + attachment contents"
+    report = (output / "report.md").read_text(encoding="utf-8")
+    assert "Write the report to `../out/report.md`" in report
+    assert report.startswith(build_member_pack("claude"))
+    assert report.endswith("brief contents + attachment contents")
     assert (worktree / "result.txt").read_text(encoding="utf-8") == "attachment contents"
     git = shutil.which("git")
     assert git is not None
@@ -428,7 +535,10 @@ def test_remote_dispatch_wait_collect_and_close(bench: Bench) -> None:
         connection.send("tools/call", {"name": "dispatch_close", "arguments": {"id": ID}, "_meta": {"threadId": SESSION}}, request=3)
         payload = connection.receive(3)["result"]
         assert not payload.get("isError"), payload
-        assert f"closed: dispatch {ID}" in payload["content"][0]["text"]
+        result, limits = payload["content"][0]["text"].splitlines()
+        assert result == f"closed: dispatch {ID}"
+        assert limits.startswith(f"{ACCOUNT}: ")
+        assert "60% left" in limits
     finally:
         connection.close()
 
@@ -468,6 +578,7 @@ def test_wait_returns_the_remote_claude_response_when_no_report_was_written(benc
     attachment.write_text("attachment contents", encoding="utf-8")
     request = Request(
         id=ID,
+        intent=INTENT,
         account=ACCOUNT,
         mode="build",
         brief=output / "brief.md",
@@ -498,7 +609,7 @@ def test_admission_refuses_an_existing_remote_stream_tail(bench: Bench, suffix: 
     output = worktree / ".legion/temp"
     tail = output / f"report.md{suffix}"
     tail.write_bytes(b"existing evidence")
-    request = Request(id=ID, account=ACCOUNT, mode="build", brief=output / "brief.md", report=output / "report.md", repo=bench.home / "repo", worktree=worktree)
+    request = Request(id=ID, account=ACCOUNT, mode="build", brief=output / "brief.md", report=output / "report.md", repo=bench.home / "repo", worktree=worktree, intent=INTENT)
     with pytest.raises(DispatchError, match="output exists") as refused:
         start(bench.home, request, codex_thread=SESSION)
     assert str(tail) in str(refused.value)
@@ -563,6 +674,7 @@ def test_lost_start_reply_still_imports_checked_commit_and_attachment(bench: Ben
     attachment.write_text("attachment contents", encoding="utf-8")
     request = Request(
         id=ID,
+        intent=INTENT,
         repo=bench.home / "repo",
         worktree=worktree,
         brief=temp / "brief.md",
@@ -589,7 +701,7 @@ def test_lost_start_reply_still_imports_checked_commit_and_attachment(bench: Ben
     assert bench.row()["state"] == "done"
     assert _journal.unsettled(bench.home) == []
     assert (bench.home / "wt/result.txt").read_text(encoding="utf-8") == "attachment contents"
-    assert (bench.home / "wt/.legion/temp/report.md").read_text(encoding="utf-8") == "brief contents + attachment contents"
+    assert (temp / "report.md").read_text(encoding="utf-8").endswith("brief contents + attachment contents")
     assert _target_git.capture(bench.home / "wt").commit != json.loads(bench.row()["launch"])["commit"]
 
 
@@ -629,7 +741,7 @@ def test_state_deadline_applies_before_checking_config(tmp_path: Path, monkeypat
     workers = Workers(tmp_path)
     workers.add(WORKER)
     workers.on_path(monkeypatch)
-    remote = _remote_run.RemoteRun(WORKER, IDENTITY, TOKEN)
+    remote = _remote_run.RemoteRun(WORKER, IDENTITY, TOKEN, SYSTEM)
     with pytest.raises(_exchange.CollectError, match="SSH deadline"):
         remote.state(deadline=time.monotonic() - 1)
     assert workers.calls() == []
@@ -649,7 +761,7 @@ def test_progress_reply_is_bounded_and_framed(tmp_path: Path, monkeypatch: pytes
     workers = Workers(tmp_path)
     workers.add(WORKER, legion=f"import sys\nsys.stdout.buffer.write({payload})\n")
     workers.on_path(monkeypatch)
-    remote = _remote_run.RemoteRun(WORKER, IDENTITY, TOKEN)
+    remote = _remote_run.RemoteRun(WORKER, IDENTITY, TOKEN, SYSTEM)
     if error is None:
         assert remote.progress() == "skipped 2 bytes\n" + "\ufffd" * (64 * 1024)
     else:

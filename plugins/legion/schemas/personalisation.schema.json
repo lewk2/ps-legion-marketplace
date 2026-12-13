@@ -189,6 +189,15 @@
           "description": "Random ID created when enrolling the SSH alias. A different ID is refused.",
           "pattern": "^[0-9a-f]{32}$",
           "type": "string"
+        },
+        "os": {
+          "description": "Operating system detected over SSH at setup.",
+          "enum": [
+            "windows",
+            "linux",
+            "macos"
+          ],
+          "type": "string"
         }
       },
       "required": [
@@ -227,6 +236,12 @@
     },
     "knowledgeEnabled": {
       "type": "boolean"
+    },
+    "reread_hours": {
+      "default": 2,
+      "description": "Hours between overseer context rereads. Zero disables periodic rereads.",
+      "minimum": 0,
+      "type": "integer"
     }
   },
   "required": [

@@ -6,7 +6,7 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from dispatch_fakes import reserve
+from dispatch_fakes import JOURNAL_INTENT, reserve
 from settings_fakes import settings_for
 
 from legion.core import _home
@@ -72,6 +72,7 @@ def test_changed_placement_refuses_repeat_and_resume_with_the_same_account_and_f
             "report": str(worktree / ".legion/temp/report.md"),
             "account": "claude-a",
             "mode": "build",
+            "intent": JOURNAL_INTENT,
         }
     )
     with pytest.raises(DispatchError, match="exists with other inputs"):

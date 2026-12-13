@@ -12,31 +12,37 @@ import tarfile
 import tempfile
 import time
 from collections.abc import Callable, Iterator, Mapping
-from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import datetime
 from functools import partial
 from pathlib import Path
-from threading import Event, Timer
 from typing import IO, NotRequired, TypedDict
 
 import psutil
 from filelock import FileLock, Timeout
 
-from legion.core import _home, _process, _stop_event
+from legion.core import (
+    _home,
+    _process,
+    _run,
+    _stop_event,
+)
 from legion.core._attachment_inbox import DELIVERY_FAILED
 from legion.core._exchange_archive import (
     ARTIFACT_KEYS,
+    INPUT_BRIEF,
     INPUT_PACK,
     PROGRESS_BYTES,
     RESULT_BUNDLE,
     RESULT_KEYS,
     RESULT_LIMITS,
     RESULT_MANIFEST,
+    RESULT_REPORTS,
     RESULT_STDERR,
     RESULT_STDOUT,
 )
+from legion.core._pack import build_member_pack
 from legion.core._run import _native_command, hidden_creation_flags
 from legion.core._session_id import valid_session_id
 from legion.services.dispatch import _attachments, _target_git, _journal
@@ -71,18 +77,6 @@ def read_progress(data: bytes, location: str) -> str:
     return data.decode("utf-8", errors="replace")
 
 
-def _read_diagnostic(stderr: IO[bytes]) -> bytes:
-    prefix = stderr.read(4096)
-    while stderr.read(65536):
-        pass
-    return prefix
-
-
-def _write_input(pipe: IO[bytes], data: bytes) -> None:
-    with suppress(BrokenPipeError), pipe:
-        pipe.write(data)
-
-
 def receive_bytes(
     command: list[str],
     environment: Mapping[str, str],
@@ -93,54 +87,10 @@ def receive_bytes(
     label: str,
     stdin: bytes | None = None,
 ) -> tuple[int, bytes]:
-    with (
-        subprocess.Popen(
-            _native_command(command[0], command[1:]),
-            stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            env=environment,
-            creationflags=hidden_creation_flags(),
-        ) as process,
-        ThreadPoolExecutor(max_workers=2 if stdin is not None else 1) as executor,
-    ):
-        assert process.stdout is not None
-        assert process.stderr is not None
-        timed_out = Event()
-
-        def kill() -> None:
-            with suppress(OSError):
-                process.kill()
-
-        def expire() -> None:
-            timed_out.set()
-            kill()
-
-        timer = Timer(timeout, expire)
-        timer.start()
-        try:
-            diagnostic = executor.submit(_read_diagnostic, process.stderr)
-            writer = None
-            if stdin is not None:
-                assert process.stdin is not None
-                writer = executor.submit(_write_input, process.stdin, stdin)
-            remaining = limit
-            while chunk := process.stdout.read(min(remaining + 1, 65536)):
-                if len(chunk) > remaining:
-                    raise CollectError(f"{label} exceeds the transfer limit")
-                destination.write(chunk)
-                remaining -= len(chunk)
-            code = process.wait()
-            stderr = diagnostic.result()
-            if timed_out.is_set():
-                raise subprocess.TimeoutExpired(command, timeout)
-            if writer is not None:
-                writer.result()
-            return code, stderr
-        finally:
-            timer.cancel()
-            kill()
-            process.stdout.close()
+    try:
+        return _run.receive_bytes(command, environment, destination, limit=limit, timeout=timeout, label=label, stdin=stdin)
+    except _run.TransferLimitError as error:
+        raise CollectError(str(error)) from None
 
 
 class Launch(TypedDict):
@@ -151,6 +101,7 @@ class Launch(TypedDict):
     ref: str | None
     fingerprint: list[str | None]
     attachment_directory: NotRequired[str]
+    review_git_dir: NotRequired[str]
 
 
 def local_run_base(home: Path) -> Path:
@@ -193,7 +144,7 @@ def pack_objects(target: _target_git.Target, path: Path) -> None:
 
 
 def pack(home: Path, archive: IO[bytes], brief: Path, objects: Path, *, inbox: Path | None = None, launch: Path | None = None) -> None:
-    files = {"brief.md": brief, INPUT_PACK: objects}
+    files = {INPUT_BRIEF: brief, INPUT_PACK: objects}
     if launch is not None:
         files["launch.json"] = launch
     with tarfile.open(fileobj=archive, mode="w") as outgoing:
@@ -215,16 +166,27 @@ def input_archive(home: Path, request: Mapping[str, str], launch: Launch) -> Ite
         raise DispatchError(_home.link_refusal(root))
     target = _target_git.Target(Path(request["worktree"]), launch["commit"], launch["ref"])
     brief = Path(request["brief"])
-    if not _home.owner_path_safe(brief, target.worktree):
+    file_root = Path(request["repo"]) if "review_git_dir" in launch else target.worktree
+    if not _home.owner_path_safe(brief, file_root):
         raise DispatchError(_home.link_refusal(brief))
     with tempfile.TemporaryDirectory(dir=root, prefix="input-") as scratch:
-        spec = Path(scratch) / "launch.json"
+        directory = Path(scratch)
+        staged_brief = directory / INPUT_BRIEF
+        report_path = f"out/{RESULT_REPORTS[0]}"
+        header = (
+            "## Member report\n\n"
+            f"Write the report to `../{report_path}` from the root of the private checkout. "
+            f"This is the `{report_path}` file beside the staged brief named by `LEGION_TASK`. "
+            "This destination takes precedence over any report path in the task below.\n\n---\n\n"
+        )
+        staged_brief.write_bytes((build_member_pack(request["tool"]) + "\n---\n\n").encode() + header.encode() + brief.read_bytes())
+        spec = directory / "launch.json"
         spec.write_text(json.dumps({"args": launch["args"], "stdin": launch["stdin"], "mode": request["mode"], "author": _target_git.author(target)}), encoding="utf-8")
-        objects = Path(scratch) / INPUT_PACK
+        objects = directory / INPUT_PACK
         pack_objects(target, objects)
         inbox = _attachments.inbox_path(home, launch.get("attachment_directory"))
         with tempfile.TemporaryFile(dir=scratch) as archive:
-            pack(home, archive, brief, objects, inbox=inbox, launch=spec)
+            pack(home, archive, staged_brief, objects, inbox=inbox, launch=spec)
             yield archive
 
 
@@ -410,7 +372,6 @@ def _clear_publication(staged: Path, root: Path) -> None:
 def publish_file(source: Path, destination: Path, *, root: Path, id: str | None = None) -> None:
     if not _home.owner_path_safe(destination, root):
         raise DispatchError(_home.link_refusal(destination))
-    data = source.read_bytes()
     key = hashlib.sha256(os.fsencode(f"{id or ''}/{os.path.normcase(destination.name)}")).hexdigest()[:24]
     folder = destination.parent / f".publish-{key}"
     staged = folder / "file"
@@ -418,8 +379,8 @@ def publish_file(source: Path, destination: Path, *, root: Path, id: str | None 
     if not destination.exists():
         folder.mkdir(mode=0o700)
         try:
-            with staged.open("xb") as outgoing:
-                outgoing.write(data)
+            with source.open("rb") as incoming, staged.open("xb") as outgoing:
+                shutil.copyfileobj(incoming, outgoing)
                 outgoing.flush()
                 os.fsync(outgoing.fileno())
             try:
@@ -435,14 +396,15 @@ def publish_file(source: Path, destination: Path, *, root: Path, id: str | None 
         finally:
             _clear_publication(staged, root)
     if _home.owner_path_safe(destination, root) and destination.is_file():
-        with destination.open("rb") as existing:
-            if existing.read(len(data) + 1) == data:
+        with source.open("rb") as incoming, destination.open("rb") as existing:
+            chunks = iter(partial(incoming.read, 65536), b"")
+            if all(existing.read(len(chunk)) == chunk for chunk in chunks) and not existing.read(1):
                 return
     retry = f", then legion collect {id}" if id is not None else ""
     raise DispatchError(f"{destination} already exists with other content; move it aside{retry}.")
 
 
-def import_checked(target: _target_git.Target, bundle: Path, *, stop_requested: Callable[[], bool] | None = None) -> str | None:
+def import_checked(target: _target_git.Target, bundle: Path, *, stop_requested: Callable[[], bool] | None = None, keep_as: str | None = None) -> str | None:
     # The bundle is a regular file in the private directory from read_result.
     if target.ref is None:
         raise DispatchError("reviews do not accept Git results")
@@ -454,7 +416,7 @@ def import_checked(target: _target_git.Target, bundle: Path, *, stop_requested: 
             shutil.copyfile(bundle, staged)
         except OSError:
             raise DispatchError("result needs a bounded regular Git bundle") from None
-        return _target_git.import_result(target, exchange, stop_requested=stop_requested)
+        return _target_git.import_result(target, exchange, stop_requested=stop_requested, keep_as=keep_as)
 
 
 @dataclass(frozen=True)
@@ -548,12 +510,16 @@ def settle(
             with read_result(directory, archive, require_manifest=True) as result:
                 outcome = _read_outcome(result)
                 worktree = Path(request["worktree"])
-                result.publish_outputs(worktree, report=request["report"], fallback=request["fallback"], stdout=request["stdout"], streams=streams, id=id)
+                file_root = Path(request["repo"]) if "review_git_dir" in launch else worktree
+                result.publish_outputs(file_root, report=request["report"], fallback=request["fallback"], stdout=request["stdout"], streams=streams, id=id)
                 stopped = row["state"] == "stopped" or stop_requested()
                 bundle = result.folder / RESULT_BUNDLE
-                if outcome.succeeded and not stopped and row["mode"] == "build" and bundle.is_file():
-                    tip = import_checked(_target_git.Target(worktree, launch["commit"], launch["ref"]), bundle, stop_requested=stop_requested)
-                    stopped = tip is None
+                if row["mode"] == "build" and bundle.is_file():
+                    if outcome.succeeded and not stopped:
+                        tip = import_checked(_target_git.Target(worktree, launch["commit"], launch["ref"]), bundle, stop_requested=stop_requested, keep_as=id)
+                        stopped = tip is None
+                    if stopped or not outcome.succeeded:
+                        publish_file(bundle, _journal.unimported_bundle(Path(request["report"]), id), root=worktree, id=id)
                 if not record(outcome, stopped):
                     raise DispatchError(f"dispatch {id} changed during collection")
         recorded = _journal.get(home, id)

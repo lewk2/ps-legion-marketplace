@@ -10,14 +10,18 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 import pytest
+from fake_log import append_json_line
 
 if sys.platform == "win32":
     from distlib.scripts import ScriptMaker
 
 WORD = re.compile(r"[A-Za-z0-9][A-Za-z0-9._-]*")
+SYSTEM: Literal["windows", "linux", "macos"] = "windows" if sys.platform == "win32" else "macos" if sys.platform == "darwin" else "linux"
+PROGRAMS = {r".local\bin\legion.exe", ".local/bin/legion"}
+NATIVE_PROGRAM = r".local\bin\legion.exe" if SYSTEM == "windows" else ".local/bin/legion"
 FIXED = [
     "BatchMode=yes",
     "StrictHostKeyChecking=yes",
@@ -46,21 +50,33 @@ REJECTED = 2
 FAILURE_LOG = "failure.txt"
 
 
-def sshd_environment(home: Path, bin: Path) -> dict[str, str]:
+def seed_worker_identity(home: Path) -> str:
+    identity = "1" * 32
+    path = home / ".legion/run/remote/identity"
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    with path.open("xb") as file:
+        file.write(f"{identity}\n".encode("ascii"))
+    if sys.platform != "win32":
+        path.chmod(0o600)
+    return identity
+
+
+def sshd_environment(home: Path, bin: Path, system_temp: str) -> dict[str, str]:
     # The environment of a login shell on the worker: nothing from the caller.
     extra = bin.parent / "path.txt"
     paths = [str(bin), *(extra.read_text(encoding="utf-8").splitlines() if extra.exists() else [])]
     if sys.platform == "win32":
         system = os.environ["SYSTEMROOT"]
-        return {"PATH": os.pathsep.join([*paths, rf"{system}\System32", system]), "USERPROFILE": str(home), "SYSTEMROOT": system, "TEMP": str(home), "TMP": str(home)}
-    return {"PATH": os.pathsep.join([*paths, "/usr/bin", "/bin"]), "HOME": str(home), "TMPDIR": str(home)}
+        windows_paths = [rf"{system}\System32", rf"{system}\System32\WindowsPowerShell\v1.0", system]
+        return {"PATH": os.pathsep.join([*paths, *windows_paths]), "USERPROFILE": str(home), "SYSTEMROOT": system, "TEMP": system_temp, "TMP": system_temp}
+    return {"PATH": os.pathsep.join([*paths, "/usr/bin", "/bin"]), "HOME": str(home), "TMPDIR": system_temp}
 
 
-def run_line(words: list[str], home: Path, bin: Path, *, drop_reply: bool) -> int:
+def run_line(words: list[str], home: Path, env: dict[str, str], *, drop_reply: bool) -> int:
     line = " ".join(words)
     shell = ["cmd", "/c", line] if sys.platform == "win32" else ["/bin/sh", "-c", line]
     # Inherit the pipes so the child can answer a probe before the host closes its input.
-    return subprocess.run(shell, stdout=subprocess.DEVNULL if drop_reply else None, env=sshd_environment(home, bin), cwd=home, check=False).returncode
+    return subprocess.run(shell, stdout=subprocess.DEVNULL if drop_reply else None, env=env, cwd=home, check=False).returncode
 
 
 def windows_executable(target: Path, command: list[str]) -> None:
@@ -80,11 +96,9 @@ def expected_options(interactive: bool) -> list[str]:
 
 
 def effective_config(state: Path, alias: str, options: list[str]) -> list[str]:
-    # The lines ssh -G prints: the config with the command-line options on top. A marker makes the fake ignore them.
+    # The lines ssh -G prints: the config with the command-line options on top.
     config = state / "config" / f"{alias}.txt"
     lines = [*BASE_CONFIG, *(config.read_text(encoding="utf-8").splitlines() if config.exists() else [])]
-    if (state / "ignore-overrides").exists():
-        return lines
     given = {name.lower(): value.lower() for name, value in (option.split("=", 1) for option in options[1::2])}
     lines = [line for line in lines if line.split(" ", 1)[0].lower() not in given]
     if given.get("clearallforwardings") == "yes":
@@ -105,8 +119,7 @@ def reject(state: Path, message: str) -> int:
 
 
 def main(state: Path, args: list[str]) -> int:
-    with (state / "calls.jsonl").open("a", encoding="utf-8") as log:
-        print(json.dumps({"argv": args, "env": dict(os.environ)}), file=log)
+    append_json_line(state / "calls.jsonl", {"argv": args, "env": dict(os.environ)})
     separator = args.index("--")
     if args[0] == "-G":
         if args[1:separator] != expected_options(False):
@@ -117,25 +130,33 @@ def main(state: Path, args: list[str]) -> int:
     if args[:separator] != expected_options(interactive):
         return reject(state, "fake ssh: unexpected options")
     alias, *words = args[separator + 1 :]
-    # `legion _remote` are the two fixed words; the alias, the verb and every operand are plain words.
-    if words[:2] != ["legion", "_remote"] or not all(WORD.fullmatch(word) for word in [alias, *words[2:]]):
-        return reject(state, "fake ssh: operand is not a plain word")
-    verb = words[2]
     if (state / f"untrusted-{alias}").exists():
         print("Host key verification failed.", file=sys.stderr)
         return 255
     if (state / f"down-{alias}").exists():
         print(f"ssh: connect to host {alias} port 22: Connection refused", file=sys.stderr)
         return 255
+    if words == [r"""printf 'legion-os %s\n' "$(uname -s)"; git --version"""]:
+        if SYSTEM == "windows":
+            return 1
+        print("legion-os Darwin" if SYSTEM == "macos" else "legion-os Linux")
+        print("git version 2.43.0")
+        return 0
+    home = state / "workers" / alias / "home"
+    if words[:4] == ["powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand"] and SYSTEM == "windows":
+        return run_line(words, home, sshd_environment(home, home.parent / "bin", (state / "system-temp").read_text(encoding="utf-8")), drop_reply=False)
+    if len(words) < 3 or words[0] not in PROGRAMS or words[1] != "_remote" or not all(WORD.fullmatch(word) for word in [alias, *words[2:]]):
+        return reject(state, "fake ssh: operand is not a plain word")
+    verb = words[2]
     if (state / f"drop-request-{verb}").exists():
         return 255
     extra = state / f"stderr-{alias}.txt"
     if extra.exists():
         sys.stderr.write(extra.read_text(encoding="utf-8"))
         sys.stderr.flush()
-    home = state / "workers" / alias / "home"
+    env = sshd_environment(home, home.parent / "bin", (state / "system-temp").read_text(encoding="utf-8"))
     drop_reply = (state / f"drop-reply-{verb}").exists()
-    code = run_line(words, home, state / "workers" / alias / "bin", drop_reply=drop_reply)
+    code = run_line([NATIVE_PROGRAM, *words[1:]], home, env, drop_reply=drop_reply)
     if drop_reply:
         return 255
     if verb == "result" and (extra_size := state / "extra-result-bytes").exists():
@@ -154,6 +175,8 @@ class Workers:
         self.failure_log = self.state / FAILURE_LOG
         self.bin = folder / "ssh-bin"
         (self.state / "config").mkdir(parents=True)
+        # Legion's SSH environment omits temp variables, so save the host temp path for the fake login.
+        (self.state / "system-temp").write_text(tempfile.gettempdir(), encoding="utf-8")
         self.bin.mkdir()
         command = [sys.executable, str(Path(__file__)), str(self.state)]
         if sys.platform == "win32":
@@ -167,6 +190,7 @@ from pathlib import Path
 
 try:
     sys.argv[1:1] = [{command[2]!r}]
+    sys.path.insert(0, str(Path({command[1]!r}).parent))
     runpy.run_path({command[1]!r}, run_name="__main__")
 except Exception:
     Path({str(self.failure_log)!r}).write_text(traceback.format_exc(), encoding="utf-8")
@@ -181,7 +205,7 @@ except Exception:
             shim.chmod(shim.stat().st_mode | stat.S_IXUSR)
 
     def add(self, alias: str, *, config: tuple[str, ...] = (), legion: str | None = ECHO_LEGION, path: tuple[Path, ...] = ()) -> Path:
-        # The worker's `legion` runs this Python script with the verb and operands; None leaves it off the PATH.
+        # The fixed worker program runs this script with the verb and operands. None leaves it absent.
         folder = self.state / "workers" / alias
         (folder / "home").mkdir(parents=True)
         (folder / "bin").mkdir()
@@ -190,13 +214,15 @@ except Exception:
         if config:
             self.configure(alias, *config)
         if legion is not None:
+            bin_dir = folder / "home/.local/bin"
+            bin_dir.mkdir(parents=True)
             script = folder / "legion.py"
             script.write_text(legion, encoding="utf-8")
             argv = [sys.executable, str(script)]
             if sys.platform == "win32":
-                (folder / "bin" / "legion.cmd").write_text("@echo off\r\n" + subprocess.list2cmdline(argv) + " %*\r\nexit /b %ERRORLEVEL%\r\n", encoding="utf-8")
+                windows_executable(bin_dir / "legion.exe", argv)
             else:
-                program = folder / "bin" / "legion"
+                program = bin_dir / "legion"
                 program.write_text(f'#!/bin/sh\nexec {shlex.join(argv)} "$@"\n', encoding="utf-8")
                 program.chmod(program.stat().st_mode | stat.S_IXUSR)
         return folder / "home"

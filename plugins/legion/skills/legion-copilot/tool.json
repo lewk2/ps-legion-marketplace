@@ -15,8 +15,8 @@
     "update": ["plugin", "update", "legion@ps-legion-marketplace"],
     "marketplaceList": ["plugin", "marketplace", "list", "--json"],
     "marketplaceListing": {"format": "json", "nameField": "name"},
-    "list": ["plugin", "list"],
-    "listing": {"format": "lines", "rejectPattern": "not installed|disabled"}
+    "list": ["plugin", "list", "--json"],
+    "listing": {"format": "json", "idField": "name", "marketplaceField": "marketplace", "enabledField": "enabled"}
   },
   "hooks": {"hint": ""},
   "install": {

@@ -6,7 +6,6 @@ import stat
 import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +17,7 @@ from launcher_fakes import only_on_path
 from legion.services.channels import _channel
 from legion.core import _validate
 from legion.core._home import create_guardian, settings_path
+from waiting import eventually
 
 if sys.platform == "win32":
     import _winapi
@@ -95,12 +95,16 @@ def test_add_refusals_print_one_line_and_change_nothing(home: Path, capsys: pyte
 
 
 @pytest.mark.parametrize("first_kind", ["telegram", "teams"])
-def test_add_refuses_a_second_channel_across_kinds(home: Path, capsys: pytest.CaptureFixture[str], first_kind: str) -> None:
+def test_add_allows_one_channel_per_kind(home: Path, capsys: pytest.CaptureFixture[str], first_kind: str) -> None:
     path = settings_path(home)
     settings = json.loads(path.read_text(encoding="utf-8"))
     settings["channels"] = [{"id": "first", "kind": first_kind, "target": "123", "guardian": "keeper"}]
     path.write_text(json.dumps(settings), encoding="utf-8")
     before = path.read_bytes()
+    if first_kind == "teams":
+        assert legion(home, *add_words(channel_id="second")) == 0
+        assert [(row["id"], row["kind"]) for row in saved_channels(home)] == [("first", "teams"), ("second", "telegram")]
+        return
     assert legion(home, *add_words(channel_id="second")) == 1
     assert capsys.readouterr().err.splitlines() == [f"channel 'second': Guardian keeper already owns {first_kind} channel 'first'; remove it first"]
     assert path.read_bytes() == before
@@ -157,13 +161,14 @@ def test_remove_repairs_a_stale_binding_and_keeps_others(home: Path) -> None:
 
 
 def wait_for_file(path: Path, child: subprocess.Popen[str]) -> None:
-    deadline = time.monotonic() + 15
-    while not path.is_file():
+    def marker_written() -> bool:
+        if path.is_file():
+            return True
         if child.poll() is not None:
             pytest.fail(f"Child exited before creating {path.name}: {child.communicate(timeout=2)}")
-        if time.monotonic() >= deadline:
-            pytest.fail(f"Child did not create {path.name}")
-        time.sleep(0.05)
+        return False
+
+    eventually(marker_written, f"child to create {path.name}")
 
 
 @pytest.mark.integration

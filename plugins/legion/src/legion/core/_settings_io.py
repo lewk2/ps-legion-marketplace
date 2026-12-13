@@ -1,6 +1,6 @@
 # The one reader and writer of the owner's personalisation.json for verbs that change it.
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -28,13 +28,13 @@ def missing_settings_message(path: Path | str) -> str:
 
 
 @contextmanager
-def writer(home: Path, *, require_existing: bool = True) -> Iterator[None]:
+def writer(home: Path, *, require_existing: bool = True, wait: bool = True) -> Iterator[None]:
     try:
         path = settings_path(home).resolve()
         if require_existing and not path.is_file():
             raise SettingsError(missing_settings_message(settings_path(home)))
         path.parent.mkdir(parents=True, exist_ok=True)
-        with FileLock(str(path) + ".lock", timeout=30):
+        with FileLock(str(path) + ".lock", timeout=30 if wait else 0):
             yield
     except Timeout:
         raise SettingsError("legion settings are busy; another legion command is still running") from None
@@ -75,7 +75,7 @@ def load_or_empty(home: Path, *, references: bool = True) -> PersonalisationSett
 
 
 # Checks first, then a temp file beside the settings replaces them, so a failed write leaves the old file.
-def save_locked(home: Path, settings: PersonalisationSettings) -> None:
+def save_locked(home: Path, settings: PersonalisationSettings, *, verify: Callable[[], bool] | None = None) -> None:
     if settings.schema_uri is not None:
         settings = settings.model_copy(update={"schema_uri": SCHEMA_URL})
     issues = _validate.settings_issues(settings)
@@ -84,7 +84,7 @@ def save_locked(home: Path, settings: PersonalisationSettings) -> None:
     text = settings.model_dump_json(by_alias=True, exclude_none=True, indent=2) + "\n"
     path = settings_path(home).resolve()
     try:
-        atomic_write_bytes(path, text.encode("utf-8"), keep_mode=False)
+        atomic_write_bytes(path, text.encode("utf-8"), keep_mode=False, verify=verify)
     except AtomicWriteError as error:
         if error.replacing and getattr(error.failure, "winerror", None) in (5, 32):
             message = "legion settings are in use by another program; close it and run the command again"

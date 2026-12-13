@@ -25,6 +25,8 @@ from teams_fakes import (
     bind_launch,
 )
 
+from waiting import eventually
+
 from legion.cli import main
 from legion.core import (
     _home,
@@ -444,10 +446,7 @@ def test_claude_teams_stdio_round_trip(session: tuple[Path, Path], tmp_path: Pat
             expected_tools = peer.request("tools/list")["result"]["tools"]
             [reply] = expected_tools
             assert (reply["name"], reply["inputSchema"]) == ("reply", REPLY_SCHEMA)
-            deadline = time.monotonic() + TIMEOUT
-            while not (fixture / "ready").is_file() and time.monotonic() < deadline:
-                time.sleep(0.01)
-            assert (fixture / "ready").is_file()
+            eventually((fixture / "ready").is_file, "Teams fixture to signal readiness", timeout=TIMEOUT)
             assert _teams.receiver_status(home, "chat", LAUNCH) == (True, "ready")
             (fixture / "dm").touch()
             assert peer.receive() == notification("Hello from Teams")

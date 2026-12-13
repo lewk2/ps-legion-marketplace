@@ -18,12 +18,11 @@ from legion.core._apply import (
 )
 from legion.core._atomic_write import atomic_write_bytes
 from legion.core._run import run_command
-from legion.core._text import decode_text, encode_text
+from legion.core._text import RULES_FILE_CHOICE, decode_text, encode_text
 from legion.services.repository._lease import guard, other_holder
 from legion.services.repository._repository import (
     DEFAULT_RULES_FILES,
     EXCLUDE_LINE,
-    RULES_FILE_CHOICE,
     SHARED_IGNORE_LINES,
     ExternalEdit,
     RepositoryError,

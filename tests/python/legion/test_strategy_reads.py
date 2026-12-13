@@ -40,7 +40,8 @@ def tree(root: Path) -> dict[str, bytes]:
 
 
 def test_list_and_show_keep_ids_order_and_depth(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    seed(repo)
+    state = seed(repo)
+    write_json(state / "goals" / GOAL / "milestones" / DOCS / "milestone.json", item(DOCS, "Publish guide", "active", goalId=GOAL, stage="Tasks"))
     before = tree(repo)
     code, out, _ = command(capsys, "goals", "list", "--json")
     assert code == 0
@@ -52,6 +53,7 @@ def test_list_and_show_keep_ids_order_and_depth(repo: Path, capsys: pytest.Captu
     assert [milestone["id"] for milestone in docs["milestones"]] == [DOCS, REVIEW, POLISH]
     # Identical task numbers live under distinct milestones; every task id is listed with its parents.
     first, second = docs["milestones"][0], docs["milestones"][1]
+    assert first["stage"] == "Tasks"
     assert [t["id"] for t in first["tasks"]] == ["1", "2", "2.1", "3"]
     assert [t["id"] for t in second["tasks"]] == ["1"]
     assert {(t["goalId"], t["milestoneId"]) for t in first["tasks"]} == {(GOAL, DOCS)}
@@ -79,6 +81,7 @@ def test_list_and_show_keep_ids_order_and_depth(repo: Path, capsys: pytest.Captu
     code, out, _ = command(capsys, "goals", "show", "build", "--json")
     shown = json.loads(out)
     assert shown["goal"]["id"] == GOAL
+    assert shown["goal"]["milestones"][0]["stage"] == "Tasks"
     queues = {m["title"]: m["queue"] for m in shown["goal"]["milestones"]}
     assert queues == {"Publish guide": "current", "Review": "1", "Polish": "-"}
     tasks = {m["title"]: m["tasks"] for m in shown["goal"]["milestones"]}

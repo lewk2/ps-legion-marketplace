@@ -19,7 +19,6 @@ from legion.core._apply import Say
 from legion.core._run import CommandTimeoutError, display_command, run_command
 from legion.core._settings_models import (
     CatalogTool,
-    JsonListing,
     Plugin,
     PluginPin,
 )
@@ -87,10 +86,9 @@ def _execute(entry: CatalogTool, arguments: list[str], folder: Path, listing: bo
     return result.output
 
 
-def _listing(entry: CatalogTool, folder: Path, kind: str, target: UpdateTarget | None) -> str:
+def _listing(entry: CatalogTool, folder: Path, kind: str, arguments: list[str], target: UpdateTarget | None) -> str:
     if not folder.is_dir():
         return ""
-    arguments = entry.plugin.marketplace_list if kind == "marketplace" else entry.plugin.list_command
     if target is None:
         return _execute(entry, arguments, folder, listing=True)
     tool, name = target.tool, target.name
@@ -106,7 +104,7 @@ def _listing(entry: CatalogTool, folder: Path, kind: str, target: UpdateTarget |
 
 
 def _marketplace_item(entry: CatalogTool, folder: Path, name: str, target: UpdateTarget | None = None) -> dict[str, object]:
-    output = _listing(entry, folder, "marketplace", target)
+    output = _listing(entry, folder, "marketplace", entry.plugin.marketplace_list, target)
     if not output:
         return {}
     try:
@@ -122,42 +120,34 @@ def _marketplace_item(entry: CatalogTool, folder: Path, name: str, target: Updat
         raise PluginError(f"{entry.id} marketplace listing returned invalid JSON") from error
 
 
-# The id is the first word of a listing row, or the second after a bullet in any spelling (the Windows console may print it as other
-# characters). A continuation line such as "from <path>" has none. tests/integration/run.py keeps an identical copy.
-def _row_id(line: str) -> str | None:
-    words = line.split()
-    if words and "@" in words[0]:
-        return words[0]
-    if len(words) > 1 and "@" in words[1] and words[0].rstrip(":") != "from":
-        return words[1]
-    return None
-
-
 def _plugin_state(entry: CatalogTool, folder: Path, plugin_id: str, target: UpdateTarget | None = None) -> tuple[bool, bool, str | None]:
-    output = _listing(entry, folder, "plugin", target)
+    name, _, marketplace = plugin_id.partition("@")
+    arguments = [word.replace("{marketplace}", marketplace) for word in entry.plugin.list_command]
+    output = _listing(entry, folder, "plugin", arguments, target)
     if not output:
         return False, False, None
     listing = entry.plugin.listing
-    if isinstance(listing, JsonListing):
-        try:
-            items = json.loads(output)
-            if not isinstance(items, list):
-                raise TypeError("expected a JSON array")
-        except (ValueError, TypeError) as error:
-            raise PluginError(f"{entry.id} plugin listing returned invalid JSON") from error
-        matches = [item for item in items if isinstance(item, dict) and item.get(listing.id_field) == plugin_id and isinstance(item.get(listing.enabled_field), bool)]
-        enabled = [item for item in matches if item[listing.enabled_field]]
-        version = next((item["version"] for item in enabled or matches if isinstance(item.get("version"), str)), None)
-        return bool(matches), bool(enabled), version
-    lines = [line for line in output.splitlines() if _row_id(line) == plugin_id and "not installed" not in line]
-    enabled = [line for line in lines if not re.search(listing.reject_pattern, line)]
-    version = None
-    for line in enabled or lines:
-        match = re.search(r"\s\(?v?(\d+\.\d+\.\d+(?:[-+][\w.+-]+)?)(?:\)|\s|$)", line)
-        if match:
-            version = match[1]
-            break
-    return bool(lines), bool(enabled), version
+    try:
+        items = json.loads(output)
+        if listing.collection_field is not None:
+            items = items[listing.collection_field]
+        if not isinstance(items, list):
+            raise TypeError("expected a JSON array")
+    except (ValueError, TypeError, KeyError) as error:
+        raise PluginError(f"{entry.id} plugin listing returned invalid JSON") from error
+    marketplace_field = listing.marketplace_field
+    wanted = name if marketplace_field else plugin_id
+    matches = [
+        item
+        for item in items
+        if isinstance(item, dict)
+        and item.get(listing.id_field) == wanted
+        and (marketplace_field is None or item.get(marketplace_field) == marketplace)
+        and isinstance(item.get(listing.enabled_field), bool)
+    ]
+    enabled = [item for item in matches if item[listing.enabled_field]]
+    version = next((item["version"] for item in enabled or matches if isinstance(item.get("version"), str)), None)
+    return bool(matches), bool(enabled), version
 
 
 def command_line(entry: CatalogTool, arguments: list[str], folder: Path) -> str:

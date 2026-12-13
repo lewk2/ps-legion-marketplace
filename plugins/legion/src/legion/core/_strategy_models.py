@@ -34,6 +34,24 @@ Revision = Annotated[int, Field(ge=1)]
 Words = Annotated[str, Field(min_length=1)]
 
 WorkStatus = Literal["planned", "active", "waiting", "paused", "done", "dropped"]
+MilestoneStage = Literal[
+    "Research",
+    "Design questions",
+    "Spec",
+    "Plan draft",
+    "Plan dry-run",
+    "Rulings",
+    "Tasks",
+    "Milestone gate",
+    "Gate fixes",
+    "Performance check",
+    "Playground",
+    "Rethink",
+    "Simplify",
+    "Judge",
+    "Reflect",
+    "Close-out",
+]
 TaskStatus = Literal["planned", "active", "waiting", "done", "dropped"]
 BacklogStatus = Literal["open", "planned"]
 
@@ -80,6 +98,7 @@ class _ItemWithExternal(_Item):
 class Milestone(_ItemWithExternal):
     id: TimestampId
     status: WorkStatus
+    stage: Optional[MilestoneStage] = None
     waiting_on: Optional[Words] = None
     from_backlog: Optional[TimestampId] = None
     goal_id: TimestampId
@@ -88,6 +107,12 @@ class Milestone(_ItemWithExternal):
     task_order: Optional[list[TaskNumber]] = None
     # Show only: done, current, 1, 2 for the order after the current one, or - when not ordered.
     queue: Optional[str] = None
+
+    @model_validator(mode="after")
+    def _stage_status(self) -> "Milestone":
+        if self.stage is not None and self.status in ("planned", "done", "dropped"):
+            raise ValueError("stage is only allowed on active, waiting or paused milestones")
+        return self
 
 
 class Goal(_ItemWithExternal):

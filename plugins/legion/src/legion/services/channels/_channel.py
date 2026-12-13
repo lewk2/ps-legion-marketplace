@@ -38,11 +38,15 @@ class ChannelError(Exception):
     pass
 
 
+def descriptors() -> list[ChannelDescriptor]:
+    return load_descriptors(ChannelDescriptor, "channel.json")
+
+
 def _descriptor(kind: str) -> ChannelDescriptor:
-    matches = [descriptor for descriptor in load_descriptors(ChannelDescriptor, "channel.json") if descriptor.id == kind]
-    if not matches:
-        raise ChannelError(f"unknown channel kind '{kind}'")
-    return matches[0]
+    for descriptor in descriptors():
+        if descriptor.id == kind:
+            return descriptor
+    raise ChannelError(f"unknown channel kind '{kind}'")
 
 
 def require_agent(settings: PersonalisationSettings, account: str) -> Agent:
@@ -60,7 +64,16 @@ def bot_folder_line(channel_id: str, ready: bool, setup: str) -> str:
     return f"{channel_id:<10} bot folder: {'ready' if ready else f'missing token ({setup})'}"
 
 
-def add(home: Path, channel_id: str, kind: str, target: str, guardian: str) -> str:
+def add(
+    home: Path,
+    channel_id: str,
+    kind: str,
+    target: str,
+    guardian: str,
+    *,
+    wait: bool = True,
+    verify: Callable[[], bool] | None = None,
+) -> str:
     if not re.fullmatch(NAME_PATTERN, channel_id):
         raise ChannelError(f"id '{channel_id}' must match ^{NAME_PATTERN}$")
     if kind == "teams":
@@ -68,7 +81,7 @@ def add(home: Path, channel_id: str, kind: str, target: str, guardian: str) -> s
     path = settings_path(home)
     if not path.is_file():
         raise _settings_io.SettingsError(_settings_io.missing_settings_message(path))
-    with FileLock(guardians_lock(home)), _settings_io.writer(home):
+    with FileLock(guardians_lock(home), timeout=-1 if wait else 0), _settings_io.writer(home, wait=wait):
         settings = _settings_io.load(home)
         _descriptor(kind)
         try:
@@ -83,7 +96,7 @@ def add(home: Path, channel_id: str, kind: str, target: str, guardian: str) -> s
                 raise ChannelError(f"channel {channel_id} exists with other values; remove it first")
             return f"skip: channel {channel_id} (already done)"
         settings.channels.append(Channel.model_construct(id=channel_id, kind=kind, target=target, guardian=guardian))
-        _settings_io.save_locked(home, settings)
+        _settings_io.save_locked(home, settings, verify=verify)
         return f"added: channel {channel_id}"
 
 

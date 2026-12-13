@@ -40,7 +40,8 @@ def code_repo_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
         (path / "AGENTS.md").write_text("owner rules\n", encoding="utf-8")
         (path / ".gitignore").write_text("existing/\n", encoding="utf-8")
         git(path, "add", ".")
-        git(path, "commit", "--quiet", "-m", "Fixture")
+        # The fixtures copy .git immediately, so Git must leave no background maintenance running.
+        git(path, "-c", "gc.auto=0", "-c", "maintenance.auto=false", "commit", "--quiet", "-m", "Fixture")
     return path
 
 
@@ -67,6 +68,15 @@ def test_guardian_creation_is_exclusive(tmp_path: Path) -> None:
         _home.create_guardian(tmp_path, "my-guardian", "# Replacement\n")
     assert profile.read_bytes() == b"# My Guardian\n"
     assert not (tmp_path / ".legion/configuration").exists()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("mode", MODES)
+def test_setup_workflow_reserves_overrides_for_private_mode(repo: Path, mode: Literal["private", "shared"]) -> None:
+    setup(repo, mode)
+    root, path = (repo / ".legion", "configuration/workflow.md") if mode == "private" else (repo, ".legion/configuration/workflow.md")
+    lines = git(root, "show", f"HEAD:{path}").splitlines()
+    assert ("## Overrides" in lines) == (mode == "private")
 
 
 @pytest.mark.integration
@@ -169,7 +179,7 @@ def test_guardian_assignment_refuses_a_linked_legion_folder(repo: Path, tmp_path
 
 @pytest.mark.integration
 def test_setup_handoff_rewrite_keeps_git_diff_small(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    template_dir = Path("skills/legion-repository/references")
+    template_dir = Path("skills/legion-overseer/references")
     shutil.copytree(_repository.PLUGIN_ROOT / template_dir, tmp_path / template_dir)
     template = tmp_path / template_dir / "handoff-template.md"
     text = template.read_text(encoding="utf-8")
@@ -200,13 +210,16 @@ def test_fresh_and_repeat(repo: Path, mode: Literal["private", "shared"]) -> Non
     for name in FILES:
         assert f"created .legion/{name}" in lines
         assert (legion / name).is_file()
-    for name in ("docs/specs", "docs/plans", "temp"):
+    for name in ("docs/plans", "temp"):
         assert (legion / name).is_dir()
+    assert not (legion / "docs/specs").exists()
     workflow = (legion / "configuration/workflow.md").read_text(encoding="utf-8")
     assert "Rules file: `AGENTS.md`" in workflow
     assert "Delivery: `merge-request`" in workflow
-    assert ".legion/docs/specs" in workflow
-    assert ".legion/docs/plans" in workflow
+    assert ".legion/docs/specs" not in workflow
+    assert "- Specs:" not in workflow
+    assert "- Design:" not in workflow
+    assert "- Plans: `.legion/docs/plans`" in workflow.splitlines()
     assert "Gate:" not in workflow
     assert ("## legion orchestration" in workflow) == (mode == "private")
     assert git(owner, "log", "-1", "--format=%s") == "Set up legion orchestration"
@@ -231,7 +244,7 @@ def test_fresh_and_repeat(repo: Path, mode: Literal["private", "shared"]) -> Non
     assert snapshot(repo) == tree
     assert git(owner, "rev-parse", "HEAD") == head
     (legion / "temp/report").write_text("scratch", encoding="utf-8")
-    (legion / "docs/specs/local").write_text("spec", encoding="utf-8")
+    (legion / "docs/plans/local").write_text("plan", encoding="utf-8")
     assert git(owner, "status", "--porcelain") == ""
 
 
@@ -671,9 +684,9 @@ def test_uppercase_private_root_finds_code_repository(repo: Path) -> None:
 @pytest.mark.integration
 @pytest.mark.parametrize("name", ["handoff-template.md", "scripts-index-template.md"])
 def test_missing_required_template_refuses_before_writes(repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, name: str) -> None:
-    references = tmp_path / "skills/legion-repository/references"
+    references = tmp_path / "skills/legion-overseer/references"
     references.mkdir(parents=True)
-    source = _repository.PLUGIN_ROOT / "skills/legion-repository/references"
+    source = _repository.PLUGIN_ROOT / "skills/legion-overseer/references"
     for item in source.iterdir():
         if item.is_file() and item.name != name:
             shutil.copy2(item, references / item.name)
@@ -687,8 +700,8 @@ def test_missing_required_template_refuses_before_writes(repo: Path, monkeypatch
 
 @pytest.mark.integration
 def test_malformed_index_template_refuses_before_writes(repo: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    references = tmp_path / "skills/legion-repository/references"
-    shutil.copytree(_repository.PLUGIN_ROOT / "skills/legion-repository/references", references)
+    references = tmp_path / "skills/legion-overseer/references"
+    shutil.copytree(_repository.PLUGIN_ROOT / "skills/legion-overseer/references", references)
     (references / "scripts-index-template.md").write_text("# Missing gate row\n", encoding="utf-8")
     monkeypatch.setattr(_repository, "PLUGIN_ROOT", tmp_path)
     with pytest.raises(RuntimeError, match=r"scripts-index-template\.md"):

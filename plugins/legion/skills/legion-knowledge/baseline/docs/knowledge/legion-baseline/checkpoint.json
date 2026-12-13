@@ -1,12 +1,12 @@
 {
   "audience": "public",
-  "checkpoint_id": "sha256:b7361cd38ce3e7778a859609bbb48f97cfb8b3a13023ead8cf5eac9618bfb48d",
+  "checkpoint_id": "sha256:f87eced8e7244bf8f57891f4b870ca64cb07a18ab2e0d27ee63d11d3a4446315",
   "coverage": {
-    "knowledge_word_count": 8715,
+    "knowledge_word_count": 10744,
     "minimum_retention_ratio": 0.2,
     "mode": "comprehensive",
     "omissions": [],
-    "retention_ratio": 0.8601,
+    "retention_ratio": 0.8854,
     "section_map": [
       {
         "section": "How the work fits together",
@@ -90,9 +90,15 @@
         "sources": [
           "legion-baseline:docs/knowledge-sources/legion-baseline/methods/constructive-dissent.md"
         ]
+      },
+      {
+        "section": "System Coherence",
+        "sources": [
+          "legion-baseline:docs/knowledge-sources/legion-baseline/methods/system-coherence.md"
+        ]
       }
     ],
-    "source_word_count": 10133
+    "source_word_count": 12134
   },
   "created_at": "2026-11-29T18:07:00Z",
   "exclusions": [
@@ -106,11 +112,11 @@
     },
     {
       "path": "project-knowledge.md",
-      "sha256": "46cd17089df295d7e4a3fb6be3a3070577ba7946236dc6db7c206aae3b3627a2"
+      "sha256": "aa4e619a27f700e05cf63eeb9cd287817f935284588b5b5a3aba741881a594e2"
     },
     {
       "path": "sources.md",
-      "sha256": "02ff042dfd24f979a8d724627762f6240b362a7871a85b513b5c5973365e6917"
+      "sha256": "f31aa6c504bb7481adcc103ff99ee7aba2af6097bbc86593bd3aaa6f3b98c2ef"
     }
   ],
   "gaps": [
@@ -245,9 +251,9 @@
       "path": "docs/knowledge-sources/legion-baseline/methods/index.md",
       "reason": "Names each method and when it applies so planning only opens relevant methods.",
       "reuse": "Public method index reproduced verbatim.",
-      "sha256": "6f4b512e1ddb75381c9208977e53b815d63bbc8d89c8d3476cb1d5403c77c79a",
+      "sha256": "363da604c70a0f64a51b2aeb8ea1ba074c3c6ef73f12422ced46d5b83ddc5fbc",
       "wiki": "legion-baseline",
-      "words": 95
+      "words": 136
     },
     {
       "access": "public",
@@ -270,6 +276,17 @@
       "sha256": "9a3b2c02cddce996b78e86d606c00432562fb5aa7d750b8101760f39521de9aa",
       "wiki": "legion-baseline",
       "words": 1325
+    },
+    {
+      "access": "public",
+      "confidence": "high",
+      "id": "lb-method-system-coherence",
+      "path": "docs/knowledge-sources/legion-baseline/methods/system-coherence.md",
+      "reason": "Carries System Coherence in full.",
+      "reuse": "Public method reproduced verbatim.",
+      "sha256": "9bd2953630865da3a2ed9a65977772835b056d30b142a710c2bf34e5f9dd0ab1",
+      "wiki": "legion-baseline",
+      "words": 1960
     },
     {
       "access": "public",
@@ -311,7 +328,7 @@
       "path": "docs/knowledge-sources/legion-baseline/lb-retry-safely.md",
       "reason": "Covers retries after interrupted writes.",
       "reuse": "Public guidance with evidence linked in the lesson.",
-      "sha256": "52dcc14f3b14587f524f536c1d2249369546d1434ffc53af9dfda5ec560befde",
+      "sha256": "78f54d2181061b08d466e7c818f62e7c689780f92acb4cee559358e78b17dd8f",
       "wiki": "legion-baseline",
       "words": 97
     },

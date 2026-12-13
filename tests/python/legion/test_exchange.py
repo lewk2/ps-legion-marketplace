@@ -3,10 +3,10 @@ import hashlib
 import io
 import json
 import os
+import stat
 import sys
 import tarfile
 import threading
-import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -15,15 +15,23 @@ from typing import IO
 
 import pytest
 from dispatch_fakes import reserve
+from lease_fakes import write_lease
 from test_target_git import commit_result, git, stage
 from test_target_git import worktree as worktree_fixture
 
 from legion.core import _exchange_archive, _stop_event
+from legion.core._home import repository_notes_path
+from legion.core._pack import build_member_pack
+from legion.services.dispatch._target_git import capture
+from legion.core._launch_record import LAUNCH_ID
+from legion.services.repository import _repository as repository
 from legion.services.dispatch import (
     _attachments,
     _exchange,
     _journal,
+    collect,
 )
+from waiting import eventually
 
 OUTCOME = {"exit": 0, "stopped": False, "session": None, "hit": None, "ended": "2026-01-01T00:00:00Z"}
 worktree = worktree_fixture
@@ -42,6 +50,36 @@ def result_archive(**files: bytes) -> bytes:
 def sealed_result(**artifacts: bytes) -> bytes:
     manifest = {name: {"size": len(content), "sha256": hashlib.sha256(content).hexdigest()} for name, content in artifacts.items()}
     return result_archive(**artifacts, **{"result.json": json.dumps({**OUTCOME, "artifacts": manifest}).encode()})
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows read-only attribute")
+def test_collect_removes_a_local_run_with_a_read_only_directory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    id, token, session = "task-1", "a" * 32, "13131313-1313-1313-1313-131313131313"
+    write_lease(tmp_path / "repo", launchId="b" * 32, session=session)
+    monkeypatch.setenv(LAUNCH_ID, "b" * 32)
+    output = tmp_path / "wt/.legion/temp"
+    output.mkdir(parents=True)
+    assert reserve(tmp_path, id, launch={"worker": "local", "run_token": token, "remote": "pending"}, streams=_exchange.stream_destinations(str(output / "report.md.log")))
+    assert _journal.claim(tmp_path, id, os.getpid(), 1)
+
+    run = _exchange.local_run_base(tmp_path) / token
+    result = run / "result"
+    result.mkdir(parents=True)
+    report = result / "report.md"
+    content = b"sealed report"
+    report.write_bytes(content)
+    artifacts = {"report.md": {"size": len(content), "sha256": hashlib.sha256(content).hexdigest()}}
+    (result / "result.json").write_text(json.dumps({**OUTCOME, "artifacts": artifacts}), encoding="utf-8")
+    try:
+        report.chmod(stat.S_IREAD)
+        result.chmod(stat.S_IREAD)
+        assert collect(tmp_path, id, codex_thread=session) == f"collected: dispatch {id}"
+        assert (output / "report.md").read_bytes() == content
+        assert not run.exists()
+    finally:
+        for path in (result, report):
+            if path.exists():
+                path.chmod(stat.S_IREAD | stat.S_IWRITE)
 
 
 def test_read_result_checks_artifact_hash_and_clears_its_private_folder(tmp_path: Path) -> None:
@@ -327,10 +365,7 @@ def test_send_archive_stops_a_stalled_receiver(tmp_path: Path, transfer: tuple[P
     marker.parent.mkdir(parents=True)
 
     def stop_after_launch() -> None:
-        deadline = time.monotonic() + 5
-        while not started.exists() and time.monotonic() < deadline:
-            time.sleep(0.025)
-        assert started.exists()
+        eventually(started.exists, "exchange transport startup")
         marker.touch()
 
     with ThreadPoolExecutor(max_workers=1) as executor, source.open("rb") as archive:
@@ -370,3 +405,41 @@ def test_send_archive_renews_idle_and_allows_finish(tmp_path: Path, transfer: tu
         _exchange.send_archive(tmp_path, [*command, "4", "0.6", "2"], archive, environment=os.environ, label="fixture input", idle_seconds=1.5, finish_seconds=5)
     assert (tmp_path / "read-all").exists()
     assert capsys.readouterr().err.startswith("Sending fixture input...\n")
+
+
+def test_staged_brief_starts_with_the_member_pack_and_no_owner_text(worktree: Path, tmp_path: Path) -> None:
+    home = tmp_path / "home"
+    notes = home / ".legion/configuration/notes.md"
+    notes.parent.mkdir(parents=True)
+    (home / ".legion/run").mkdir()
+    (worktree / "AGENTS.md").write_text("Team rules\n", encoding="utf-8")
+    git(worktree, "add", "AGENTS.md")
+    git(worktree, "commit", "-qm", "rules")
+    repository.setup(worktree, "shared", None, "AGENTS.md")
+    personal = repository_notes_path(home, worktree)
+    personal.parent.mkdir(parents=True)
+    personal.write_text("## Overrides\nPersonal override marker\n## For every agent\nPersonal habit marker\n", encoding="utf-8")
+    notes.write_text(f"## Overrides\nGlobal override marker in {home}\n## For every agent\nGlobal habit marker\n", encoding="utf-8")
+    workflow = worktree / ".legion/configuration/workflow.md"
+    workflow.write_text(workflow.read_text(encoding="utf-8") + "\n## Task\nWorkflow marker\n", encoding="utf-8")
+    git(worktree, "commit", "-aqm", "workflow")
+    brief = worktree / ".legion/temp/task.md"
+    brief.parent.mkdir(parents=True, exist_ok=True)
+    brief.write_text("# The task\n", encoding="utf-8")
+    request = {"repo": str(worktree), "worktree": str(worktree), "brief": str(brief), "mode": "build", "tool": "claude"}
+    launch: _exchange.Launch = {"launch_id": "x", "args": [], "stdin": False, "commit": capture(worktree).commit, "ref": None, "fingerprint": []}
+
+    with _exchange.input_archive(home, request, launch) as archive:
+        with tarfile.open(fileobj=archive) as opened:
+            assert opened.getnames() == ["brief.md", "input.pack", "launch.json"]
+        archive.seek(0)
+        received = tmp_path / "received"
+        received.mkdir()
+        _exchange_archive.unpack_input(received, archive, launch=True)
+    text = (received / "brief.md").read_text(encoding="utf-8")
+
+    assert text.startswith(build_member_pack("claude"))
+    assert text.index("## Member report") < text.index("# The task")
+    markers = ("Personal override marker", "Personal habit marker", "Global override marker", "Global habit marker", "Workflow marker", "Team rules")
+    assert all(marker not in text for marker in markers)
+    assert all(path not in text for path in (str(home), home.as_posix(), str(worktree), worktree.as_posix()))

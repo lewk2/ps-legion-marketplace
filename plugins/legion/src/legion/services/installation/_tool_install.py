@@ -186,18 +186,19 @@ def _file_hash(path: Path) -> str:
 
 
 class ToolInstaller:
-    def __init__(self, home: Path, platform: str, yes: bool, say: Callable[[str], None]) -> None:
+    def __init__(self, home: Path, platform: str, yes: bool, say: Callable[[str], None], *, unattended: bool = False) -> None:
         self.home = home
         self.platform = platform
         self.yes = yes
         self.say = say
+        self.unattended = unattended
 
     def root(self, tool: str) -> Path:
         return self.home / ".legion" / "tools" / tool
 
     def execute(self, command: list[str], *, interactive: bool = True) -> int:
         executable = shutil.which(command[0]) or command[0]
-        if sys.platform == "win32" and not interactive:
+        if self.unattended or (sys.platform == "win32" and not interactive):
             # Relay unattended installer progress without opening a console.
             return run_command(executable, command[1:], progress=self.say).exit_code
         return subprocess.run([executable, *command[1:]], check=False).returncode
@@ -299,6 +300,8 @@ class ToolInstaller:
                     # Windows PowerShell 5.1 is on every Windows; the owner needs no PowerShell 7 for a vendor script.
                     "script": ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(file)],
                 }
+                if self.unattended and download.kind == "script":
+                    commands["script"].insert(2, "-NonInteractive")
                 code = self.execute(commands[download.kind] + download.arguments, interactive=False)
                 if code not in INSTALLER_SUCCESS_CODES:
                     raise ToolInstallError(f"{tool} installation command exited {code}")
@@ -310,23 +313,24 @@ class ToolInstaller:
             raise ToolInstallError(f"{tool} installation command exited {code}")
 
     # Returns the exit code: 0 done, 2 when the owner must choose a Windows method. Other failures raise ToolInstallError.
-    def install(self, tool: str, method: Optional[str] = None) -> int:
+    # An installed tool is skipped unless reinstall is set, which runs its official recipe again (Windows: the vendor download).
+    def install(self, tool: str, method: Optional[str] = None, *, reinstall: bool = False) -> int:
         recipe = find_recipe(tool)
         if method and self.platform != "windows":
             raise ToolInstallError("--method is Windows only")
         version = installed_version(recipe)
-        if version is not None:
+        if version is not None and not reinstall:
             self.say(f"skip: {tool} already installed ({version}) (already done)" if self.yes else f"{tool}: installed {version}")
             return 0
         if self.platform == "windows":
-            return self.install_on_windows(tool, recipe, method)
+            return self.install_on_windows(tool, recipe, method or ("zip" if reinstall else None), reinstall)
         return self.install_with_commands(tool, recipe)
 
-    def install_on_windows(self, tool: str, recipe: InstallRecipe, method: Optional[str]) -> int:
+    def install_on_windows(self, tool: str, recipe: InstallRecipe, method: Optional[str], reinstall: bool = False) -> int:
         windows = _windows(recipe)
         root = full_path(self.root(tool))
         portable = portable_command(recipe, root)
-        if portable is not None and portable.is_file():
+        if portable is not None and portable.is_file() and not reinstall:
             if self.yes:
                 self.install_zip(tool, recipe, None, portable.parent.relative_to(root).as_posix())
             self.say(f"skip: {tool} already installed (portable) (already done)")

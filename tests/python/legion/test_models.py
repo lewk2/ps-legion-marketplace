@@ -143,7 +143,7 @@ def test_download_rules_follow_kind_and_resolver(change: dict[str, JsonValue], m
     ("pointer", "value"),
     [
         (("install", "windows", "download", "zip", "assetPattern"), "("),
-        (("plugin", "listing", "rejectPattern"), "["),
+        (("plugin", "listing", "marketplaceField"), ""),
         (("allowRules",), ["x", "x"]),
         (("plugin", "defaultConfigDir"), "/abs"),
         (("plugin", "listingEnv"), {"lower": "1"}),

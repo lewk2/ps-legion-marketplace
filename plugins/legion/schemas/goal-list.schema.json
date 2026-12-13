@@ -210,6 +210,35 @@
           ],
           "type": "string"
         },
+        "stage": {
+          "anyOf": [
+            {
+              "enum": [
+                "Research",
+                "Design questions",
+                "Spec",
+                "Plan draft",
+                "Plan dry-run",
+                "Rulings",
+                "Tasks",
+                "Milestone gate",
+                "Gate fixes",
+                "Performance check",
+                "Playground",
+                "Rethink",
+                "Simplify",
+                "Judge",
+                "Reflect",
+                "Close-out"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "waitingOn": {
           "anyOf": [
             {

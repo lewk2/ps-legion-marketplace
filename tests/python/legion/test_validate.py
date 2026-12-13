@@ -42,11 +42,14 @@ def test_old_rows_give_the_line_first_and_keep_schema_issues() -> None:
     assert _validate.validate_text("personalisation", '{"schemaVersion":1,"agents":[],"channels":[]}') == []
 
 
+@pytest.mark.parametrize("first_kind", ["telegram", "teams"])
 @pytest.mark.parametrize("second_kind", ["telegram", "teams"])
-def test_one_channel_per_guardian_across_kinds(second_kind: str) -> None:
-    row = {"kind": "telegram", "target": "1", "guardian": "keeper"}
+def test_one_channel_per_guardian_per_kind(first_kind: str, second_kind: str) -> None:
+    row = {"kind": first_kind, "target": "1", "guardian": "keeper"}
     data = {"schemaVersion": 1, "agents": [], "channels": [row | {"id": "first"}, row | {"id": "second", "kind": second_kind}]}
-    assert _validate.validate_text("personalisation", json.dumps(data)) == ["channel 'second': Guardian keeper already owns telegram channel 'first'; remove it first"]
+    assert _validate.validate_text("personalisation", json.dumps(data)) == (
+        [f"channel 'second': Guardian keeper already owns {first_kind} channel 'first'; remove it first"] if first_kind == second_kind else []
+    )
 
 
 def write_bom_crlf(path: Path) -> Path:

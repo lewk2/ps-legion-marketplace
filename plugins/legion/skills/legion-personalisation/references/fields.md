@@ -1,6 +1,6 @@
 # Settings fields
 
-Save preferences using the [shared memory rule](../SKILL.md#identity-and-hard-rules). Personal, cross-repository preferences belong in `~/.legion/configuration/notes.md`. Read notes before selecting accounts, dispatching, communicating or knowledge work. Follow stated models, exclusions, account purposes, reviewer and worker order, careful-use choices and paid-use approval. Pass a model only as [model tiers](../../legion-overseer/references/task-loop.md#model-tiers) allow. Save new owner preferences as plain sentences when stated. Re-read after edits. Current owner instructions win. Scripts never parse notes.
+Save preferences using the [shared memory rule](../SKILL.md#identity-and-hard-rules). Personal, cross-repository preferences belong in `~/.legion/configuration/notes.md`. Read notes before selecting accounts, dispatching, communicating or knowledge work; an overseer with a context pack follows the pack ([rule](../../legion-overseer/SKILL.md#follow-pack)). Follow stated models, exclusions, account purposes, reviewer and worker order, careful-use choices and paid-use approval. Pass a model only as [model tiers](../../legion-overseer/references/task-loop.md#model-tiers) allow. Save new owner preferences as plain sentences when stated. Re-read after edits. Current owner instructions win. Scripts never parse notes.
 
 Route channel operations through `skills/legion-<kind>/SKILL.md`; stop if missing. Any chosen session may oversee without channels.
 
@@ -8,6 +8,7 @@ Route channel operations through `skills/legion-<kind>/SKILL.md`; stop if missin
 | --- | --- |
 | `$schema` | The Python settings writer normalizes the stable editor URL; runtime uses the bundled schema. |
 | `schemaVersion` | `legion validate` checks the bundled runtime format. |
+| `reread_hours` | Turn-end hook interval for overseers. Use a nonnegative integer. The default is 2 hours. Zero disables periodic rereads and still allows rereads for owner edits. |
 | `agents[].id` | Account operations, `legion --account <id>` and member runs select the account by id. |
 | `agents[].tool` | Tool discovery chooses account, Foundry and launch adapters. |
 | `agents[].configDir` | The account launch, Foundry adapters and root installer select the account folder. Use a concrete folder, never `default`. |
@@ -19,7 +20,7 @@ Route channel operations through `skills/legion-<kind>/SKILL.md`; stop if missin
 | `provider.deployments[].name` | Foundry picker and adapters use wire deployment IDs. |
 | `provider.deployments[].model` | The model-mapping adapter maps model IDs. |
 | `provider.deployments[].alias` | The alias adapter maps supported aliases. |
-| `channels[].id/kind/target/guardian` | Selects a kind and verified destination owned by a Guardian. Each Guardian can own one channel across all kinds. |
+| `channels[].id/kind/target/guardian` | Selects a kind and verified destination owned by a Guardian. Each Guardian can own one channel per kind. |
 
 Never save secrets. The validator enforces the required fields, unique lowercase ids, channel bindings, the default deployment and the HTTPS host; fix what it reports. Validate every edit with the bundled schema. Check the output and exit code.
 
@@ -39,4 +40,4 @@ Create a local account with `legion account add <tool>`. It gets a fresh folder 
 
 Each local account needs a registered marketplace and an enabled legion plugin in its recorded config folder. Setup repairs a missing registration or disabled plugin. Use the update flow to change versions. Explain the install and get the owner's yes. Reuse approval already given. Expand `~/` against the chosen home. Use `legion setup` and `legion account add` after the owner approves installing a missing CLI or legion. Report setup as incomplete if installation fails or is declined.
 
-For an SSH account, follow the [remote account commands](../../../../../docs/reference.md#remote-workers). The owner signs in with `legion account signin <id>`. If the account record is missing on the worker, repeat `legion account add <tool> <id> --remote <alias> --yes` to recreate it once its default folder is free.
+For an SSH account, follow the [remote account commands](create.md#ssh-worker-accounts) and the [Remote workers checklist](../../../../../docs/reference.md#remote-workers).

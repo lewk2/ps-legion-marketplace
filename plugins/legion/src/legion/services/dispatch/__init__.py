@@ -11,6 +11,7 @@ from legion.services.dispatch._journal import (
     DispatchError,
     pending_containers,
     read_dispatches,
+    read_recent_dispatches,
     reconcile,
     record_update_stop,
 )
@@ -31,6 +32,7 @@ __all__ = [
     "pending_containers",
     "progress",
     "read_dispatches",
+    "read_recent_dispatches",
     "reconcile",
     "record_update_stop",
     "run_dispatch",

@@ -6,7 +6,6 @@ import signal
 import subprocess
 import sys
 import sysconfig
-import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -18,6 +17,7 @@ from legion.core._home import settings_path
 from legion.services.accounts import _launch
 from legion.services.accounts._launchers import LauncherError
 from legion.services.foundry._az import AzAccessToken
+from waiting import eventually
 
 RUNNER = "import sys; from legion import cli as _cli; _cli.main(sys.argv[1:], prog_name='legion')"
 
@@ -152,10 +152,7 @@ def test_ctrl_c_ends_the_run_with_130_and_deletes_the_provider_file(bench: Bench
     arguments = [sys.executable, "-c", RUNNER, "--home", str(bench.home), "run", "--account", "copilot-dev", "--"]
     runner = subprocess.Popen(arguments, stdout=subprocess.DEVNULL, start_new_session=True)
     # The fake tool publishes grandchild.pid once it runs; that is the readiness marker, no sleeping.
-    deadline = time.monotonic() + 30
-    while not (bench.logs / "grandchild.pid").is_file() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert (bench.logs / "grandchild.pid").is_file()
+    eventually((bench.logs / "grandchild.pid").is_file, "fake Foundry tool to publish its grandchild PID")
     assert len(bench.temp_files()) == 1
     os.killpg(runner.pid, signal.SIGINT)
     assert runner.wait(timeout=30) == 130
@@ -168,10 +165,7 @@ def test_a_signal_sent_to_the_legion_process_reaches_the_tool(bench: Bench, monk
     monkeypatch.setenv("LEGION_FAKE_SLEEP", "30")
     arguments = [sys.executable, "-c", RUNNER, "--home", str(bench.home), "run", "--account", "copilot-dev", "--"]
     runner = subprocess.Popen(arguments, stdout=subprocess.DEVNULL, start_new_session=True)
-    deadline = time.monotonic() + 30
-    while not (bench.logs / "grandchild.pid").is_file() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert (bench.logs / "grandchild.pid").is_file()
+    eventually((bench.logs / "grandchild.pid").is_file, "fake Foundry tool to publish its grandchild PID")
     try:
         os.kill(runner.pid, number)
         assert runner.wait(timeout=30) == 128 + number

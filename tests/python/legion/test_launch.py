@@ -5,7 +5,6 @@ import os
 import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
 from unittest.mock import Mock
 
@@ -25,6 +24,7 @@ from launcher_fakes import (
 from settings_fakes import save_settings
 
 from legion.core import _home, _stop_event, _validate
+from legion.core._context import clean_context_folders
 from legion.core._launch_record import launch_path, publish_launch
 from legion.core._lease_record import lease_path
 from legion.core._settings_models import Agent, PersonalisationSettings
@@ -34,6 +34,7 @@ from legion.services.accounts._launch import run_account
 from legion.services.channels._overseer import Launch, start_launch
 from legion.services.repository import _lease
 from legion.services.foundry._az import AzAccessToken
+from waiting import eventually
 
 RUNNER = "import sys; from legion import cli as _cli; _cli.main(sys.argv[1:], prog_name='legion')"
 ENDPOINT = "https://res-a.cognitiveservices.azure.com"
@@ -54,6 +55,53 @@ def guardian_launch(repo: Path, account: str, arguments: list[str]) -> Launch:
     (repo / ".legion/guardian").write_text("fixture-guardian\n", encoding="utf-8")
     _home.create_guardian(repo, "fixture-guardian", "# Fixture\n")
     return Launch(account=account, home=str(repo), arguments=arguments, guardian="fixture-guardian")
+
+
+def test_guardian_launcher_warns_about_size_and_cleans_orphaned_context(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    save_agents(tmp_path, agent("claude-a", tmp_path / "config", tool_id="claude", command=getattr(sys, "_base_executable", sys.executable)))
+    launch = guardian_launch(tmp_path, "claude-a", ["-c", "pass"])
+    profile = _home.guardian_profile(tmp_path, launch.guardian)
+    profile.write_text("x" * (49 * 1024), encoding="utf-8")
+    run_folder = _home.run_folder(tmp_path)
+    orphan = run_folder / (("a" * 32) + ".context")
+    active = run_folder / (("b" * 32) + ".context")
+    for folder in (orphan, active):
+        folder.mkdir(parents=True)
+        (folder / "pack.md").touch()
+    active.with_suffix(".launch").touch()
+
+    assert start_launch(tmp_path, launch, in_place=True) == 0
+    output = capsys.readouterr().out
+    assert "Legion context is " in output
+    assert "Your parts: profile.md 49 KiB." in output
+    assert not orphan.exists()
+    assert (active / "pack.md").is_file()
+    assert not (run_folder / f"{launch.launch_id}.context").exists()
+
+
+@pytest.mark.parametrize("case", ["linked folder", "invalid launch ID", "unreadable receipt"])
+def test_context_cleanup_keeps_folders_without_proof_of_an_orphan(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    root = _home.run_folder(tmp_path)
+    root.mkdir(parents=True)
+    folder = root / ("invalid.context" if case == "invalid launch ID" else f"{'a' * 32}.context")
+    if case == "linked folder":
+        target = tmp_path / "target"
+        target.mkdir()
+        make_link(folder, target)
+    else:
+        folder.mkdir()
+    (folder / "pack.md").touch()
+    if case == "unreadable receipt":
+        lstat = Path.lstat
+
+        def deny_receipt(path: Path) -> os.stat_result:
+            if path == folder.with_suffix(".launch"):
+                raise PermissionError(path)
+            return lstat(path)
+
+        monkeypatch.setattr(Path, "lstat", deny_receipt)
+    clean_context_folders(tmp_path)
+    assert (folder / "pack.md").is_file()
 
 
 @pytest.mark.parametrize("before_receivers", [True, False], ids=["before_receivers", "between_receivers_and_popen"])
@@ -397,14 +445,17 @@ def test_lease_persists_after_the_launcher_exits(tmp_path: Path, monkeypatch: py
     assert _lease.state(tmp_path).state == "other"
     output = capfd.readouterr().out.splitlines()
     assert output[0] == "lease taken"
-    monkeypatch.setenv("LEGION_LAUNCH_ID", output[1])
+    assert output[1].startswith("legion: read ")
+    monkeypatch.setenv("LEGION_LAUNCH_ID", output[2])
     assert _lease.release(tmp_path) == "lease released"
 
 
-def test_hidden_run_absent_from_help(capsys: pytest.CaptureFixture[str]) -> None:
+def test_help_lists_run_but_not_foundry(capsys: pytest.CaptureFixture[str]) -> None:
     assert run(["--help"]) == 0
-    verbs = [line.split()[0] for line in capsys.readouterr().out.split("Commands:")[1].splitlines() if line.strip()]
-    assert "run" not in verbs
+    lines = [line for line in capsys.readouterr().out.split("Commands:")[1].splitlines() if line.strip()]
+    verbs = [line.split()[0] for line in lines]
+    assert "run" in verbs
+    assert "Run an account's tool" in lines[verbs.index("run")]
     assert "foundry" not in verbs
     assert "account" in verbs
 
@@ -463,7 +514,9 @@ raise SystemExit(subprocess.call(words, shell=True, cwd={str(tmp_path)!r}, timeo
 """
     launch = guardian_launch(tmp_path, "codex-a", ["-c", code])
     assert start_launch(tmp_path, launch, in_place=True) == 0
-    assert capfd.readouterr().out.splitlines() == ["lease taken"]
+    result, pointer = capfd.readouterr().out.splitlines()
+    assert result == "lease taken"
+    assert pointer.startswith("legion: read ")
     lease = json.loads(lease_path(tmp_path).read_text(encoding="utf-8"))
     assert (lease["tool"], lease["account"]) == ("claude", "codex-a")
 
@@ -610,7 +663,7 @@ print("finished")
     assert child_launch is None
     assert lines == [str(os.getpid()), "codex", "codex-a", "member"]
     assert UPDATE_STOP in captured.err.splitlines()
-    assert not psutil.pid_exists(tool_pid)
+    assert not psutil.pid_exists(tool_pid)  # wait-ok: run_account_result waits for this direct child
     assert not registration.exists()
 
 
@@ -641,22 +694,16 @@ def test_run_prints_the_session_id_the_tool_reports_and_passes_the_output_throug
 def test_run_registers_while_the_tool_runs_and_the_stop_event_ends_the_tool_by_its_pid(tmp_path: Path) -> None:
     python_account(tmp_path)
     marker = tmp_path / "tool.pid"
-    code = f"import os, pathlib, time; pathlib.Path({str(marker)!r}).write_text(str(os.getpid())); time.sleep(120)"
+    code = f"import os, pathlib, time; marker = pathlib.Path({str(marker)!r}); pending = marker.with_suffix('.pending'); pending.write_text(str(os.getpid())); pending.replace(marker); time.sleep(120)"
     wrapper = start_wrapper(tmp_path, code)
     try:
-        deadline = time.monotonic() + 60
-        while not marker.is_file() and time.monotonic() < deadline:
-            time.sleep(0.1)
-        time.sleep(0.2)
+        eventually(marker.is_file, "tool PID file")
         tool_pid = int(marker.read_text(encoding="utf-8"))
-        assert len(_stop_event.running(tmp_path)) == 1
+        eventually(lambda: len(_stop_event.running(tmp_path)) == 1, "one registered tool wrapper")
         _stop_event.raise_stop(tmp_path)
         _output, errors = wrapper.communicate(timeout=60)
         assert "stopped for an update" in errors
-        deadline = time.monotonic() + 30
-        while psutil.pid_exists(tool_pid) and time.monotonic() < deadline:
-            time.sleep(0.1)
-        assert not psutil.pid_exists(tool_pid)
+        eventually(lambda: not psutil.pid_exists(tool_pid), f"launched tool {tool_pid} to exit", timeout=10)
         assert _stop_event.running(tmp_path) == []
     finally:
         wrapper.kill()
@@ -680,7 +727,7 @@ def test_stop_event_ends_the_descendant_of_a_wrapper_child(tmp_path: Path) -> No
             _stop_event.raise_stop(tmp_path)
             _, errors = wrapper.communicate(timeout=20)
             assert "stopped for an update" in errors
-            assert not child.is_running() or child.status() == psutil.STATUS_ZOMBIE
+            eventually(lambda: not child.is_running() or child.status() == psutil.STATUS_ZOMBIE, f"wrapper descendant {child.pid} to exit", timeout=10)
         finally:
             if child.is_running():
                 child.kill()

@@ -110,7 +110,7 @@ def test_teams_bridge_nudges_codex_and_cli_sends_reply(tmp_path: Path, channel: 
         [file] = _home.inbox_root(tmp_path).glob("*/new/*.json")
         message = json.loads(file.read_bytes())
         assert message == {"from": "teams", "text": "hello\nthere", "at": message["at"]}
-        inbox = runner.invoke(main, [*prefix, "inbox", "read"])
+        inbox = runner.invoke(main, [*prefix, "inbox", "read"], env={"LEGION_LAUNCH_ID": LAUNCH, "LEGION_HOME": str(tmp_path), "CODEX_THREAD_ID": "fixture-thread"})
         assert inbox.exit_code == 0, inbox.output
         assert inbox.output.count("from: teams") == 1
         assert "    hello\n    there\n" in inbox.output

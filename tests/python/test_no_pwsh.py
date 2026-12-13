@@ -4,11 +4,11 @@ from pathlib import Path
 from conftest import REPO
 
 # Legion work runs in Python. A skill, reference or doc may name a PowerShell file only for these reasons:
-# the root bootstrap, a vendor's installer, or the repository check scripts a project names.
-ALLOWED_SCRIPTS = re.compile(r"(?:^|[/\\])(?:install|run|check-task|check)\.ps1$|[/\\]scripts[/\\]|^scripts[/\\]")
+# the root bootstrap, the root REMOTE administrator script, a vendor's installer, or the repository check scripts a project names.
+ALLOWED_SCRIPTS = re.compile(r"(?:^|[/\\])(?:install|remote|run|check-task|check)\.ps1$|[/\\]scripts[/\\]|^scripts[/\\]")
 SCRIPT = re.compile(r"[\w<>./\\-]+\.ps1\b")
 FOLDERS = [REPO / "plugins" / "legion" / "skills", REPO / "plugins" / "legion" / "hooks"]
-FILES = [REPO / "README.md", REPO / "docs" / "reference.md"]
+FILES = [REPO / "README.md", REPO / "docs" / "reference.md", REPO / "docs" / "remote-windows.md"]
 
 
 def documents() -> list[Path]:
@@ -35,7 +35,7 @@ def test_no_skill_reference_or_doc_calls_a_legion_ps1_file() -> None:
     assert offenders == []
 
 
-def test_the_plugin_ships_no_powershell_scripts() -> None:
-    assert not (REPO / "plugins" / "legion" / "bin").exists()
-    assert not (REPO / "plugins" / "legion" / "install.ps1").exists()
-    assert list((REPO / "plugins" / "legion").rglob("*.ps1")) == []
+def test_the_plugin_ships_only_the_powershell_bootstrap() -> None:
+    plugin = REPO / "plugins" / "legion"
+    assert not (plugin / "bin").exists()
+    assert list(plugin.rglob("*.ps1")) == [plugin / "bootstrap" / "install.ps1"]

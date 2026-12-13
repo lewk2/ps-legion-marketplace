@@ -36,7 +36,7 @@ class Connection:
         self.process.stdin.write((json.dumps(message) + "\n").encode())
         self.process.stdin.flush()
 
-    def receive(self, request: int, timeout: float = 30) -> dict[str, Any]:
+    def receive(self, request: int, timeout: float = 90) -> dict[str, Any]:
         deadline = time.monotonic() + timeout
         while True:
             message = self.messages.get(timeout=max(0.01, deadline - time.monotonic()))

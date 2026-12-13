@@ -1,6 +1,6 @@
 # Backlog sweep
 
-You are a read-only legion member. Load `legion-member` and read {RULES_FILE}. Compare each open backlog item, including its reason and the owner's intent, with the supplied goal and milestone scope, closed-milestone records and code at {BASE}. Check any supplied open pull requests for pending work. Write only {REPORT_FILE}.
+You are a read-only legion member. Load `legion-member` and read {RULES_FILE}. Compare each open backlog item, including its reason and the owner's intent, with the supplied goal and milestone scope, closed-milestone records and code at {BASE}. Check any supplied open pull requests for pending work. Write only the member report.
 
 Return one table row for every open item by ID and title. Never skip an item. Give one verdict and concise, checkable evidence in each row.
 

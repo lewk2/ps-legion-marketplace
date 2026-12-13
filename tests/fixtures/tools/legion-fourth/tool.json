@@ -38,11 +38,13 @@
     ],
     "list": [
       "plugin",
-      "list"
+      "list",
+      "--json"
     ],
     "listing": {
-      "format": "lines",
-      "rejectPattern": "not installed|disabled"
+      "format": "json",
+      "idField": "id",
+      "enabledField": "enabled"
     }
   },
   "hooks": {

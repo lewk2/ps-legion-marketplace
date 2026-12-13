@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import psutil
+from fake_log import append_json_line
 
 CONFIG = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "copilot": "COPILOT_HOME"}
 MARKETPLACE = "ps-legion-marketplace"
@@ -27,8 +28,7 @@ def write_shim(bin_dir: Path, name: str, script: Path) -> None:
 
 
 def log_call(path: Path, args: list[str]) -> None:
-    with path.open("a", encoding="utf-8") as stream:
-        print(json.dumps(args), file=stream)
+    append_json_line(path, args)
 
 
 def stall(path: Path) -> None:
@@ -50,9 +50,18 @@ def plugin_root(tool: str, folder: Path, plugin: str = PLUGIN) -> Path:
     return folder / "plugins/cache" / market / name
 
 
-def list_plugins(tool: str, folder: Path, installed: list[str], disabled: list[str]) -> None:
+def list_plugins(tool: str, folder: Path, installed: list[str], disabled: list[str], operands: list[str]) -> None:
+    if tool == "codex":
+        json_option, marketplace_option, marketplace = operands
+        assert [json_option, marketplace_option] == ["--json", "--marketplace"], operands
+    else:
+        assert operands == ["--json"], operands
+        marketplace = None
     rows = []
     for plugin in installed:
+        name, market = plugin.split("@")
+        if marketplace is not None and market != marketplace:
+            continue
         root = plugin_root(tool, folder, plugin)
         try:
             version = json.loads((root / "plugin.json").read_text(encoding="utf-8"))["version"]
@@ -63,11 +72,10 @@ def list_plugins(tool: str, folder: Path, installed: list[str], disabled: list[s
         if tool == "claude":
             rows.append({"id": plugin, "version": version, "installPath": str(root), "enabled": enabled})
         elif tool == "codex":
-            print(f"{plugin} {version} {root}" + (" (disabled)" if not enabled else ""))
+            rows.append({"pluginId": plugin, "version": version, "installed": True, "enabled": enabled})
         else:
-            print(f"  * {plugin} (v{version}) ({'enabled' if enabled else 'disabled'})")
-    if tool == "claude":
-        print(json.dumps(rows))
+            rows.append({"name": name, "marketplace": market, "version": version, "enabled": enabled})
+    print(json.dumps({"installed": rows, "available": []} if tool == "codex" else rows))
 
 
 def main(tool: str, args: list[str]) -> int:
@@ -92,12 +100,12 @@ def main(tool: str, args: list[str]) -> int:
     markets: dict[str, str | dict[str, object]] = state["marketplaces"]
     installed: list[str] = state["plugins"]
     if verb == "list":
-        assert operands == (["--json"] if marketplace or tool == "claude" else []), args
         if marketplace:
+            assert operands == ["--json"], args
             rows = [{"name": name, **(root if isinstance(root, dict) else {"root": root})} for name, root in markets.items()]
             print(json.dumps({"marketplaces": rows} if tool == "codex" else rows))
         else:
-            list_plugins(tool, folder, installed, state.get("disabled", []))
+            list_plugins(tool, folder, installed, state.get("disabled", []), operands)
         return 0
 
     if marketplace and verb == "add":

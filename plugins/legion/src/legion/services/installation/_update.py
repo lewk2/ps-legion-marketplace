@@ -5,6 +5,7 @@ import os
 import re
 import threading
 import time
+from collections.abc import Mapping
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -12,6 +13,7 @@ from typing import Optional
 
 from legion.core._atomic_write import atomic_write_bytes
 from legion.core._home import legion_home, update_cache_path
+from legion.core._plugin import PLUGIN_ROOT
 
 SOURCE = "BlackGad/ps-legion-marketplace"
 MANIFEST_URL = f"https://raw.githubusercontent.com/{SOURCE}/stable/plugins/legion/plugin.json"
@@ -88,6 +90,26 @@ def _manifest_version(text: str) -> str:
     version = manifest["version"]
     _version_key(version)
     return version
+
+
+def stale_skills(tool: str, environment: Mapping[str, str]) -> tuple[str, str] | None:
+    variable = {"claude": "CLAUDE_PLUGIN_ROOT", "codex": "PLUGIN_ROOT"}.get(tool)
+    if variable is None or not (value := environment.get(variable)):
+        return None
+    try:
+        root = Path(value)
+        if not root.is_absolute():
+            return None
+        manifest = root / "plugin.json"
+        if tool == "codex" and not manifest.is_file():
+            manifest = root / ".codex-plugin/plugin.json"
+        if not manifest.is_file():
+            return None
+        loaded = _manifest_version(manifest.read_text(encoding="utf-8-sig"))
+        installed = _manifest_version((PLUGIN_ROOT / "plugin.json").read_text(encoding="utf-8-sig"))
+        return (loaded, installed) if compare_versions(loaded, installed) < 0 else None
+    except (OSError, ValueError):
+        return None
 
 
 def _download(deadline: float) -> str:

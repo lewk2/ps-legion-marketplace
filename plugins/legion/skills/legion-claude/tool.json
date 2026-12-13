@@ -31,7 +31,7 @@
         "zip": {"kind": "script", "url": "https://claude.ai/install.ps1"}
       }
     },
-    "macos": {"needs": [], "commands": [["bash", "-c", "curl -fsSL https://claude.ai/install.sh | bash"]], "docs": ""},
-    "linux": {"needs": [], "commands": [["bash", "-c", "curl -fsSL https://claude.ai/install.sh | bash"]], "docs": ""}
+    "macos": {"needs": [], "commands": [["bash", "-c", "exec </dev/null; set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash"]], "docs": ""},
+    "linux": {"needs": [], "commands": [["bash", "-c", "exec </dev/null; set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash"]], "docs": ""}
   }
 }

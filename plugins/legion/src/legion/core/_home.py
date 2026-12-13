@@ -1,5 +1,6 @@
 # Where legion keeps its files in the owner's home; status, limits and the inbox share this layout.
 
+import hashlib
 import os
 import re
 import stat
@@ -17,6 +18,10 @@ def settings_path(home: Path) -> Path:
     return home / ".legion" / "configuration" / "personalisation.json"
 
 
+def repository_notes_path(home: Path, repo: Path) -> Path:
+    return home / ".legion" / "repos" / repo_key(repo) / "notes.md"
+
+
 def container_locks(home: Path) -> Path:
     return settings_path(home).parent / "containers"
 
@@ -32,6 +37,14 @@ def full_path(path: Path) -> Path:
 
 def resolve_directory(path: Path) -> Path:
     return full_path(path).resolve(strict=False)
+
+
+def repo_key(repo: Path) -> str:
+    identity = os.path.normcase(str(resolve_directory(repo)))
+    folder = Path(identity.rstrip("/\\")).name
+    folder = re.sub(r"[^a-zA-Z0-9_-]", "-", folder)[:48] or "repo"
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:12]
+    return f"{folder}-{digest}"
 
 
 # The session folder may be below the repository root; the nearest .legion/state or .git marks the root.
@@ -106,16 +119,21 @@ def owner_path_safe(path: Path, stop_root: Path) -> bool:
     return True
 
 
-# An rmtree error handler: Git objects can be read-only on Windows. Retry only an unlink of a regular, unshared file under root.
+# An rmtree error handler for Windows read-only directories and regular, unshared files.
 def unlink_readonly(root: Path, function: Callable[..., object], name: str, error: BaseException) -> None:
     path = Path(name)
-    if os.name != "nt" or function is not os.unlink or not isinstance(error, PermissionError) or not owner_path_safe(path, root):
+    if os.name != "nt" or function not in (os.unlink, os.rmdir) or not isinstance(error, PermissionError) or not owner_path_safe(path, root):
         raise error
     info = path.lstat()
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+    if is_reparse_stat(info):
+        raise error
+    if function is os.rmdir:
+        if not stat.S_ISDIR(info.st_mode) or not info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
+            raise error
+    elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
         raise error
     path.chmod(stat.S_IWRITE)
-    path.unlink()
+    function(path)
 
 
 def link_refusal(path: Path) -> str:

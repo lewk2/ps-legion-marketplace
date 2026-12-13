@@ -25,6 +25,8 @@ from pydantic.alias_generators import to_camel
 from pydantic.json_schema import JsonSchemaValue
 from pydantic_core import InitErrorDetails, PydanticCustomError
 
+DEFAULT_REREAD_HOURS = 2
+
 
 def _unique(items: list[str]) -> list[str]:
     if len(set(items)) < len(items):
@@ -128,9 +130,13 @@ class Provider(SettingsModel):
     deployments: Annotated[list[Deployment], Field(min_length=1)]
 
 
+WorkerSystem = Literal["windows", "linux", "macos"]
+
+
 class Worker(SettingsModel):
     id: Name = Field(description="Unique worker name. It is also the Host alias in the owner's SSH config.")
     identity: str = Field(pattern=r"^[0-9a-f]{32}$", description="Random ID created when enrolling the SSH alias. A different ID is refused.")
+    os: Optional[WorkerSystem] = Field(None, description="Operating system detected over SSH at setup.")
 
 
 _HOST_WORKERS = ["local", "container"]
@@ -279,6 +285,7 @@ class PersonalisationSettings(SettingsModel):
     channels: list[Channel]
     workers: Optional[list[Worker]] = None
     knowledge_enabled: Optional[bool] = None
+    reread_hours: int = Field(DEFAULT_REREAD_HOURS, alias="reread_hours", ge=0, description="Hours between overseer context rereads. Zero disables periodic rereads.")
 
     @model_validator(mode="before")
     @classmethod
@@ -300,6 +307,7 @@ class ResolvedWorker:
     kind: Placement
     alias: str | None
     identity: str | None
+    system: WorkerSystem | None = None
 
 
 class UnknownWorkerError(ValueError):
@@ -314,7 +322,7 @@ def resolve_worker(settings: PersonalisationSettings, selector: str | None) -> R
         return ResolvedWorker(selector or kind, kind, None, None)
     for worker in settings.workers or ():
         if worker.id == alias:
-            return ResolvedWorker(ssh_selector(alias), "ssh", alias, worker.identity)
+            return ResolvedWorker(ssh_selector(alias), "ssh", alias, worker.identity, worker.os)
     raise UnknownWorkerError(alias)
 
 
@@ -362,6 +370,11 @@ class ChannelReady(SettingsModel):
     plugin_folder: dict[str, str]
 
 
+class ChannelPairing(SettingsModel):
+    label: Text
+    steps: list[Text] = Field(min_length=1)
+
+
 class ChannelDescriptor(SettingsModel):
     schema_version: SchemaVersion
     id: Name
@@ -369,6 +382,13 @@ class ChannelDescriptor(SettingsModel):
     state: Optional[dict[str, ChannelState]] = None
     ready: Optional[ChannelReady] = None
     receiver_pid_files: Optional[dict[str, ReceiverFilename]] = None
+    pairing: Optional[ChannelPairing] = None
+
+    @model_validator(mode="after")
+    def _pairing_state_required(self) -> "ChannelDescriptor":
+        if self.pairing is not None and ("claude" not in self.launch or "claude" not in (self.state or {})):
+            raise ValueError("pairing requires Claude launch arguments and state")
+        return self
 
 
 # Tool descriptor patterns use look-ahead, which needs Python's regular expressions.
@@ -400,14 +420,11 @@ class MarketplaceListing(ToolModel):
     name_field: Text
 
 
-class LinesListing(ToolModel):
-    format: Literal["lines"]
-    reject_pattern: Regex
-
-
 class JsonListing(ToolModel):
     format: Literal["json"]
+    collection_field: Optional[Text] = None
     id_field: Text
+    marketplace_field: Optional[Text] = None
     enabled_field: Text
 
 
@@ -424,8 +441,8 @@ class Plugin(ToolModel):
     marketplace_listing: MarketplaceListing
     listing_env: Optional[Annotated[dict[EnvironmentName, str], Field(json_schema_extra=_listing_env_schema)]] = None
     marketplace_list: list[str]
-    list_command: list[str] = Field(alias="list")
-    listing: Annotated[Union[LinesListing, JsonListing], Field(discriminator="format")]
+    list_command: list[str] = Field(alias="list", description="Command arguments for the plugin listing. {marketplace} expands to the marketplace from the plugin ID.")
+    listing: JsonListing
 
 
 class Hooks(ToolModel):

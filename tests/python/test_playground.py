@@ -691,7 +691,7 @@ def test_usage_stop_scans_stopped_container_and_retains_leaks(tmp_path: Path, mo
             copies.insert(0, ("agents/overseer-a/auth.json", overseer_auth))
         log = {"docker logs": planted, "codex-member-log": "planted-fake-codex-member-refresh"}.get(location, "")
         if location == "slow" and command == "export":
-            time.sleep(0.1)
+            time.sleep(0.1)  # wait-ok: emulate a slow Docker export
         data = {
             "cp": evidence_tar(*copies),
             "logs": log.encode(),

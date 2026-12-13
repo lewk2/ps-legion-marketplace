@@ -14,9 +14,12 @@ A plugin marketplace with one plugin, `legion`: orchestration as skills for Clau
 | `plugins/legion/hooks/` | Session-start hooks for all three tools |
 | `plugins/legion/schemas/` | JSON schemas for personalisation and project files |
 | `install.ps1`, `install.sh` | Root bootstraps: they only obtain uv, then run the Python `legion install` with the same options; `install.ps1` runs on Windows PowerShell 5.1 and 7 |
+| `remote.ps1`, `remote.sh` | Root administrator tools for setting up or removing a Windows or Linux worker login |
 | [DESIGN.md](DESIGN.md) | Architecture, state ownership and maintenance for developers |
 | [AI.md](AI.md) | CLI, MCP and configuration contracts for AI agents using Legion |
 | `docs/reference.md` | Installer options and CLI guides for power users |
+| `docs/setups.md` | Working setups people share; cards fed by issue #251 |
+| `docs/design/` | Design specs for larger parts: one living file per system, committed with the change it describes |
 | `tests/python/` | Python tests, including repository checks and the `install.ps1` / `install.sh` bootstrap tests under `tests/python/repository/` |
 | `pyproject.toml` | Repository settings for Ruff, Pyright, pytest and Coverage.py, outside the client plugin |
 | `tools/` | Python maintenance scripts, including `generate.py` for the tools index and editor schemas |
@@ -25,7 +28,7 @@ A plugin marketplace with one plugin, `legion`: orchestration as skills for Clau
 
 A settings field exists only if a script reads it, so every field has a runtime purpose. Everything else is a plain-words preference in the owner's `notes.md`, which agents read. Do not add a property for each decision.
 
-- **Legion runs in Python.** The only PowerShell runtime script is the Windows bootstrap `install.ps1` (5.1 and 7). Its bootstrap tests run in pytest and call `pwsh` and, on Windows, `powershell.exe`.
+- **Legion runs in Python.** `install.ps1` is its only PowerShell runtime script (5.1 and 7). The REMOTE administrator runs `remote.ps1` on Windows or `remote.sh` on Linux separately.
 - **Safe to run again.** Every script checks before it acts; a repeat prints `skip: <what> (already done)` and changes nothing.
 - **Ask before installing.** Install commands are shown as hints and run only after the owner's yes (`-Yes`).
 - **No secrets, no personal data.** Never store or print tokens or keys. Never commit user names, host names, local paths, endpoints, chat ids or account names from a real setup; use neutral examples (`codex-a`, `my-project`, `https://<resource>.cognitiveservices.azure.com`).
@@ -53,13 +56,15 @@ Versions and the changelog are made by the release workflow. Task branches and p
 
 Unit tests and pytest cases marked `integration` use the fixture tools in `tests/` and replace download functions. They run without network access or real `az`, `claude`, `codex`, `copilot` or winget. The installed-client suite (`tests/integration/run.py`) and the opt-in playground deliberately use outside tools.
 
+Wait with `eventually` from `tests/python/legion/waiting.py`. Give intentional fixed delays and already synchronized process-exit assertions a `# wait-ok: <reason>` comment. `LEGION_TEST_WAIT_FACTOR` overrides the CI doubling.
+
 Python uses uv only (Python >=3.12.4). The root `pyproject.toml` holds the tool settings, including standard-mode Pyright. Run the gate from the repository root for lint, formatting checks, type checks and unit tests with the frozen `mcp` and `teams` extras. Extra arguments can narrow the unit selection by path, node ID or `-k` expression.
 
 ```powershell
 uv run --no-project python tools/check.py
 ```
 
-Run the process tests marked `integration` from the repository root with the same project environment. Set `LEGION_TEST_PWSH` to the absolute path to `pwsh`. On Windows the process tests also parse `install.ps1` with Windows PowerShell 5.1.
+Run the process tests marked `integration` from the repository root with the same project environment. Set `LEGION_TEST_PWSH` to the absolute path to `pwsh`; without it the PowerShell 7 cases skip. On Windows the process tests also parse `install.ps1` and `remote.ps1` with Windows PowerShell 5.1.
 
 ```powershell
 uv run --project plugins/legion --frozen --extra mcp --extra teams --group dev pytest -m integration
@@ -69,7 +74,11 @@ Parallel worktrees each need their own `UV_PROJECT_ENVIRONMENT` (for example `.l
 
 Pytest uses `.legion/temp/pt` in each checkout, keeping test paths short and parallel worktrees separate.
 
+PowerShell 7 is optional locally: without `pwsh` the gate prints one line and skips those cases (the `install.ps1` bootstrap tests still run under Windows PowerShell 5.1). CI (`CI` is set) fails instead of skipping, and runs both PowerShells.
+
 The gate defaults `UV_PROJECT_ENVIRONMENT` to an absolute path under `.legion/temp/python/` outside the plugin cache and `LEGION_TEST_PWSH` to the absolute pwsh path. To override them, use absolute paths such as `(Join-Path $PWD '.legion/temp/python/env')` and `(Get-Command pwsh).Source`.
+
+Before a release, run the `stress` workflow (`stress.yml`, input `repeats`, default 5): it repeats the process tests on all three systems with six workers. Done means zero failures: `uv run --no-project python tools/flaky.py --workflow stress.yml --since <sha of the latest fix>` says "zero failures".
 
 CI runs the unit gate on Windows, macOS and Linux for ordinary pull requests. The marked process tests and the installed-client suite run on all three systems after each merge to main. Both integration suites must pass on the release pull request's head commit.
 
@@ -86,6 +95,7 @@ An issue the owner takes into the roadmap stays visible to the people who asked,
 - Label it by kind (`bug`, `enhancement`, `documentation`, `security`) and add `in progress` once its work starts, research included.
 - Pull requests for it say `Refs #<n>`; the pull request that delivers it says `Closes #<n>`.
 - When the work is dropped or parked, remove `in progress` and say why on the issue.
+- When someone shares a setup in #251 or through the "Share your setup" form, add it as a card in `docs/setups.md`. Use neutral names, with no host, user or account names, link the card to where the setup was shared, and thank the author there. A card marked pending is replaced by the author's own story when it arrives.
 
 ## Git
 

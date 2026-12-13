@@ -286,13 +286,12 @@ class _Stream:
 def _bundle(repo: Path, admitted: str, destination: Path) -> None:
     if not _home.owner_path_safe(repo, repo.parent):
         raise ValueError("repository path contains a link")
-    try:
-        result = exchange.git(repo, "rev-parse", "--verify", exchange.RESULT_REF, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    except subprocess.CalledProcessError:
+    # Every local branch with commits beyond the admitted commit, by full ref name, one per line.
+    listing = exchange.git(repo, "for-each-ref", f"--no-merged={admitted}", "--format=%(refname)", "refs/heads/", stdout=subprocess.PIPE).stdout
+    refs = [ref for ref in listing.decode("utf-8").split("\n") if ref]
+    if not refs:
         return
-    if result.stdout.decode("ascii").strip() == admitted:
-        return
-    exchange.git(repo, *exchange.result_bundle_args(admitted, str(destination)), stderr=subprocess.DEVNULL)
+    exchange.git(repo, *exchange.result_bundle_args(admitted, str(destination), refs), stderr=subprocess.DEVNULL)
     if destination.stat().st_size > exchange.RESULT_LIMITS[exchange.RESULT_BUNDLE]:
         raise ValueError("result bundle exceeds the exchange limit")
 
@@ -321,7 +320,8 @@ def _seal(root: Path, *, code: int | None, stopped: bool = False, session: str |
                 errors.write(b"could not package the result commits\n")
             error_tail = _tail(stderr, exchange.RESULT_LIMITS[exchange.RESULT_STDERR])[1]
             stderr.write_bytes(error_tail)
-            code = 1
+            if code == 0 and not stopped and hit is None:
+                code = 1
     artifacts = {}
     for name in exchange.RESULT_LIMITS:
         if name == exchange.RESULT_MANIFEST:
@@ -416,5 +416,4 @@ def _run(root: Path, prepare: Callable[[Launch], MemberCommand]) -> None:
     if claude is not None and claude.session_id and valid_session_id(claude.session_id):
         session = claude.session_id
     reset = (hit.reset_at.isoformat() if hit.reset_at else "unknown") if hit else None
-    eligible = launch.mode == "build" and code == 0 and not stopped and hit is None
-    _seal(root, code=code, stopped=stopped, session=session, hit=reset, admitted=admitted if eligible else None)
+    _seal(root, code=code, stopped=stopped, session=session, hit=reset, admitted=admitted if launch.mode == "build" else None)

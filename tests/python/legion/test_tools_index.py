@@ -29,16 +29,20 @@ def generator() -> ModuleType:
 
 @pytest.fixture
 def plugin(tmp_path: Path) -> Path:
+    root = tmp_path / "plugins" / "legion"
     for descriptor in (PLUGIN / "skills").glob("legion-*/*.json"):
         if descriptor.name not in ("tool.json", "channel.json"):
             continue
-        skill = tmp_path / "skills" / descriptor.parent.name
+        skill = root / "skills" / descriptor.parent.name
         skill.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(descriptor, skill / descriptor.name)
         shutil.copyfile(descriptor.parent / "SKILL.md", skill / "SKILL.md")
-    shutil.copytree(PLUGIN / "schemas", tmp_path / "schemas")
-    shutil.copyfile(PLUGIN / "helpers.json", tmp_path / "helpers.json")
-    return tmp_path
+    shutil.copytree(PLUGIN / "schemas", root / "schemas")
+    shutil.copyfile(PLUGIN / "helpers.json", root / "helpers.json")
+    for name in ("install.sh", "install.ps1"):
+        shutil.copyfile(REPO / name, tmp_path / name)
+    (tmp_path / "tools").mkdir()
+    return root
 
 
 def edit_json(path: Path, keys: str, value: Any) -> None:
@@ -59,12 +63,19 @@ def test_command_checks_writes_and_skips(generator: ModuleType, plugin: Path, mo
     assert check.exit_code == 1
     assert "missing or out of date" in check.output
     assert not index.exists()
+    bootstraps = [plugin / "bootstrap" / name for name in ("install.sh", "install.ps1")]
+    assert all(not script.exists() for script in bootstraps)
 
     schema = plugin / "schemas" / "tool.schema.json"
     schema.unlink()
     generation = runner.invoke(generator.main)
-    assert generation.exit_code == 0
+    assert generation.exit_code == 0, generation.output
     assert "updated: tool.schema.json" in generation.output
+    list_schema = json.loads(schema.read_bytes())["$defs"]["Plugin"]["properties"]["list"]
+    assert "{marketplace}" in list_schema.get("description", "")
+    for script in bootstraps:
+        assert f"updated: bootstrap copy {script.name}" in generation.output
+        assert script.read_bytes() == (REPO / script.name).read_text(encoding="utf-8").encode("utf-8")
     assert schema.read_text(encoding="utf-8") == (PLUGIN / "schemas" / schema.name).read_text(encoding="utf-8")
     expected = (PLUGIN / "tools.json").read_bytes()
     assert index.read_bytes() == expected
@@ -72,10 +83,41 @@ def test_command_checks_writes_and_skips(generator: ModuleType, plugin: Path, mo
     assert b"\r" not in expected
     assert expected.endswith(b"\n")
     assert not expected.endswith(b"\n\n")
-    original = index.stat().st_mtime_ns
-    assert "skip: tools index (already done)" in runner.invoke(generator.main).output
+    scripts = plugin.parents[1] / "tools" / "README.md"
+    assert scripts.read_bytes() == (REPO / "tools" / "README.md").read_bytes()
+    assert "| [flaky.py](flaky.py) |" in scripts.read_text(encoding="utf-8")
+    outputs = [index, scripts, *bootstraps]
+    original = [path.stat().st_mtime_ns for path in outputs]
+    skip = runner.invoke(generator.main)
+    assert skip.exit_code == 0
+    assert "skip: tools index (already done)" in skip.output
+    assert "updated: bootstrap copy" not in skip.output
     assert runner.invoke(generator.main, ["--check"]).exit_code == 0
-    assert index.stat().st_mtime_ns == original
+    assert [path.stat().st_mtime_ns for path in outputs] == original
+
+    scripts.unlink()
+    check = runner.invoke(generator.main, ["--check"])
+    assert check.exit_code == 1
+    assert "repository tools index is missing or out of date" in check.output
+    assert not scripts.exists()
+    assert runner.invoke(generator.main).exit_code == 0
+
+    for script in bootstraps:
+        contents = script.read_bytes()
+        script.unlink()
+        check = runner.invoke(generator.main, ["--check"])
+        assert check.exit_code == 1
+        assert f"bootstrap copy {script.name} is missing or out of date" in check.output
+        assert not script.exists()
+        script.write_bytes(contents + b"\n")
+        check = runner.invoke(generator.main, ["--check"])
+        assert check.exit_code == 1
+        assert f"bootstrap copy {script.name} is missing or out of date" in check.output
+        assert script.read_bytes() == contents + b"\n"
+        repair = runner.invoke(generator.main)
+        assert repair.exit_code == 0, repair.output
+        assert f"updated: bootstrap copy {script.name}" in repair.output
+        assert script.read_bytes() == contents
 
     index.write_bytes(expected + b"\n")
     assert runner.invoke(generator.main, ["--check"]).exit_code == 1
@@ -146,7 +188,7 @@ def test_rejects_tool_argument_type(generator: ModuleType, plugin: Path, field: 
         ("plugin", [], "plugin"),
         ("plugin.listing", [], "listing"),
         ("plugin.listing.format", ["json"], "listing"),
-        ("plugin.listing.rejectPattern", "[", "regular expression"),
+        ("plugin.listing.collectionField", "", "collectionField"),
         ("install.windows.portableCommand", "../outside.exe", "portableCommand"),
         ("overseerArgs", ["--flag", 42], "overseerArgs"),
         ("hooks.hint", ["status"], "hooks.hint"),
@@ -197,9 +239,11 @@ def test_duplicate_tool_id_takes_precedence_over_a_skill_error(generator: Module
     [
         ("schemaVersion", 2, "schemaVersion"),
         ("id", "wrong", "does not match"),
-        ("launch", {"unknown": []}, "unknown channel tool 'unknown'"),
+        ("launch", {"claude": [], "unknown": []}, "unknown channel tool 'unknown'"),
         ("launch", {"claude": [1]}, "launch"),
         ("launch", {"claude": "not an array"}, "launch"),
+        ("launch", {"codex": []}, "pairing requires Claude launch arguments and state"),
+        ("pairing", {"label": "Telegram", "steps": []}, "pairing.steps"),
         ("extra", 1, "extra"),
     ],
 )
