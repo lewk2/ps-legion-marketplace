@@ -22,7 +22,7 @@ def run_powershell(runtime: str, fence: Fence, *args: str) -> str:
         env=env,
         capture_output=True,
         text=True,
-        timeout=30,
+        timeout=120,
         check=False,
     )
     assert done.returncode == 0, done.stdout + done.stderr

@@ -68,7 +68,7 @@ class LimitRow(BaseModel):
 class LimitSnapshot(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    state: Literal["current", "unknown"]
+    state: Literal["current", "unlimited", "unknown"]
     observed_at: FiniteFloat | None = None
     rows: list[LimitRow]
     reset_at: ResetTime | None = None

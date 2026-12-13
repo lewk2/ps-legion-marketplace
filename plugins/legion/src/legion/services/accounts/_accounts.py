@@ -152,7 +152,7 @@ def record_profile(home: Path, agent: Agent, expected: Agent | None, before_reco
 
 
 def _remote_account_state(alias: str, system: WorkerSystem, identity: str | None, name: str, tool: str) -> str:
-    reply = _setup.ask_json(alias, system, "account", identity or UNENROLLED, name)
+    reply = _setup.ask_json(alias, system, "account", identity or UNENROLLED, name, step="checking the worker account")
     state = reply.get("state")
     worker_tool = reply.get("tool")
     if state == "absent":
@@ -182,7 +182,10 @@ def _check_ssh_binding(settings: PersonalisationSettings, name: str, existing: A
 
 
 def _create_remote_account(alias: str, system: WorkerSystem, identity: str, name: str, tool: str) -> bool:
-    lines = _setup.ask(alias, system, "account-add", identity, name, tool).splitlines()
+    try:
+        lines = _setup.ask(alias, system, "account-add", identity, name, tool, step="preparing the worker account", timeout=_setup.PROVISION_SECONDS).splitlines()
+    except _setup.WorkerConnectionError as error:
+        raise AccountError(f"{error} The worker may still be finishing account {name}; run the same command again with account {name}.") from None
     if b"added" in lines:
         return True
     if f"skip: account {name} (already done)".encode() not in lines:
@@ -191,7 +194,7 @@ def _create_remote_account(alias: str, system: WorkerSystem, identity: str, name
 
 
 def _interrupted_account(settings: PersonalisationSettings, alias: str, system: WorkerSystem, identity: str | None, tool: str) -> str | None:
-    reply = _setup.ask_json(alias, system, "accounts", identity or UNENROLLED, tool).get("accounts")
+    reply = _setup.ask_json(alias, system, "accounts", identity or UNENROLLED, tool, step="looking for worker accounts").get("accounts")
     if not isinstance(reply, list) or not all(isinstance(name, str) and re.fullmatch(NAME_PATTERN, name) for name in reply):
         raise WorkerError(f"worker {alias}: the worker gave an answer this Legion does not understand.")
     for name in sorted(reply):
@@ -223,24 +226,30 @@ def remote_add_plan(home: Path, settings: PersonalisationSettings, tool: ToolDes
     mismatch = f"account {name} on {alias} is not a stock {tool.id} account in its own folder; choose another id."
     if before == "mismatch":
         raise AccountError(mismatch)
-    changes.notices.append(f"Add {tool.id.capitalize()} account {name} on SSH worker {alias} ({system}).")
+    tool_name = _setup.TOOL_NAMES[tool.id]
+    changes.notices.append(f"Add {tool_name} account {name} on SSH worker {alias} ({system}).")
     binding.extend(target.binding())
     binding.extend([identity or "", existing.model_dump_json() if existing else "", before])
 
     if not prepare and existing is not None and before == "ok":
         changes.summary = f"skip: account {name} (already done)"
-        changes.notices.append(target.summary())
         return name
 
-    lines = [target.line() if prepare else target.summary()]
-    if target.record is None:
-        lines.append(f"Enroll {alias} with a new identity and record it on this machine.")
-    lines.append(
-        f"Finish account {name} already registered on {alias}, install the Legion plugin into it, and record it on this machine. Its sign-in may still be there."
-        if interrupted is not None or before in ("ok", "incomplete")
-        else f"Create account {name} on {alias}, install the Legion plugin into it, and record it on this machine."
-    )
-    changes.summary = f"Sign in: legion account signin {name}"
+    lines = []
+    if prepare:
+        changes.notices.extend(_setup.PREPARATION_NOTICES)
+        lines.append(target.line())
+    else:
+        changes.notices.append(_setup.DISPATCH_PAUSE_NOTICE)
+    description = f"the {tool_name} account {name} on {alias}"
+    account_plan = {
+        "ok": f"The account {name} on {alias} is ready.",
+        "incomplete": f"Finish {description} with its Legion plugin.",
+        "absent": f"Create {description} with its Legion plugin.",
+        "unknown": f"Set up {description} with its Legion plugin.",
+    }
+    registration = " Register the account on this machine." if existing is None else ""
+    lines.append(account_plan[before] + registration)
 
     def record_account(after: _setup.Hello, say: Say) -> None:
         assert after.identity is not None

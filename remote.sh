@@ -323,6 +323,9 @@ EOF
 }
 
 uninstall_worker() {
+    say 'On HOST, settle the worker runs and remove each Legion account that uses this worker. Then forget the enrollment.'
+    say '  legion account remove <id>'
+    say '  legion remote remove <alias>'
     if [ -n "$account" ]; then
         have userdel || fail 'Install the system user management tools, then run uninstall again.'
         [ ! -L "$worker_home" ] || fail "Use an ordinary folder in place of the link at $worker_home."
@@ -334,19 +337,12 @@ uninstall_worker() {
         fi
         say "Uninstall will remove the local user $name and all its files in $worker_home."
         confirm 'Remove the worker user and its home?'
-        approved_account=$account
-        lookup_worker
-        [ "$account" = "$approved_account" ] || fail 'The worker account changed. Check it and run uninstall again.'
-        check_admin_groups
         say "Removing the local user $name and its home."
         userdel -r "$name" || fail 'Check the userdel output, then run uninstall again.'
     else
         skip "local user and home for $name"
     fi
     say 'OpenSSH Server and installed packages stay available on REMOTE.'
-    say 'On HOST, remove the Legion account first, then forget the enrollment. Use your account ID and SSH alias.'
-    say '  legion account remove <id>'
-    say '  legion remote remove <alias>'
     say 'REMOTE uninstall complete.'
 }
 

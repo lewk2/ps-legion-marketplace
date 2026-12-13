@@ -9,22 +9,22 @@ step() { printf 'legion-step %s %s\n' "$1" "$2"; }
 matching_identity() {
     [ ! -L "$identity_file" ] && [ -f "$identity_file" ] &&
         [ "$(wc -c < "$identity_file")" -eq 33 ] &&
-        IFS= read -r existing < "$identity_file" && [ "$existing" = "$worker_id" ]
+        IFS= read -r existing < "$identity_file" && [ "$existing" = "$identity" ]
 }
 
 check_worker_identity() {
     if [ -e "$identity_file" ] || [ -L "$identity_file" ]; then
         matching_identity || return 1
     else
-        [ "$identity_mode" = enroll ] || return 1
+        [ "$intent" = enroll ] || return 1
     fi
 }
 
 prepare_worker() {
-    case "$worker_id" in *[!0123456789abcdef]*) step guard refused; return 1 ;; esac
-    [ "${#worker_id}" -eq 32 ] || { step guard refused; return 1; }
+    case "$identity" in *[!0123456789abcdef]*) step guard refused; return 1 ;; esac
+    [ "${#identity}" -eq 32 ] || { step guard refused; return 1; }
     [ "$(id -u)" -gt 0 ] || { step admin refused; return 1; }
-    case "$identity_mode" in enroll|verify) ;; *) step guard refused; return 1 ;; esac
+    case "$intent" in enroll|verify) ;; *) step guard refused; return 1 ;; esac
     git --version >/dev/null 2>&1 || { step git missing; return 1; }
     step git ready
     remote=$HOME/.legion/run/remote
@@ -43,8 +43,8 @@ prepare_worker() {
         return 1
     done
     command -v curl >/dev/null 2>&1 || { step curl missing; fail 'curl is required.'; }
-    if [ "$identity_mode" = enroll ] && [ ! -e "$identity_file" ]; then
-        if ! (umask 077; mkdir -p "$remote" && set -C && printf '%s\n' "$worker_id" > "$identity_file") 2>/dev/null; then
+    if [ "$intent" = enroll ] && [ ! -e "$identity_file" ]; then
+        if ! (umask 077; mkdir -p "$remote" && set -C && printf '%s\n' "$identity" > "$identity_file") 2>/dev/null; then
             matching_identity || { step identity refused; return 1; }
         fi
     fi
@@ -136,7 +136,7 @@ install_uv() {
 
 main() {
     yes=0; dry_run=0; cleanup=0; update=0; purge=0; ref=stable; source=
-    worker=0; worker_id=; identity_mode=; tools=; temporary=; worker_step=
+    worker=0; identity=; intent=; tools=; temporary=; worker_step=
     while [ "$#" -gt 0 ]; do
         option=$1
         shift
@@ -149,8 +149,8 @@ main() {
                 source=$1
                 shift ;;
             --update) update=1 ;;
-            --worker) worker=1; worker_id=${1-}; [ "$#" = 0 ] || shift ;;
-            --identity) identity_mode=${1-}; [ "$#" = 0 ] || shift ;;
+            --identity) worker=1; identity=${1-}; [ "$#" = 0 ] || shift ;;
+            --intent) intent=${1-}; [ "$#" = 0 ] || shift ;;
             --tool)
                 case "${1-}" in
                     claude|codex) tools="$tools $1"; shift ;;
@@ -174,8 +174,8 @@ main() {
         [ "$ref" = stable ] || set -- "$@" --ref main
         worker_step=uv
         trap finish_install 0
-    elif [ -n "$identity_mode$tools" ]; then
-        fail 'Worker options require --worker.'
+    elif [ -n "$intent$tools" ]; then
+        fail 'Worker options require --identity.'
     elif [ "$cleanup" = 1 ]; then
         [ "$update" = 0 ] || fail 'Choose either --update or --uninstall/--purge.'
         set -- uninstall

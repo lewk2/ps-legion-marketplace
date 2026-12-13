@@ -17,6 +17,10 @@ Write this report to the report destination in the staged brief, even when stopp
 | --- | --- |
 | `<exact command>` | PASS/FAIL and decisive output |
 
+## Change size
+
+- Lines added and removed, split into code, tests and docs.
+
 ## Commits
 
 - `<hash>` — `<subject>`; or "None — stopped before commit".

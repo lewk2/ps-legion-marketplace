@@ -7,6 +7,7 @@ import stat
 import subprocess
 import sys
 import tarfile
+import time
 from pathlib import Path
 
 import pytest
@@ -23,6 +24,8 @@ from legion.cli import main
 from legion.core import _home, _plugin
 from legion.core._exchange_archive import EXCHANGE_PROTOCOL
 from legion.core import _lifetime
+from legion.core._settings_models import Agent
+from legion.services.dispatch._remote_run import probe_account
 from legion.services.installation import _user_path
 from legion.services.runs._named_run import NamedRun, RunRefusalError
 from legion.services.workers import _remote, run
@@ -372,6 +375,14 @@ def test_shell_pipe_runs_the_real_entry_and_the_stock_account_tool(worker_home: 
     assert login_temp == str(home / "login-temp")
     assert (auth, hook) == (None, None)
     assert not Path(cwd).exists()
+
+    config_file = folder / "config.toml"
+    with config_file.open("a", encoding="utf-8") as config:
+        config.write('\nmodel_provider = "custom"\n[model_providers.custom]\nbase_url = "http://127.0.0.1:19000/v1"\nrequires_openai_auth = false\n')
+    agent = Agent.model_validate({"id": ACCOUNT, "tool": "codex", "worker": "build-box"})
+    measurement = probe_account("build-box", SYSTEM, identity, agent, worker_home, time.monotonic() + 10)
+    assert measurement.unlimited
+
     assert call("account-remove").strip() == b"removed"
     assert call("account-remove").startswith(b"skip: account remove ")
     assert folder.is_dir()

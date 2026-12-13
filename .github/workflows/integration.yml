@@ -121,8 +121,14 @@ jobs:
       fail-fast: false
       matrix:
         os: [windows-2025, macos-15, ubuntu-24.04]
+        shard: [contained, dispatch, rest]
+        # Match the CPU counts of the standard public runners.
+        include:
+          - {os: windows-2025, workers: 4}
+          - {os: macos-15, workers: 3}
+          - {os: ubuntu-24.04, workers: 4}
     runs-on: ${{ matrix.os }}
-    timeout-minutes: ${{ matrix.os == 'windows-2025' && 40 || 25 }}
+    timeout-minutes: 25
     permissions:
       contents: read
     env:
@@ -141,11 +147,31 @@ jobs:
         run: |
           $pwsh = (Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
           "LEGION_TEST_PWSH=$pwsh" >> $env:GITHUB_ENV
-      - run: uv run --project plugins/legion --frozen --extra mcp --group dev pytest -n 2 -m integration
+      - shell: pwsh
+        env:
+          PROCESS_SHARD: ${{ matrix.shard }}
+          PYTEST_WORKERS: ${{ matrix.workers }}
+        run: |
+          $contained = @(
+            'tests/python/legion/test_contained.py'
+            'tests/python/repository/test_remote_script.py'
+          )
+          $dispatch = @(
+            'tests/python/legion/test_dispatch.py'
+            'tests/python/legion/test_run_lifecycle.py'
+            'tests/python/legion/test_remote_dispatch.py'
+          )
+          $selection = switch ($env:PROCESS_SHARD) {
+            'contained' { $contained }
+            'dispatch' { $dispatch }
+            'rest' { ($contained + $dispatch) | ForEach-Object { "--ignore=$_" } }
+            default { throw "Unknown process shard $env:PROCESS_SHARD" }
+          }
+          uv run --project plugins/legion --frozen --extra mcp --group dev pytest -n $env:PYTEST_WORKERS -m integration @selection
       - if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: process-${{ runner.os }}
+          name: process-${{ runner.os }}-${{ matrix.shard }}
           path: .legion/temp/python/junit.xml
           include-hidden-files: true
           if-no-files-found: ignore

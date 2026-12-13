@@ -39,7 +39,10 @@ case ${0##*/} in
         esac ;;
     getent)
         case "$*" in
-            'passwd legion') test -f "$FAKE_ROOT/account" || exit 2; cat "$FAKE_ROOT/account" ;;
+            'passwd legion')
+                printf '%s\\n' "$*" >> "$FAKE_ROOT/lookups"
+                test -f "$FAKE_ROOT/account" || exit 2
+                cat "$FAKE_ROOT/account" ;;
             'group sudo'|'group wheel'|'group admin') exit 2 ;;
             *) exit 2 ;;
         esac ;;
@@ -301,7 +304,9 @@ def test_uninstall_removes_worker_and_home(remote: Remote) -> None:
     remote.account()
     cancelled = remote.run("--uninstall", "--user", "legion", answers="n\n")
     assert cancelled.returncode == 0, cancelled.stdout + cancelled.stderr
-    assert cancelled.stdout.splitlines()[-1] == "REMOTE uninstall cancelled."
+    lines = cancelled.stdout.splitlines()
+    assert lines.index("  legion account remove <id>") < lines.index("  legion remote remove <alias>") < lines.index("Remove the worker user and its home? [y/N]")
+    assert lines[-1] == "REMOTE uninstall cancelled."
     assert remote.home.is_dir()
     assert not remote.log.exists()
 
@@ -310,6 +315,7 @@ def test_uninstall_removes_worker_and_home(remote: Remote) -> None:
     assert "OpenSSH Server and installed packages stay" in result.stdout
     assert result.stdout.splitlines()[-1] == "REMOTE uninstall complete."
     assert remote.log.read_text(encoding="utf-8") == "userdel -r legion\n"
+    assert (remote.root / "lookups").read_text(encoding="utf-8").splitlines() == ["passwd legion"] * 2
     assert not remote.home.exists()
 
     repeated = remote.run("--uninstall", "--user", "legion")

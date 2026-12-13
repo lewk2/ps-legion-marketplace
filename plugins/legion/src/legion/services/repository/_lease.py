@@ -11,8 +11,15 @@ from typing import Literal
 from filelock import FileLock, Timeout
 
 from legion.core._atomic_write import atomic_write_bytes
+from legion.core._context import deliver_pack
 from legion.core._home import resolve_directory, same_path
-from legion.core._launch_record import LAUNCH_ID, read_guardian_launch
+from legion.core._launch_record import (
+    LAUNCH_ID,
+    PAIRING,
+    PAIRING_KIND,
+    GuardianLaunch,
+    read_guardian_launch,
+)
 from legion.core._lease_record import (
     Lease,
     LeaseUnreadableError,
@@ -20,6 +27,7 @@ from legion.core._lease_record import (
     read_lease,
 )
 from legion.core._run import is_member
+from legion.services.installation._update import stale_skills
 
 State = Literal["free", "yours", "other", "unreadable"]
 
@@ -34,12 +42,12 @@ class LeaseState:
     lease: Lease | None = None
 
 
-def _requesting_launch_id() -> str:
+def requesting_launch_id() -> str:
     return "" if is_member(os.environ) else os.environ.get(LAUNCH_ID, "")
 
 
 def _is_holder(lease: Lease, codex_thread: str | None, *, require_codex_thread: bool) -> bool:
-    if lease.launch_id != _requesting_launch_id():
+    if lease.launch_id != requesting_launch_id():
         return False
     if lease.tool != "codex":
         return True
@@ -74,15 +82,18 @@ def guard_write(repo: Path, *, codex_thread: str | None = None) -> Iterator[None
 
 
 def take(repo: Path, home: Path) -> str:
-    launch_id = _requesting_launch_id()
+    launch_id = requesting_launch_id()
     if not launch_id:
         raise LeaseError("open this repository with legion")
     path = lease_path(repo)
     with guard(repo, timeout=-1):
         current = state(repo)
-        if current.state == "yours":
-            return "skip: lease take (already done)"
         launch = read_guardian_launch(home, launch_id)
+        if current.state == "yours" and current.lease is not None:
+            result = "skip: lease take (already done)"
+            if launch is None or not same_path(launch.repo, resolve_directory(repo)) or launch.lease != replace(current.lease, session=None):
+                return f"{result}\ncontext pack not built: no matching Guardian launch receipt"
+            return _with_context(result, home, launch)
         if launch is None:
             raise LeaseError("open this repository with legion")
         if not same_path(launch.repo, resolve_directory(repo)):
@@ -93,10 +104,21 @@ def take(repo: Path, home: Path) -> str:
         data = replace(launch.lease, session=thread).to_json().encode("utf-8")
         _write_change(lambda: atomic_write_bytes(path, data, keep_mode=False))
         if current.lease is not None:
-            return f"lease taken, replacing {current.lease.tool} {current.lease.account}"
-        if current.state == "unreadable":
-            return "lease taken, replacing an unreadable lease"
-        return "lease taken"
+            result = f"lease taken, replacing {current.lease.tool} {current.lease.account}"
+        elif current.state == "unreadable":
+            result = "lease taken, replacing an unreadable lease"
+        else:
+            result = "lease taken"
+        return _with_context(result, home, launch)
+
+
+def _with_context(result: str, home: Path, launch: GuardianLaunch) -> str:
+    try:
+        line = deliver_pack(home, launch, os.environ.get(PAIRING, ""), os.environ.get(PAIRING_KIND, ""), stale_skills=stale_skills(launch.lease.tool, os.environ))
+    except Exception as error:
+        reason = " ".join(str(error).split()) or type(error).__name__
+        line = f"context pack not built: {reason}"
+    return f"{result}\n{line}"
 
 
 def release(repo: Path) -> str:

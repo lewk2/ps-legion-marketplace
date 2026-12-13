@@ -6,10 +6,9 @@ import sqlite3
 import stat
 import subprocess
 import sys
-import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -30,6 +29,7 @@ from ssh_fake import Workers
 from legion.cli import main
 from legion.core import _home, _stop_event
 from legion.core._exchange_archive import EXCHANGE_PROTOCOL
+from legion.core._pack import build_member_pack
 from legion.core._plugin import PLUGIN_ROOT
 from legion.core._stop_event import stop_path
 from legion.services.dispatch import (
@@ -51,6 +51,7 @@ from legion.services.limits import (
     configured_accounts,
     limit_reached_line,
 )
+from waiting import WaitTimeoutError, eventually
 
 if sys.platform == "win32":
     import _winapi
@@ -77,15 +78,13 @@ def invoke(command: list[str], timeout: int = 20) -> subprocess.CompletedProcess
 
 def unlink_when_released(path: Path) -> None:
     # Windows keeps the brief locked for a moment after the finished runner's tool exits.
-    deadline = time.monotonic() + 10
-    while True:
-        try:
+    def removed() -> bool:
+        with suppress(PermissionError):
             path.unlink()
-            return
-        except PermissionError:
-            if time.monotonic() > deadline:
-                raise
-            time.sleep(0.05)
+            return True
+        return False
+
+    eventually(removed, f"brief {path.name} to unlock for deletion")
 
 
 @dataclass(frozen=True)
@@ -179,12 +178,12 @@ class DispatchBench:
 
     def wait_for_settlement(self, id: str) -> None:
         # The runner discards the private folder and releases the target after it records the outcome.
-        deadline = time.monotonic() + 20
-        while time.monotonic() < deadline:
+        def settled() -> bool:
             row = _journal.get(self.home, id)
-            if row is None or json.loads(row["launch"]).get("remote") != "cleanup":
-                return
-            time.sleep(0.05)
+            return row is None or json.loads(row["launch"]).get("remote") != "cleanup"
+
+        with suppress(WaitTimeoutError):
+            eventually(settled, f"dispatch {id} to settle", timeout=20)
 
     @contextmanager
     def held_dispatch(self, id: str, connection: Connection) -> Iterator[dict[str, Any]]:
@@ -207,12 +206,7 @@ class DispatchBench:
         self.wait_for_file(self.temp / "starts")
 
     def wait_for_file(self, path: Path) -> None:
-        deadline = time.monotonic() + MEMBER_START_TIMEOUT
-        while time.monotonic() < deadline:
-            if path.is_file():
-                return
-            time.sleep(0.02)
-        pytest.fail(f"fake did not create {path}")
+        eventually(path.is_file, f"fake to create {path.name}", timeout=MEMBER_START_TIMEOUT)
 
 
 @pytest.fixture
@@ -277,9 +271,20 @@ def dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.Fi
         "        break\n"
         "    time.sleep(0.02)\n"
         'if (temp / "commit").exists():\n'
+        '    if (temp / "side-branch").exists():\n'
+        '        if (temp / "also-result").exists():\n'
+        '            subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "result first"], check=True)\n'
+        '        if (temp / "tag-side").exists():\n'
+        '            subprocess.run(["git", "tag", "side"], check=True)\n'
+        '        subprocess.run(["git", "switch", "-qc", "side"], check=True)\n'
+        '        if (temp / "drop-result").exists():\n'
+        '            subprocess.run(["git", "branch", "-qD", "legion-result"], check=True)\n'
         '    Path("result.txt").write_text("member result", encoding="utf-8")\n'
         '    subprocess.run(["git", "add", "result.txt"], check=True)\n'
         '    subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "commit", "-qm", "member result"], check=True)\n'
+        '    if (temp / "two-branches").exists():\n'
+        '        subprocess.run(["git", "switch", "-qc", "other"], check=True)\n'
+        '        subprocess.run(["git", "-c", "core.hooksPath=/dev/null", "commit", "--allow-empty", "-qm", "other result"], check=True)\n'
         'if (temp / "hold-after-commit").exists():\n'
         '    (temp / "committed").touch()\n'
         "    for _ in range(1500):\n"
@@ -426,7 +431,7 @@ def test_mcp_close_reconciles_and_remembers_closure(dispatch: DispatchBench) -> 
             assert refused["isError"]
             assert reason in refused["content"][0]["text"]
         assert not close_dispatch(connection, "first", 8)["isError"]
-        assert close_dispatch(connection, "first", 9)["content"][0]["text"] == "skip: dispatch first (already closed)"
+        assert close_dispatch(connection, "first", 9)["content"][0]["text"].splitlines()[0] == "skip: dispatch first (already closed)"
     assert dispatch.wait("first").returncode == 0
     with dispatch.connect() as connection:
         assert dispatch.start("first", connection=connection)["skip"]
@@ -597,6 +602,7 @@ def test_dispatch_runs_each_tool_and_persists_evidence(dispatch: DispatchBench, 
     if tool == "copilot":
         assert record["stdin"] == ""
     else:
+        assert record["stdin"].startswith(build_member_pack(tool))
         assert record["stdin"].endswith(BRIEF_TEXT)
     assert (
         record["args"]
@@ -742,8 +748,41 @@ def test_member_reads_private_attachment_copies(dispatch: DispatchBench, tmp_pat
         assert binary.name not in output
         assert str(tmp_path / "binary.dat") not in output
         assert "private attachment sentinel" not in output
-    assert close_run(dispatch.home, "first", codex_thread=SESSION) == "closed: dispatch first"
+    assert close_run(dispatch.home, "first", codex_thread=SESSION).splitlines()[0] == "closed: dispatch first"
     assert not inbox.parent.exists()
+
+
+def test_admission_refuses_brief_paths_missing_from_the_member_checkout(dispatch: DispatchBench) -> None:
+    brief = Path(dispatch.arguments("first")["brief"])
+    ignored = dispatch.temp / "prior notes.md"
+    ignored.write_text("fixture notes", encoding="utf-8")
+    untracked = dispatch.repo / "loose.md"
+    untracked.touch()
+    lane_draft = dispatch.worktree / "lane.md"
+    lane_draft.touch()
+    for reference, expected, attachments in (
+        ('".legion/temp/prior notes.md"', ".legion/temp/prior notes.md", []),
+        (f"[notes](<{untracked}>)", "loose.md", []),
+        ("./lane.md", "lane.md", []),
+        ('".legion/temp/prior notes.md"', ".legion/temp/prior notes.md", [ignored]),
+    ):
+        brief.write_text(f"Read {reference}.", encoding="utf-8")
+        with pytest.raises(DispatchError) as refusal:
+            dispatch.admit("first", attachments=attachments)
+        assert str(refusal.value) == f"The member cannot see {expected}. Add it to attachments and refer to it by inbox basename."
+        assert not _home.dispatch_journal(dispatch.home).exists()
+    lane_draft.unlink()
+    assert dispatch.snapshots() == []
+
+    brief.write_text("Read [rules](.gitignore) and `prior notes.md` from LEGION_INBOX.", encoding="utf-8")
+    member_triggers(dispatch, "hold")
+    receipt = dispatch.admit("first", attachments=[ignored])
+    brief.write_text('Read ".legion/temp/prior notes.md".', encoding="utf-8")
+    repeated = dispatch.admit("first", attachments=[ignored])
+    assert repeated.skip
+    assert repeated.id == receipt.id
+    (dispatch.temp / "hold").unlink()
+    assert dispatch.wait("first").returncode == 0
 
 
 def test_concurrent_attachment_replay_survives_source_removal_and_close(dispatch: DispatchBench, tmp_path: Path) -> None:
@@ -769,8 +808,8 @@ def test_concurrent_attachment_replay_survives_source_removal_and_close(dispatch
     assert dispatch.admit("same", attachments=[second, first]).skip
     with pytest.raises(DispatchError, match="exists with other inputs"):
         dispatch.admit("same", attachments=[first])
-    assert close_run(dispatch.home, "same", codex_thread=SESSION) == "closed: dispatch same"
-    assert close_run(dispatch.home, "same", codex_thread=SESSION) == "skip: dispatch same (already closed)"
+    assert close_run(dispatch.home, "same", codex_thread=SESSION).splitlines()[0] == "closed: dispatch same"
+    assert close_run(dispatch.home, "same", codex_thread=SESSION).splitlines()[0] == "skip: dispatch same (already closed)"
     assert dispatch.admit("same", attachments=[first, second]).skip
     assert not dispatch.snapshots()
     assert len(dispatch.member_records()) == 1
@@ -802,7 +841,7 @@ def test_resume_has_only_the_new_attachment_snapshot(dispatch: DispatchBench, tm
     assert dispatch.admit("third", brief=third_brief, resume="second", attachments=[]).skip
     assert len(dispatch.snapshots()) == 2
     for id in ("first", "second", "third"):
-        assert close_run(dispatch.home, id, codex_thread=SESSION) == f"closed: dispatch {id}"
+        assert close_run(dispatch.home, id, codex_thread=SESSION).splitlines()[0] == f"closed: dispatch {id}"
     assert not dispatch.snapshots()
 
 
@@ -967,7 +1006,7 @@ def test_start_failure_leaves_snapshot_for_terminal_close(dispatch: DispatchBenc
     (snapshot,) = dispatch.snapshots()
     assert (snapshot / "inbox/input.txt").is_file()
     assert dispatch.admit("failed", attachments=[source]).skip
-    assert close_run(dispatch.home, "failed", codex_thread=SESSION) == "closed: dispatch failed"
+    assert close_run(dispatch.home, "failed", codex_thread=SESSION).splitlines()[0] == "closed: dispatch failed"
     assert not snapshot.exists()
 
 
@@ -984,7 +1023,7 @@ def test_attachment_snapshot_accepts_an_aliased_legion_home(dispatch: DispatchBe
         assert dispatch.wait("aliased").returncode == 0
         (snapshot,) = dispatch.snapshots()
         assert (snapshot / "inbox/input.txt").read_bytes() == b"attachment"
-        assert close_run(alias, "aliased", codex_thread=SESSION) == "closed: dispatch aliased"
+        assert close_run(alias, "aliased", codex_thread=SESSION).splitlines()[0] == "closed: dispatch aliased"
         assert not snapshot.exists()
     finally:
         if sys.platform == "win32":
@@ -997,8 +1036,12 @@ def test_attachment_snapshot_accepts_an_aliased_legion_home(dispatch: DispatchBe
 def test_attachment_close_leaves_replacement_links_and_unrelated_files_alone(dispatch: DispatchBench, tmp_path: Path, component: str) -> None:
     source = tmp_path / "input.txt"
     source.write_bytes(b"original")
-    dispatch.admit("first", attachments=[source])
+    receipt = dispatch.admit("first", attachments=[source])
+    assert receipt.runner_pid is not None
     assert dispatch.wait("first").returncode == 0
+    # The journal can show completion while the runner still holds the lease guard.
+    with suppress(psutil.NoSuchProcess):
+        psutil.Process(receipt.runner_pid).wait(timeout=20)
     (snapshot,) = dispatch.snapshots()
     inbox = snapshot / "inbox"
     saved = snapshot.with_name("saved-inbox")
@@ -1035,7 +1078,7 @@ def test_attachment_close_leaves_replacement_links_and_unrelated_files_alone(dis
     can_close = component == "absent" or (component == "hardlink" and os.name != "nt")
     try:
         if can_close:
-            assert close_run(dispatch.home, "first", codex_thread=SESSION) == "closed: dispatch first"
+            assert close_run(dispatch.home, "first", codex_thread=SESSION).splitlines()[0] == "closed: dispatch first"
         else:
             with pytest.raises(DispatchError, match=r"Remove the leftover files in the run's attachment folder, then close again\.$"):
                 close_run(dispatch.home, "first", codex_thread=SESSION)
@@ -1060,7 +1103,7 @@ def test_attachment_close_leaves_replacement_links_and_unrelated_files_alone(dis
             leaf.unlink()
         target.chmod(0o600)
     if not can_close:
-        assert close_run(dispatch.home, "first", codex_thread=SESSION) == "closed: dispatch first"
+        assert close_run(dispatch.home, "first", codex_thread=SESSION).splitlines()[0] == "closed: dispatch first"
     assert not snapshot.exists()
 
 
@@ -1098,6 +1141,23 @@ def test_a_live_block_fails_the_reserved_run_and_the_next_dispatch_checks_again(
         dispatch.start("recovered", tool="codex", connection=connection)
     assert dispatch.wait("recovered").returncode == 0
     assert not (dispatch.home / ".legion/temp/limits").exists()
+
+
+def test_dispatch_limits_probe_records_subscription_pool(dispatch: DispatchBench) -> None:
+    probe = dispatch.home.parent / "probe"
+    fixture = probe / "reply.json"
+    codex_metadata(fixture, 50, datetime.now(UTC) + timedelta(hours=1))
+    replies = json.loads(fixture.read_text(encoding="utf-8"))
+    replies["account/read"]["result"]["account"]["planType"] = "plus"
+    fixture.write_text(json.dumps(replies), encoding="utf-8")
+    dispatch.start("learn-pool", tool="codex")
+    assert dispatch.wait("learn-pool").returncode == 0
+
+    fixture.unlink()
+    result = CliRunner().invoke(main, ["--home", str(dispatch.home), "limits", "--id", "codex-a", "--json"])
+    assert result.exit_code == 0
+    [report] = json.loads(result.stdout)
+    assert (report["pool"], report["plan"], report["state"], report["rows"][0]["left"]) == (["codex-a"], "plus", "unknown", "unknown")
 
 
 @pytest.mark.parametrize(
@@ -1260,6 +1320,89 @@ def test_review_requires_frozen_checkout_and_reserves_its_outputs(dispatch: Disp
     result = dispatch.wait("second")
     assert result.returncode == 0
     assert "checkout: unchanged" in result.stdout
+    assert not dispatch.close_dispatch("second")["isError"]
+    assert dispatch.worktree.is_dir()
+
+
+@pytest.mark.parametrize("changed", [False, True])
+def test_fresh_review_owns_its_checkout(dispatch: DispatchBench, changed: bool) -> None:
+    repo = dispatch.repo
+    old_commit = git(repo, "rev-parse", "HEAD")
+    git(repo, "commit", "--allow-empty", "-qm", "newer")
+    temp = repo / ".legion/temp"
+    temp.mkdir(parents=True, exist_ok=True)
+    brief = temp / "review.md"
+    brief.write_text(BRIEF_TEXT, encoding="utf-8")
+    report = temp / "result.md"
+    (dispatch.temp / "report").touch()
+    inputs = dispatch.arguments("automatic", mode="review", commit=old_commit[:12], brief=str(brief), report=str(report))
+    del inputs["worktree"]
+    request = Request.model_validate(inputs)
+    before = git(repo, "worktree", "list", "--porcelain")
+    with pytest.raises(DispatchError, match="must be inside"):
+        start(dispatch.home, request.model_copy(update={"report": dispatch.temp / "outside.md"}), codex_thread=SESSION)
+    assert git(repo, "worktree", "list", "--porcelain") == before
+    report.touch()
+    with pytest.raises(DispatchError, match="output exists"):
+        start(dispatch.home, request, codex_thread=SESSION)
+    assert git(repo, "worktree", "list", "--porcelain") == before
+    report.unlink()
+    (temp / "extra.md").touch()
+    brief.write_text("Read `.legion/temp/extra.md`.", encoding="utf-8")
+    with pytest.raises(DispatchError, match=r"The member cannot see \.legion/temp/extra\.md"):
+        start(dispatch.home, request, codex_thread=SESSION)
+    assert git(repo, "worktree", "list", "--porcelain") == before
+    brief.write_text(BRIEF_TEXT, encoding="utf-8")
+    receipt = start(dispatch.home, request, codex_thread=SESSION)
+    worktrees = git(repo, "worktree", "list", "--porcelain")
+    (checkout,) = temp.glob("review-*")
+    assert f"HEAD {old_commit}\ndetached" in worktrees
+    assert git(checkout, "rev-parse", "HEAD") == old_commit
+    assert start(dispatch.home, request, codex_thread=SESSION).skip
+    assert git(repo, "worktree", "list", "--porcelain") == worktrees
+    assert dispatch.wait(receipt.id).returncode == 0
+    scratch = checkout / ".legion/temp/keep.txt"
+    if changed:
+        scratch.parent.mkdir(parents=True)
+        scratch.write_text("keep", encoding="utf-8")
+    closed = close_run(dispatch.home, receipt.id, codex_thread=SESSION)
+    assert closed.startswith("closed: dispatch automatic")
+    if changed:
+        assert str(checkout) in closed
+        assert scratch.read_text(encoding="utf-8") == "keep"
+    else:
+        assert not checkout.exists()
+        assert git(repo, "worktree", "list", "--porcelain") == before
+        git(repo, "worktree", "add", "--quiet", "--detach", str(checkout), old_commit)
+        assert close_run(dispatch.home, receipt.id, codex_thread=SESSION).startswith("skip: dispatch automatic")
+        assert checkout.is_dir()
+    assert report.read_text(encoding="utf-8") == "member report"
+    assert brief.read_text(encoding="utf-8") == BRIEF_TEXT
+
+
+@pytest.mark.parametrize(("commit", "reason"), [("filtered", "without Git filters"), ("missing-review", "commit .* not found")])
+def test_fresh_review_refuses_invalid_snapshot_without_leaving_a_checkout(dispatch: DispatchBench, commit: str, reason: str) -> None:
+    repo = dispatch.repo
+    (repo / ".gitattributes").write_text("*.txt filter=lfs\n", encoding="utf-8")
+    (repo / "fixture.txt").touch()
+    git(repo, "add", ".gitattributes", "fixture.txt")
+    git(repo, "commit", "-qm", "filtered snapshot")
+    # Only the pinned tree has filters. The repository's current files and index are clean.
+    filtered = git(repo, "rev-parse", "HEAD")
+    git(repo, "rm", "--quiet", ".gitattributes")
+    git(repo, "commit", "-qm", "unfiltered snapshot")
+    temp = repo / ".legion/temp"
+    temp.mkdir(parents=True, exist_ok=True)
+    brief = temp / "review.md"
+    brief.write_text(BRIEF_TEXT, encoding="utf-8")
+    inputs = dispatch.arguments("automatic", mode="review", commit=filtered if commit == "filtered" else commit, brief=str(brief), report=str(temp / "result.md"))
+    del inputs["worktree"]
+    before = git(repo, "worktree", "list", "--porcelain")
+    with pytest.raises(DispatchError, match=reason):
+        start(dispatch.home, Request.model_validate(inputs), codex_thread=SESSION)
+    assert git(repo, "worktree", "list", "--porcelain") == before
+    assert not list(temp.glob("review-*"))
+    assert not git(repo, "status", "--porcelain")
 
 
 def test_review_reports_an_attached_checkout_as_changed(dispatch: DispatchBench) -> None:
@@ -1280,14 +1423,15 @@ def test_review_reports_an_attached_checkout_as_changed(dispatch: DispatchBench)
 
 def collect_when_sealed(dispatch: DispatchBench, id: str) -> str:
     # The supervisor outlives the runner and seals the result when the member ends.
-    deadline = time.monotonic() + 30
-    while True:
+    def collect() -> str:
         try:
             return collect_run(dispatch.home, id, codex_thread=SESSION)
         except _exchange.CollectError as error:
-            if error.exit_code != 5 or time.monotonic() > deadline:
+            if error.exit_code != 5:
                 raise
-            time.sleep(0.1)
+            return ""
+
+    return eventually(collect, f"dispatch {id} to seal its result")
 
 
 @pytest.mark.parametrize("kind", ["update", "lost"])
@@ -1539,9 +1683,10 @@ def test_remote_admission_checks_the_repository_before_ssh(dispatch: DispatchBen
         ("down", "cannot connect over ssh; check Host build-box in your SSH config"),
         ("missing", "run legion remote deploy build-box"),
         ("missing-os", "worker build-box was set up before deploy; run legion remote deploy build-box once."),
-        ("admin", "Legion does not run as an administrator on a worker; use a dedicated login."),
+        ("admin", "the SSH login is an administrator; use a dedicated standard login"),
         ("protocol", f"exchange protocol {EXCHANGE_PROTOCOL} expected, worker speaks {EXCHANGE_PROTOCOL + 1}; update Legion on the side that is older."),
-        ("unsupported", "the worker operating system is not supported"),
+        ("unsupported", "Legion workers on this operating system are not supported yet"),
+        ("unknown", "the worker refused the request."),
         ("identity", "now reaches a different machine or login"),
         ("identity-after-hello", "now reaches a different machine or login"),
         ("root", "invalid hello reply"),
@@ -1565,6 +1710,7 @@ def test_remote_admission_refusals_leave_no_reservation(dispatch: DispatchBench,
         "admin": "Legion does not run as an administrator on a worker; use a dedicated login.",
         "protocol": f"exchange protocol {EXCHANGE_PROTOCOL} expected, worker speaks {EXCHANGE_PROTOCOL + 1}; update Legion on the side that is older.",
         "unsupported": "this worker operating system is not supported",
+        "unknown": "arbitrary worker refusal text",
     }.get(case)
     if case == "identity":
         hello["identity"] = "b" * 32
@@ -1623,6 +1769,36 @@ def test_a_private_checkout_keeps_the_target_author_when_git_needs_a_configured_
     assert git(dispatch.worktree, "log", "-1", "--format=%an <%ae>") == "Project Author <project@example.invalid>"
 
 
+@pytest.mark.parametrize(
+    ("variant", "kept"),
+    [
+        (["drop-result"], {"side": "member result"}),
+        (["tag-side", "two-branches"], {"side": "member result", "other": "other result"}),
+        (["also-result"], {"side": "member result"}),
+    ],
+)
+def test_commits_on_other_branches_come_back_as_kept_refs(dispatch: DispatchBench, variant: list[str], kept: dict[str, str]) -> None:
+    member_triggers(dispatch, "commit", "side-branch", *variant)
+    admitted = head(dispatch)
+    dispatch.start("first")
+    waited = dispatch.wait("first")
+    assert waited.returncode == 0, waited.stdout
+    # The result branch is applied as usual; the run settled and its copy is gone.
+    if "also-result" in variant:
+        assert git(dispatch.worktree, "log", "-1", "--format=%s %P") == f"result first {admitted}"
+    else:
+        assert head(dispatch) == admitted
+    assert not dispatch.private.exists()
+    log = Path(next(line for line in waited.stdout.splitlines() if line.startswith("log: ")).removeprefix("log: ")).read_text(encoding="utf-8")
+    for name, subject in kept.items():
+        ref = f"refs/legion/kept/first/{name}"
+        tip = git(dispatch.worktree, "rev-parse", "--verify", ref)
+        assert git(dispatch.worktree, "log", "-1", "--format=%s", tip) == subject
+        assert f"kept: {ref} {tip}" in log
+    assert git(dispatch.worktree, "for-each-ref", "--format=%(refname)", "refs/legion/kept/") == "\n".join(sorted(f"refs/legion/kept/first/{name}" for name in kept))
+    assert not git(dispatch.worktree, "tag", "--list", "side")
+
+
 @pytest.mark.parametrize("dispatch", ["sha1", "sha256"], indirect=True)
 def test_a_build_works_from_one_commit_in_a_fresh_checkout_and_returns_checked_commits(dispatch: DispatchBench) -> None:
     (dispatch.worktree / "notes.txt").write_text("history the member must not see", encoding="utf-8")
@@ -1633,9 +1809,12 @@ def test_a_build_works_from_one_commit_in_a_fresh_checkout_and_returns_checked_c
     member_triggers(dispatch, "commit", "report")
     with dispatch.connect() as connection, dispatch.held_dispatch("first", connection):
         dispatch.wait_for_start()
-        deadline = time.monotonic() + 10
-        while SESSION not in (output := progress(dispatch.home, "first")) and time.monotonic() < deadline:
-            time.sleep(0.05)
+
+        def progress_with_session() -> str:
+            output = progress(dispatch.home, "first")
+            return output if SESSION in output else ""
+
+        output = eventually(progress_with_session, "dispatch progress with the member session ID")
         assert output.startswith("skipped 0 bytes\n")
         assert SESSION in output
     (record,) = dispatch.member_records()

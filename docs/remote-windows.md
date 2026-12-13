@@ -18,25 +18,7 @@
    ssh-keygen -t ed25519
    ```
 
-   To display the public key on HOST, use the command for your shell. If you use an existing key, use its `.pub` file path.
-
-   Use PowerShell for this command.
-
-   ```powershell
-   Get-Content ~/.ssh/id_ed25519.pub
-   ```
-
-   Use Command Prompt for this command.
-
-   ```bat
-   type %USERPROFILE%\.ssh\id_ed25519.pub
-   ```
-
-   On macOS or Linux, use this command.
-
-   ```sh
-   cat ~/.ssh/id_ed25519.pub
-   ```
+   Show the public key with `cat ~/.ssh/id_ed25519.pub` on macOS and Linux (`Get-Content ~/.ssh/id_ed25519.pub` in PowerShell on Windows). For an existing key, use its `.pub` file path.
 
 4. In the REMOTE setup prompt, paste the whole public key line starting with `ssh-ed25519` or `ssh-rsa`. Record the IPv4 address for the connected Wi-Fi or Ethernet adapter that HOST can reach, along with the SSH host key fingerprint REMOTE prints. Keep REMOTE awake while it is plugged in.
 
@@ -55,18 +37,6 @@
    ssh build-box
    ```
 
-7. On HOST, add the account using `claude` or `codex` in place of `<tool>`. Review the plan and approve it. Legion uses the standard Windows user to prepare the worker and prints the account ID.
-
-   ```sh
-   legion account add <tool> --remote build-box
-   ```
-
-8. On HOST, sign in with the ID Legion printed. This signs the account in on REMOTE.
-
-   ```sh
-   legion account signin <id>
-   ```
-
 To skip the Install or Uninstall menu and the user name prompt on REMOTE, pass the action and user name directly. The setup still prompts for any password it needs and for HOST's public key.
 
 ```powershell
@@ -75,23 +45,13 @@ To skip the Install or Uninstall menu and the user name prompt on REMOTE, pass t
 
 ## Uninstall
 
-1. On HOST, settle the worker's runs and remove each Legion account that uses the worker. Then forget the enrollment. You can remove the `Host build-box` entry from `~/.ssh/config` if you no longer use it.
-
-   ```sh
-   legion account remove <id>
-   ```
-
-   ```sh
-   legion remote remove build-box
-   ```
-
-2. On REMOTE, sign out the worker user and stop its sessions. Open PowerShell as administrator, run the command below and confirm the removal after checking the user and profile path it shows. Uninstall removes the Windows profile, including its files, and then the local user. It accepts only standard local accounts with the `Legion worker` description. To use the menu, run the setup command from step 1 above and choose **Uninstall**.
+1. After [retiring the worker on HOST](reference.md#host-checklist), sign out the worker user and stop its sessions on REMOTE. Open PowerShell as administrator, run the command below and confirm the removal after checking the user and profile path it shows. Uninstall removes the Windows profile, including its files, and then the local user. It accepts only standard local accounts with the `Legion worker` description. To use the menu, run the setup command from step 1 above and choose **Uninstall**.
 
    ```powershell
    & ([scriptblock]::Create((irm https://raw.githubusercontent.com/BlackGad/ps-legion-marketplace/main/remote.ps1))) -Uninstall -UserName legion
    ```
 
-3. OpenSSH Server, its service and its firewall rule stay in place. If you also want to remove OpenSSH Server, run the command on REMOTE that matches how it was installed.
+2. OpenSSH Server, its service and its firewall rule stay in place. If you also want to remove OpenSSH Server, run the command on REMOTE that matches how it was installed.
 
    Use this command for the Windows optional feature.
 
@@ -127,3 +87,7 @@ To skip the Install or Uninstall menu and the user name prompt on REMOTE, pass t
 - **SSH times out and REMOTE reports a Public network.** If it is the trusted network that connects HOST and REMOTE, run the command setup prints to change that connection to Private. Rerun setup on REMOTE, then try SSH again from HOST.
 - **SSH asks for a password.** Check that HOST uses the private key matching the public key you pasted. On REMOTE, check that `authorized_keys` is in the worker user's actual profile and that only the worker user, SYSTEM and Administrators have access. Rerun setup on REMOTE to fix the file permissions.
 - **A preparation step failed.** Rerun the same command on the machine where it failed. REMOTE setup and Legion's account preparation check for work that is already complete.
+
+## On HOST
+
+Once SSH works, follow the [host checklist](reference.md#host-checklist) to add the account, sign in, collect the first task, deploy updates and retire the worker.

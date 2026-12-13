@@ -10,6 +10,7 @@ from typing import Any
 from unittest.mock import Mock, call
 
 import pytest
+from waiting import eventually
 
 
 RUNNER = Path(__file__).resolve().parents[1] / "integration" / "run.py"
@@ -500,7 +501,7 @@ def test_no_ci_writes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert not (tmp_path / "out").exists()
 
 
-@pytest.mark.parametrize(("tool", "runtime"), [("codex", "tmp/arg0-linux/codex-arg0-test/file"), ("copilot", "logs/process-123-456.log")])
+@pytest.mark.parametrize(("tool", "runtime"), [("codex", "tmp/arg0-linux/codex-arg0-test/file"), ("copilot", "logs/process-123-456.log"), ("copilot", "logs/.process-123-456.log.lock")])
 def test_snapshot_excludes_cli_runtime_files(tmp_path: Path, tool: str, runtime: str) -> None:
     instance = make_runner(tmp_path)
     path = instance.folder(tool) / runtime
@@ -509,6 +510,33 @@ def test_snapshot_excludes_cli_runtime_files(tmp_path: Path, tool: str, runtime:
     first = instance.home_snapshot()
     path.write_text("two", encoding="utf-8")
     assert instance.home_snapshot() == first
+
+
+@pytest.mark.parametrize("settings_changed", [False, True], ids=["log-locks-only", "settings-changed"])
+def test_install_repeat_with_copilot_log_locks(tmp_path: Path, settings_changed: bool) -> None:
+    instance = make_runner(tmp_path)
+    copilot = instance.folder("copilot")
+    logs = copilot / "logs"
+    logs.mkdir(parents=True)
+    settings = copilot / "settings.json"
+    settings.write_text("{}", encoding="utf-8")
+    instance.state["snapshot"] = instance.home_snapshot()
+
+    def install(*_args: str) -> str:
+        (logs / ".process-123-456.log.lock").touch()
+        (logs / ".process-124-457.log.lock").touch()
+        if settings_changed:
+            settings.write_text('{"extraKnownMarketplaces": {}}', encoding="utf-8")
+        return runner.INSTALLATION_NO_CHANGES
+
+    instance.legion = Mock(side_effect=install)
+    if settings_changed:
+        with pytest.raises(AssertionError) as error:
+            instance.install_repeat()
+        assert str(error.value).splitlines()[1:] == ["changed: .copilot/settings.json"]
+    else:
+        assert instance.install_repeat() == runner.INSTALLATION_NO_CHANGES
+    instance.legion.assert_called_once_with("install", "--source", str(instance.checkout), "--ref", "release", "--yes")
 
 
 @pytest.mark.parametrize(("tool", "runtime"), [("codex", "tmp/arg0-linux/codex-arg0-test/apply_patch"), ("copilot", "logs/process-123-456.log")])
@@ -884,11 +912,7 @@ time.sleep(120)
         probe(tmp_path, script, 2)
     assert time.monotonic() - start < 40
     child_pid = int(pid_file.read_text(encoding="utf-8"))
-    for _ in range(50):
-        if not pid_exists(child_pid):
-            break
-        time.sleep(0.1)
-    assert not pid_exists(child_pid)
+    eventually(lambda: not pid_exists(child_pid), f"probe child {child_pid} to exit", timeout=5)
 
 
 @pytest.mark.integration

@@ -9,6 +9,7 @@ import sys
 from pathlib import Path
 
 import psutil
+from fake_log import append_json_line
 
 CONFIG = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "copilot": "COPILOT_HOME"}
 MARKETPLACE = "ps-legion-marketplace"
@@ -27,8 +28,7 @@ def write_shim(bin_dir: Path, name: str, script: Path) -> None:
 
 
 def log_call(path: Path, args: list[str]) -> None:
-    with path.open("a", encoding="utf-8") as stream:
-        print(json.dumps(args), file=stream)
+    append_json_line(path, args)
 
 
 def stall(path: Path) -> None:

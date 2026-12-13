@@ -31,6 +31,7 @@ from legion.core._strategy_models import (
     BacklogItem,
     Goal,
     Milestone,
+    Revision,
     TaskNumber,
     TimestampId,
     Task,
@@ -52,7 +53,7 @@ ASSIGNED = {"id", "status", "revision", "goalId", "milestoneId", "fromBacklog", 
 # Never changed by `set`.
 FIXED = {"id", "status", "waitingOn", "fromBacklog", "goalId", "milestoneId", "origin"}
 WORK_MOVES = {
-    "planned": ("active", "dropped"),
+    "planned": ("active", "done", "dropped"),
     "active": ("waiting", "paused", "done", "dropped"),
     "waiting": ("active", "dropped"),
     "paused": ("active", "dropped"),
@@ -60,7 +61,7 @@ WORK_MOVES = {
 MOVES = {
     "goal": WORK_MOVES,
     "milestone": WORK_MOVES,
-    "task": {"planned": ("active", "dropped"), "active": ("waiting", "done", "dropped"), "waiting": ("active", "dropped")},
+    "task": {"planned": ("active", "done", "dropped"), "active": ("waiting", "done", "dropped"), "waiting": ("active", "dropped")},
     "backlog": {"open": ("planned",), "planned": ("open",)},
 }
 PARENTS = {"goal": set(), "milestone": {"goal_id"}, "task": {"goal_id", "milestone_id"}}
@@ -403,6 +404,54 @@ def _check_children(place: Place, old: Any) -> None:
         raise StrategyError(f"goal {old.title} has unclosed milestones; close or drop them first")
 
 
+def _finished_milestone(state: Path, goal: str, name: str) -> None:
+    place = _place(state, "milestone", name, goal)
+    milestone = _stored(place, missing=f"milestone {name} has no milestone.json")
+    if milestone.id != name or milestone.goal_id != goal:
+        raise StrategyError(f"milestone {name} does not belong in goal {goal}")
+    if milestone.status not in ("done", "dropped"):
+        raise StrategyError(f"milestone {milestone.title} is unfinished; finish or drop it first")
+    _finished_tasks(place)
+
+
+def _finished_tasks(milestone: Place) -> None:
+    tasks = Place(milestone.state, "task", milestone.goal, milestone.id)
+    _no_links(milestone.state, tasks.collection)
+    if not tasks.collection.exists():
+        return
+    if not tasks.collection.is_dir():
+        raise StrategyError(f"milestone {milestone.id}: tasks is not a folder")
+    try:
+        with os.scandir(tasks.collection) as entries:
+            paths = sorted(Path(entry.path) for entry in entries)
+    except OSError:
+        raise StrategyError(f"milestone {milestone.id}: could not list tasks") from None
+    for path in paths:
+        if not path.match("*.json") or path.name == "order.json":
+            continue
+        place = _place(milestone.state, "task", path.stem, milestone.goal, milestone.id)
+        task = _stored(place)
+        if task.id != path.stem or task.goal_id != milestone.goal or task.milestone_id != milestone.id:
+            raise StrategyError(f"task {path.stem} does not belong in milestone {milestone.id}")
+        if task.status not in ("done", "dropped"):
+            raise StrategyError(f"task {task.title} is unfinished; finish or drop it first")
+
+
+def _check_finished_children(place: Place) -> None:
+    # Planned work goes straight to done only when nothing under it, at any depth, is unfinished.
+    if place.kind == "milestone":
+        _finished_tasks(place)
+    elif place.kind == "goal":
+        milestones = Place(place.state, "milestone", place.id)
+        _no_links(place.state, milestones.collection)
+        if milestones.collection.exists() and not milestones.collection.is_dir():
+            raise StrategyError(f"goal {place.id}: milestones is not a folder")
+        if milestones.collection.is_dir():
+            for child in sorted(milestones.collection.iterdir()):
+                if child.is_dir():
+                    _finished_milestone(place.state, place.id, child.name)
+
+
 def _move_milestone(place: Place, goal_id: str, change: Change) -> Place:
     state = place.state
     _parent(state, "milestone", goal_id, None)
@@ -418,22 +467,90 @@ def _move_milestone(place: Place, goal_id: str, change: Change) -> Place:
     return destination
 
 
-def _move(state: Path, group: str, kind: str, raw: dict[str, object], why: Optional[str], target: Target) -> Outcome:
-    place = _place(state, kind, _text(raw.get("id")), _text(raw.get("goalId")), _text(raw.get("milestoneId")))
+def _move_candidates(state: Path, kind: str, ident: str) -> Iterator[Place]:
+    goals = Place(state, "goal")
+    _no_links(state, goals.collection)
+    for goal in _open_ids(goals):
+        if kind == "milestone":
+            yield Place(state, kind, goal, id=ident)
+            continue
+        milestones = Place(state, "milestone", goal)
+        _no_links(state, milestones.collection)
+        for milestone in _open_ids(milestones):
+            yield Place(state, kind, goal, milestone, ident)
+
+
+def _move_place(state: Path, kind: str, raw: dict[str, object]) -> Place:
+    ident = _text(raw.get("id"))
+    if kind == "goal" or "goalId" in raw or "milestoneId" in raw:
+        return _place(state, kind, ident, _text(raw.get("goalId")), _text(raw.get("milestoneId")))
+    identifier = _check_id(TaskNumber if kind == "task" else TimestampId, ident, "id")
+    match = None
+    for candidate in _move_candidates(state, kind, identifier):
+        _no_links(state, candidate.file)
+        if candidate.file.is_file():
+            if match is not None:
+                raise StrategyError(f"item {identifier} is ambiguous; supply its source parent IDs")
+            match = candidate
+    if match is None:
+        raise StrategyError(f"item {identifier} not found")
+    return _place(state, kind, identifier, match.goal, match.milestone)
+
+
+def _goals_move_source(state: Path, kind: str, raw: dict[str, object]) -> tuple[Place, Any]:
+    allowed = {"id", "revision", "status"} | {to_camel(parent) for parent in PARENTS[kind]}
+    if raw.get("status") == "waiting":
+        allowed.add("waitingOn")
+    if extra := raw.keys() - allowed:
+        raise StrategyError(f"item.{min(extra)} is not used by move")
+    place = _move_place(state, kind, raw)
+    old = _stored(place, missing=f"item {place.id} not found")
+    try:
+        revision = TypeAdapter(Revision).validate_python(raw.get("revision"), strict=True)
+    except ValidationError:
+        raise StrategyError("item.revision must be a positive integer") from None
+    if revision != old.revision:
+        raise StrategyError(STALE)
+    return place, old
+
+
+def _check_move_status(kind: str, old_status: str, desired: object) -> None:
+    if desired not in MOVES[kind].get(old_status, ()):
+        raise StrategyError(f"cannot move {kind} from {old_status} to {desired}")
+
+
+def _backlog_move_source(state: Path, raw: dict[str, object]) -> tuple[Place, Any]:
+    place = _place(state, "backlog", _text(raw.get("id")))
     old = _stored(place)
-    desired = raw.get("status")
-    parsed = _parse(kind, raw, status=old.status, waitingOn=getattr(old, "waiting_on", None))
+    parsed = _parse("backlog", raw, status=old.status, waitingOn=None)
     if parsed.revision != old.revision:
         raise StrategyError(STALE)
-    goal_id = _check_id(TimestampId, target.goal_id, "target.goalId") if "goal_id" in target.model_fields_set else None
-    if (goal_id is None or desired != old.status) and desired not in MOVES[kind].get(old.status, ()):
-        raise StrategyError(f"cannot move {kind} from {old.status} to {desired}")
+    _check_move_status("backlog", old.status, raw.get("status"))
     if {**_dict(parsed), "revision": 0} != {**_dict(old), "revision": 0}:
         raise StrategyError("only the status can change with move; use set for other fields")
+    return place, old
+
+
+def _move(state: Path, group: str, kind: str, raw: dict[str, object], why: Optional[str], target: Target) -> Outcome:
+    desired = raw.get("status")
+    update_waiting = desired == "waiting" and "waitingOn" in raw
+    goal_id = None
+    if kind == "backlog":
+        place, old = _backlog_move_source(state, raw)
+    else:
+        place, old = _goals_move_source(state, kind, raw)
+        if "goal_id" in target.model_fields_set:
+            goal_id = _check_id(TimestampId, target.goal_id, "target.goalId")
+        if desired != old.status or (goal_id is None and not update_waiting):
+            _check_move_status(kind, old.status, desired)
     if desired == "dropped" and not (why and why.strip()):
         raise StrategyError("a reason is required")
+    if kind != "backlog" and old.status == "planned" and desired == "done":
+        if goal_id not in (None, place.goal):
+            raise StrategyError("a milestone cannot move to another goal and finish in the same write")
+        _check_finished_children(place)
     change = Change()
-    if goal_id == place.goal and desired == old.status:
+    if goal_id in (None, place.goal) and desired == old.status and (not update_waiting or raw["waitingOn"] == old.waiting_on):
         return Outcome({"skip": "already done", "item": _dict(old)})
     if desired == "dropped" and kind in ("goal", "milestone"):
         if goal_id is not None:
@@ -442,10 +559,11 @@ def _move(state: Path, group: str, kind: str, raw: dict[str, object], why: Optio
         _archive(state, place, old, "dropped", why or "", "-", change)
         return Outcome({"id": old.id, "outcome": "dropped"}, f'{group}: drop "{old.title}"', change=change)
     data = {**_dict(old), "status": desired, "revision": old.revision + 1}
-    if desired != old.status:
-        data.pop("waitingOn", None)
-        if desired == "waiting":
+    if desired == "waiting":
+        if desired != old.status or update_waiting:
             data["waitingOn"] = raw.get("waitingOn")
+    else:
+        data.pop("waitingOn", None)
     if kind == "milestone" and desired == "done":
         data.pop("stage", None)
     new = _parse(kind, data)

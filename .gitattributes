@@ -1,4 +1,5 @@
 /plugins/legion/tools.json text eol=lf
+/tools/README.md text eol=lf
 /plugins/legion/containment/check.sh text eol=lf
 /install.sh text eol=lf
 /remote.sh text eol=lf

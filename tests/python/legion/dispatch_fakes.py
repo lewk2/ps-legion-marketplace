@@ -123,7 +123,7 @@ def external_dispatch(action: str, value: str) -> Iterator[None]:
             if action == "replace-source":
                 path.with_suffix(".replacement").replace(path)
             if action == "slow-source":
-                time.sleep(3.1)
+                time.sleep(3.1)  # wait-ok: inject a slow read to exercise attachment progress reporting
         return real_builtin_open(path, *args, **kwargs)
 
     external = {

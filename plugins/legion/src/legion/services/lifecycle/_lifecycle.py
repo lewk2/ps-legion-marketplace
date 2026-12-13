@@ -70,13 +70,19 @@ from legion.services.lifecycle._catalog import (
 from legion.services.repository._footprints import FootprintError
 from legion.services.dispatch._security import SecurityError, container_folder
 from legion.services.dispatch import DispatchError
-from legion.services.workers import WorkerError, _container, _deploy
+from legion.services.workers import (
+    WorkerError,
+    _container,
+    _deploy,
+    _setup,
+)
 
 Intent = Literal["setup", "install", "update"]
 Copy = tuple[str, Path]
 NOTES_TEMPLATE = PLUGIN_ROOT / "skills/legion-personalisation/references/notes-template.md"
 NEEDS_SETUP = "Some steps need approval. Run legion setup."
 COMMAND_SECONDS = 180.0
+MEMBERS_KEEP_PLUGIN = "Running members keep their current plugin until they exit. Let them finish before updating."
 
 
 class LifecycleError(ValueError):
@@ -289,6 +295,8 @@ def _plan_command(changes: Plan, home: Path, source: _plugins.Source, roots: lis
         if not updating:
             changes.notices.clear()
             changes.summary = "Nothing to do. Legion is already installed for the available targets."
+    elif updating and _stop_event.running_members(home):
+        changes.notices.append(MEMBERS_KEEP_PLUGIN)
 
 
 def _removal_targets(home: Path, catalog: ToolsCatalog, settings: PersonalisationSettings) -> Iterator[tuple[CatalogTool, Path, str | None, PluginPin | None]]:
@@ -493,8 +501,8 @@ def add_account(home: Path, tool_id: str, account: str | None, worker: str, *, y
                 existing = _accounts.ssh_add_target(settings, account, tool.id, alias)
                 target = _deploy.inspect(home, settings, alias, [tool.id], account_tool=tool.id)
                 account = _accounts.remote_add_plan(home, settings, tool, account, existing, target, changes, binding)
-                if changes.summary and changes.summary.startswith("Sign in: legion "):
-                    changes.summary = changes.summary.replace("Sign in: legion ", f"Sign in: {legion} ", 1)
+                if changes.steps:
+                    changes.summary = f"Ready to sign in: {legion} account signin {account}"
                 retry = add_command(account)
                 return _apply_account_plan(changes, retry, binding, yes=yes, approval=approval, errors=errors, remote=True)
             account = account or _accounts.next_id(home, settings, tool_id)
@@ -527,7 +535,8 @@ def remote_deploy(home: Path, alias: str, tools: list[str], ref: str, *, yes: bo
         target = _deploy.inspect(home, _settings_io.load_or_empty(home), alias, tools, ref)
         version = target.before.version or "unavailable"
         protocol = target.protocol if target.protocol is not None else "unavailable"
-        changes = Plan("deploy", notices=[f"Update SSH worker {alias} ({target.probe.system}, Legion {version}, protocol {protocol})."])
+        changes = Plan("deploy", notices=[f"Prepare SSH worker {alias} ({target.probe.system}, Legion {version}, protocol {protocol})."])
+        changes.notices.extend(_setup.PREPARATION_NOTICES)
 
         def prepare(say: Say) -> StepResult:
             with target.locked(home, tools):
@@ -563,32 +572,35 @@ def _apply_account_plan(changes: Plan, apply_command: str, binding: list[str], *
 
 def _apply_remote_plan(changes: Plan, command: str, *, yes: bool, changed: bool) -> int:
     step = next(iter(changes.steps), None)
+    if step is None:
+        if changes.summary:
+            click.echo(changes.summary)
+        return 0
     if changed:
-        click.echo("The add plan changed. Review the current plan before applying.", err=True)
+        click.echo(f"The {changes.name} plan changed. Review the current plan before applying.", err=True)
+        click.echo("Read-only preview. Nothing changed.")
     if changed or not yes:
         for line in changes.notices:
             click.echo(line)
-        if step is not None:
-            for number, line in enumerate(step.line.splitlines(), 1):
-                click.echo(f"{number}. {line}")
-        if changes.summary:
-            click.echo(changes.summary)
-        if step is not None:
+        if not changed:
+            click.echo("Legion will run these steps over SSH if you answer yes.")
+        for number, line in enumerate(step.line.splitlines(), 1):
+            click.echo(f"{number}. {line}")
+        if changed:
             click.echo(f"Apply with: {command}")
-    if changed:
-        return 1
-    if step is None:
-        if yes and changes.summary:
-            click.echo(changes.summary)
-        return 0
-    if not yes and not _approved():
-        click.echo("Nothing changed. Run again with the apply line above.")
-        return 0
+            return 1
+        if not _approved():
+            click.echo("Plan left unapplied. Nothing changed.")
+            click.echo(f"Apply with: {command}")
+            return 0
+    elif changes.name == "add" and _setup.DISPATCH_PAUSE_NOTICE in changes.notices:
+        click.echo(_setup.DISPATCH_PAUSE_NOTICE)
     outcome = step.run(click.echo)
     if isinstance(outcome, StepResult):
         click.echo(outcome.summary)
-    elif changes.summary:
-        click.echo(changes.summary.replace("Sign in:", "Ready to sign in:", 1))
+    if changes.summary:
+        click.echo()
+        click.echo(changes.summary)
     return 0
 
 
@@ -949,7 +961,7 @@ def _knowledge_steps(
             prepare_hub = not changes.dry_run and (not only_changes or _knowledge_hub.hub_status(home) != "ready")
         if prepare_hub:
             action = partial(_initialize_hub, home, updating)
-            changes.steps.append(Step(f"Prepare the knowledge hub in {folder}", "knowledge hub", folder, action, needs_yes=updating, progress="Preparing the knowledge hub..."))
+            changes.steps.append(Step(f"Prepare the knowledge hub in {folder}", "knowledge hub", folder, action, needs_yes=updating, progress="Preparing the knowledge hub...", loads_skills=False))
 
     by_tool = {entry.id: entry for entry in entries}
     seen: set[tuple[str, str]] = set()

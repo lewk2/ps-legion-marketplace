@@ -57,7 +57,7 @@ def test_strategy_handoff_has_one_position_source(tmp_path: Path) -> None:
     roadmap = read("legion-overseer/references/roadmap.md")
     assert "item statuses" in roadmap.lower()
     assert "waitingOn" in roadmap
-    for guidance in (takeover, roadmap, read("legion-repository/references/setup.md"), (REPO / "docs/reference.md").read_text(encoding="utf-8")):
+    for guidance in (takeover, roadmap, read("legion-overseer/references/setup.md"), (REPO / "docs/reference.md").read_text(encoding="utf-8")):
         assert all(stale not in guidance for stale in ("Goal and milestone;", "Current task;", "Postponed", ".legion/state/roadmap/"))
 
 
@@ -79,7 +79,16 @@ def test_judge_summary_and_body_require_matching_verdict() -> None:
 
 @pytest.mark.parametrize(
     "file",
-    [*sorted(SKILLS.rglob("*.md")), REPO / "README.md", REPO / "DESIGN.md", REPO / "AI.md", REPO / "docs/reference.md"],
+    [
+        *sorted(SKILLS.rglob("*.md")),
+        REPO / "README.md",
+        REPO / "DESIGN.md",
+        REPO / "AI.md",
+        REPO / "docs/reference.md",
+        REPO / "docs/remote-windows.md",
+        REPO / "docs/remote-linux.md",
+        REPO / "docs/remote-macos.md",
+    ],
     ids=lambda path: path.relative_to(REPO).as_posix(),
 )
 def test_local_markdown_links_resolve(file: Path) -> None:
@@ -89,7 +98,7 @@ def test_local_markdown_links_resolve(file: Path) -> None:
             assert (file.parent / target).exists(), target
 
 
-@pytest.mark.parametrize("skill", ["personalisation", "overseer", "repository", "knowledge", "member"])
+@pytest.mark.parametrize("skill", ["personalisation", "overseer", "knowledge", "member"])
 def test_skill_stops_when_a_required_skill_is_missing(skill: str) -> None:
     content = "\n".join(file.read_text(encoding="utf-8") for file in (SKILLS / f"legion-{skill}").rglob("*.md"))
     assert re.search(r"stop[^\n]*(missing|does not exist)|missing[^\n]*stop", content, re.IGNORECASE)
@@ -135,7 +144,7 @@ def test_knowledge_installation_needs_owner_approval() -> None:
 
 def test_overseer_routes_updates_to_the_owners_terminal() -> None:
     overseer = read("legion-overseer/SKILL.md")
-    assert "Save your work, close Legion, run `legion update` in a terminal, then run `legion` in your repository." in overseer
+    assert "Save your work, close Legion, run `legion update` in a terminal, check its result, then run `legion` in your repository." in overseer
 
 
 def test_overseer_default_routing_and_reviewer_independence() -> None:
@@ -162,20 +171,20 @@ def test_overseer_default_routing_and_reviewer_independence() -> None:
 
 
 def test_repository_setup_requires_evidence_for_its_mode() -> None:
-    setup = read("legion-repository/references/setup.md")
+    setup = read("legion-overseer/references/setup.md")
     assert "legion repository setup --repo <repo> [--mode shared] [--gate" in setup
-    layout = read("legion-repository/references/layout.md")
+    layout = read("legion-overseer/references/layout.md")
     for content in (layout, setup):
         assert re.search(r"\.legion/\.git` folder or file means Private", content, re.IGNORECASE)
         assert "git ls-files .legion" in content
         assert re.search(r"otherwise.*tracked.*Shared|otherwise.*git ls-files \.legion.*tracked.*Shared", content, re.IGNORECASE)
-    for content in (read("legion-repository/SKILL.md"), layout, setup):
+    for content in (layout, setup):
         assert re.search(r"If neither.*setup is not finished: ask the owner the setup choice again, with Private as the default, and complete it", content, re.IGNORECASE)
         assert "Otherwise the layout is Shared" not in content
 
 
 def test_private_worktrees_copy_configuration_and_scripts_before_dispatch() -> None:
-    assert "legion repository setup --repo <repo>" in read("legion-repository/references/setup.md")
+    assert "legion repository setup --repo <repo>" in read("legion-overseer/references/setup.md")
     lanes = read("legion-overseer/references/lanes.md")
     assert "a new lane or review worktree has no `.legion/`" in lanes
     assert re.search(r"Before dispatch.*copies.*\.legion/configuration/.*\.legion/scripts/.*main tree.*same paths in the worktree", lanes, re.IGNORECASE)
@@ -439,7 +448,13 @@ def test_owner_messages_follow_the_guardians_profile() -> None:
         "awake Guardian's `profile.md`",
     ):
         assert rule in personalisation, rule
-    assert "Guardian's profile again" in read("legion-overseer/SKILL.md")
+    assert "Follow the context pack for owner notes, routing lines, the Guardian's profile" in read("legion-overseer/SKILL.md")
+    overseer = read("legion-overseer/SKILL.md")
+    assert "When the owner tells you a file changed, refresh the pack with a repeat lease take." in overseer
+    assert "legion-overseer/SKILL.md#follow-pack" in personalisation
+    assert "legion-overseer/SKILL.md#follow-pack" in read("legion-personalisation/references/fields.md")
+    for stale in ("Read it again at each dispatch", "again at each dispatch, member resume"):
+        assert stale not in personalisation
     for file in VOICE_FILES:
         text = read(file)
         assert "profile" in text, file

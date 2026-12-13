@@ -16,7 +16,7 @@ Use this tool skill for Copilot CLI operations only. Load `legion-personalisatio
 - A dispatched review relies on the read-only brief plus the before and after snapshot checks (the recorded `checkout:` result and the overseer's live checks); per-reviewer write denials come later with Sentinel mode. Never let a review modify the frozen checkout.
 - Resume only on the same account and folder. Never read credentials.
 - Use the [dispatch checklist](../legion-overseer/references/task-loop.md#dispatch-checklist) for limits and routing.
-- Run long work in the background, wait for completion, and capture the report and exit status; do not poll logs.
+- Wait the way the overseer's own tool allows, whichever tool runs the member: see [run.md](references/run.md#keep-the-session-responsive). Do not poll logs. Capture the report and exit status.
 
 ## Operations
 

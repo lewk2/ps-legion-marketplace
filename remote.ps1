@@ -7,6 +7,8 @@ param(
 
 # The REMOTE administrator runs this in Windows PowerShell 5.1 or PowerShell 7.
 $remoteWorkerDescription = 'Legion worker'
+$remoteOpenSshCapability = 'OpenSSH.Server~~~~0.0.1.0'
+$remoteOpenSshPackage = 'Microsoft.OpenSSH.Preview'
 
 function Test-RemoteAdministrator {
     $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -112,20 +114,15 @@ function Initialize-RemoteUser {
 }
 
 function Install-RemoteOpenSsh {
-    if (Get-Service -Name sshd -ErrorAction SilentlyContinue) {
-        Write-Host 'skip: OpenSSH Server (already done)'
-        return
-    }
-    $capability = 'OpenSSH.Server~~~~0.0.1.0'
     $capabilityResult = $null
     Write-Host 'Checking the Windows OpenSSH Server optional feature.'
     try {
-        $feature = Get-WindowsCapability -Online -Name $capability -ErrorAction Stop
+        $feature = Get-WindowsCapability -Online -Name $remoteOpenSshCapability -ErrorAction Stop
         if ($feature.State -eq 'NotPresent' -and $null -ne $feature.DownloadSize -and $feature.DownloadSize -eq 0) {
             Write-Host 'Windows reports an OpenSSH download size of zero.'
         } else {
             Write-Host 'Installing the Windows OpenSSH Server optional feature. This can take several minutes.'
-            $capabilityResult = Add-WindowsCapability -Online -Name $capability -ErrorAction Stop
+            $capabilityResult = Add-WindowsCapability -Online -Name $remoteOpenSshCapability -ErrorAction Stop
             if ($null -ne $capabilityResult.DownloadSize -and $capabilityResult.DownloadSize -eq 0) {
                 Write-Host 'Windows reports an OpenSSH download size of zero.'
             }
@@ -139,7 +136,7 @@ function Install-RemoteOpenSsh {
     $winget = Get-Command winget.exe -ErrorAction SilentlyContinue
     if (-not $winget) { throw 'OpenSSH Server is unavailable. Make winget available, then run setup again.' }
     Write-Host 'Installing OpenSSH Server from the winget source.'
-    & $winget.Source install --id Microsoft.OpenSSH.Preview -e --source winget | Out-Host
+    & $winget.Source install --id $remoteOpenSshPackage -e --source winget | Out-Host
     if ($LASTEXITCODE -ne 0 -or -not (Get-Service -Name sshd -ErrorAction SilentlyContinue)) {
         throw 'Winget did not install the sshd service. Check the winget output and run setup again.'
     }
@@ -244,16 +241,23 @@ function Add-RemoteAuthorizedKey {
     }
     if (-not (Test-Path -LiteralPath $ssh)) { New-Item -ItemType Directory -Path $ssh | Out-Null }
     if (-not (Test-Path -LiteralPath $path)) { New-Item -ItemType File -Path $path | Out-Null }
-    $lines = @(Get-Content -LiteralPath $path)
-    $unique = @($lines + $key | Select-Object -Unique)
-    if ($lines.Count -eq $unique.Count -and $lines -ccontains $key) {
+    $keyFields = $key -split '[ \t]+', 3
+    $identity = [regex]::Escape($keyFields[0]) + '[ \t]+' + [regex]::Escape($keyFields[1]) + '(?:[ \t]|\z)'
+    # The optional first field can contain quoted spaces and escaped quotes.
+    $options = '(?:(?:[^" \t]|"(?:\\"|\\(?!")|[^"\\])*")+[ \t]+)?'
+    if (@(Get-Content -LiteralPath $path) -cmatch ('\A[ \t]*(?!#)' + $options + $identity)) {
         Write-Host 'skip: authorized_keys (already done)'
     } else {
         Write-Host 'Saving the HOST public key in authorized_keys.'
-        # Replace the file only after writing every line. Windows keeps the destination's ACL.
+        # Copy existing bytes before appending. Windows keeps the destination's ACL on replace.
         $temporary = Join-Path $ssh ([IO.Path]::GetRandomFileName())
         try {
-            Set-Content -LiteralPath $temporary -Value $unique -Encoding Ascii
+            $existing = [IO.File]::ReadAllBytes($path)
+            [IO.File]::WriteAllBytes($temporary, $existing)
+            $newline = [Environment]::NewLine
+            $entry = $key + $newline
+            if ($existing.Length -gt 0 -and $existing[-1] -ne 10) { $entry = $newline + $entry }
+            [IO.File]::AppendAllText($temporary, $entry)
             [IO.File]::Replace($temporary, $path, [NullString]::Value)
         } finally {
             if (Test-Path -LiteralPath $temporary) { Remove-Item -LiteralPath $temporary -Force }
@@ -306,6 +310,9 @@ function Get-RemoteUninstallPlan {
 function Remove-RemoteWorker {
     param([string]$Name)
     $plan = Get-RemoteUninstallPlan $Name
+    Write-Host 'On HOST, settle the worker runs and remove each Legion account that uses this worker. Then forget the enrollment.'
+    Write-Host '  legion account remove <id>'
+    Write-Host '  legion remote remove <alias>'
     if ($plan) {
         Write-Host "Uninstall will remove the local user $Name on REMOTE."
         if ($plan.Profile) { Write-Host "Uninstall will remove the profile and all its files at $($plan.Profile.LocalPath)." }
@@ -324,11 +331,8 @@ function Remove-RemoteWorker {
         Write-Host "skip: local user and profile for $Name (already done)"
     }
     Write-Host 'OpenSSH Server stays available on REMOTE. To remove it yourself, use the command for how it was installed.'
-    Write-Host '  Remove-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0'
-    Write-Host '  winget uninstall --id Microsoft.OpenSSH.Preview'
-    Write-Host 'On HOST, remove the Legion account first, then forget the enrollment. Use your account ID and SSH alias.'
-    Write-Host '  legion account remove <id>'
-    Write-Host '  legion remote remove <alias>'
+    Write-Host "  Remove-WindowsCapability -Online -Name $remoteOpenSshCapability"
+    Write-Host "  winget uninstall --id $remoteOpenSshPackage"
     return 'REMOTE uninstall complete.'
 }
 
@@ -355,8 +359,20 @@ function Invoke-RemoteSetup {
     }
     if ($Uninstall) { return Remove-RemoteWorker $Name }
 
+    $installOpenSsh = -not (Get-Service -Name sshd -ErrorAction SilentlyContinue)
+    if ($installOpenSsh) {
+        Write-Host "Setup will try the Windows OpenSSH Server optional feature ($remoteOpenSshCapability)."
+        Write-Host "If the feature cannot provide OpenSSH Server, setup will try the winget package $remoteOpenSshPackage."
+        if ((Read-Host 'Install OpenSSH Server on REMOTE? [y/N]') -notmatch '\A(y|yes)\z') {
+            return 'REMOTE setup cancelled.'
+        }
+    }
     $worker = Initialize-RemoteUser $Name
-    Install-RemoteOpenSsh
+    if ($installOpenSsh) {
+        Install-RemoteOpenSsh
+    } else {
+        Write-Host 'skip: OpenSSH Server (already done)'
+    }
     Enable-RemoteSsh
     Add-RemoteAuthorizedKey $worker.Path ([string]$worker.User.SID)
     Show-RemoteHostSteps $Name

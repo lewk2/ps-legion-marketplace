@@ -1,12 +1,7 @@
 import json
 import time
 from pathlib import Path
-from datetime import (
-    UTC,
-    datetime,
-    timedelta,
-    tzinfo,
-)
+from datetime import UTC, datetime
 
 import pytest
 from container_fakes import Containers
@@ -22,6 +17,7 @@ dispatch = dispatch_fixture
 containers = containers_fixture
 
 CODEX_HIT = "ERROR: You've hit your usage limit. Upgrade to Pro, or try again at 8:52 PM.\n"
+DATED_CODEX_HIT = "ERROR: You've hit your usage limit. Try again at Dec 25th, 2099 8:52 PM.\n"
 COPILOT_HIT = "Error: You have exceeded your monthly quota.\n"
 
 
@@ -29,18 +25,12 @@ def assert_nothing_saved(home: Path) -> None:
     assert not (home / ".legion" / "temp" / "limits").exists()
 
 
-def next_clock(zone: tzinfo | None) -> datetime:
-    now = datetime.now(zone)
-    clock = now.replace(hour=20, minute=52, second=0, microsecond=0)
-    return clock if clock > now else clock + timedelta(days=1)
-
-
 @pytest.mark.integration
 def test_codex_hit_is_confirmed_at_exit_and_stays_a_run_event(dispatch: DispatchBench) -> None:
-    (dispatch.temp / "emit-err").write_text(CODEX_HIT, encoding="utf-8")
+    (dispatch.temp / "emit-err").write_text(DATED_CODEX_HIT, encoding="utf-8")
     dispatch.start("first", tool="codex")
     result = dispatch.wait("first")
-    reset = next_clock(None).astimezone(UTC)
+    reset = datetime(2099, 12, 25, 20, 52).astimezone(UTC)
     line = f"limit reached on codex-a, resets {reset.isoformat(sep=' ')}"
     assert_nothing_saved(dispatch.home)
     assert result.returncode == 1
@@ -90,10 +80,10 @@ def test_claude_rejected_window_does_not_end_the_work(dispatch: DispatchBench) -
 @pytest.mark.integration
 def test_contained_guest_hit_is_read_in_the_guest_zone_and_blocks_the_import(dispatch: DispatchBench, containers: Containers) -> None:
     agent = configure_guest(dispatch, tool="codex")
-    (containers.state / "emit-err").write_text(CODEX_HIT, encoding="utf-8")
+    (containers.state / "emit-err").write_text(DATED_CODEX_HIT, encoding="utf-8")
     dispatch.start("boxed", account=agent.id)
     result = dispatch.wait("boxed", CONTAINED_WAIT)
-    reset = next_clock(UTC)
+    reset = datetime(2099, 12, 25, 20, 52, tzinfo=UTC)
     line = f"limit reached on {agent.id}, resets {reset.isoformat(sep=' ')}"
     assert_nothing_saved(dispatch.home)
     assert result.returncode == 1, result.stdout
@@ -116,8 +106,7 @@ def test_a_hit_printed_on_stdout_is_not_read_as_a_hit(dispatch: DispatchBench) -
 
 
 def test_codex_hit_with_a_stated_date_names_that_date() -> None:
-    line = "ERROR: You've hit your usage limit. Try again at Dec 25th, 2099 8:52 PM.\n"
-    assert stderr_hit("codex", line, datetime.now(UTC), None) == Hit(datetime(2099, 12, 25, 20, 52).astimezone(UTC))
+    assert stderr_hit("codex", DATED_CODEX_HIT, datetime.now(UTC), None) == Hit(datetime(2099, 12, 25, 20, 52).astimezone(UTC))
 
 
 @pytest.mark.parametrize("stated", ["Feb 31st, 2099", "Foo 3rd, 2099"])
@@ -143,11 +132,11 @@ def test_generic_errors_and_other_text_are_not_hits(tool: str, line: str) -> Non
 
 
 def test_only_the_last_nonempty_codex_stderr_line_counts() -> None:
-    now = datetime.now(UTC)
-    hit = stderr_hit("codex", CODEX_HIT, now, None)
-    assert hit is not None
-    assert stderr_hit("codex", "  \n", now, None, hit) == hit
-    assert stderr_hit("codex", "the member went on working\n", now, None, hit) is None
+    now = datetime(2026, 12, 11, 20, 53, tzinfo=UTC)
+    hit = stderr_hit("codex", CODEX_HIT, now, UTC)
+    assert hit == Hit(datetime(2026, 12, 12, 20, 52, tzinfo=UTC))
+    assert stderr_hit("codex", "  \n", now, UTC, hit) == hit
+    assert stderr_hit("codex", "the member went on working\n", now, UTC, hit) is None
 
 
 @pytest.mark.parametrize(

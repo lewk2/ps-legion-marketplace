@@ -15,20 +15,13 @@ Choose supported accounts. Check what is already ready. Preview missing work and
 
 Guide the owner through [connection](references/connect.md). The owner enters the token and approves access privately. Never request or inspect credentials.
 
-Each Guardian can own one Telegram channel. Guide the owner through these steps using the connection reference.
-
-Before the owner closes the Guardian's session, give them the whole sequence in plain words, including the pairing command from the connection reference. The owner runs steps 1 and 2 in their terminal after closing the session.
-
-1. Create a bot with BotFather and run the pairing command to get the path of its bot file.
-2. Save the bot token privately in the printed file and repeat the pairing command in the same repository and Legion home to open Claude.
-3. In the new session, have the owner message the bot and approve access in Claude. Use their next incoming message to verify the destination.
-4. When the session hook marks the launch as pairing, save the verified destination for the Guardian and set the menu. Ask the owner to close the pairing session and launch again with the verified channel connected.
+Each Guardian can own one Telegram channel. Before the owner closes the Guardian's session, explain the sequence in plain words using the launcher steps and the pairing command in the connection reference. In the pairing session, ask the owner to message the bot and approve access. Legion finishes pairing at turn end and tells the owner when to relaunch. [Telegram channel descriptor](channel.json)
 
 Launch details are in [bot folder](references/bot-folder.md). Foundry sessions are console-only.
 
-Once a destination is connected, when the owner asks, and when a new chat is allowed, set the bot's command menu and tell the owner the one result line. The plugin answers `/start`, `/help` and `/status` itself.
+Legion checks the bot's command menu when a Guardian starts with Telegram connected. The plugin answers `/start`, `/help` and `/status` itself.
 
-Check the tool’s readiness and verify the destination before saving it for the Guardian. Keep unfinished work in the notes. Do not claim a failed connection is ready.
+Check the tool’s readiness before guiding the owner through pairing. Keep unfinished work in the notes. Do not claim a failed connection is ready.
 
 Agree on a short test. Send the text and bundled image using [sending](references/send.md). Ask the owner to confirm both arrived.
 

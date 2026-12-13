@@ -183,11 +183,12 @@ suppress-none-returning = true
 typeCheckingMode = "standard"
 pythonVersion = "3.12"
 include = ["plugins/legion/src", "plugins/legion/hooks", "tests/python", "tests/integration", "tools", "plugins/legion/skills"]
-extraPaths = ["plugins/legion/src"]
+extraPaths = ["plugins/legion/src", "tests/python/legion"]
 exclude = ["**/__pycache__", "**/node_modules", "**/.*"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests/python"]
+pythonpath = ["tests/python/legion"]
 addopts = [
     "-n",
     "auto",

@@ -27,6 +27,7 @@ if TYPE_CHECKING:
 CONFIG_ENV = "CLAUDE_CONFIG_DIR"
 ARGUMENTS = ("-I", __file__)
 RENEWAL_ARGUMENTS = ("-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config")
+AUTH_STATUS_ARGUMENTS = ("auth", "status")
 FRAMED = False
 MAX_BODY = 64 * 1024
 
@@ -166,15 +167,45 @@ CLAUDE_GROUPS = {"account", "model", "organization", "session", "subscription", 
 CLAUDE_MODEL = re.compile(r"(?:claude-)?(?:opus|sonnet|haiku|fable)(?:-[0-9]{1,2}){0,2}(?:-[0-9]{8})?")
 
 
-def probe_arguments(deadline: float, renewal_command: str | Sequence[str]) -> tuple[str, ...]:
-    return (*ARGUMENTS, str(deadline), json.dumps(renewal_command))
+def read_identity(command: str | Sequence[str], deadline: float) -> dict[str, str] | None:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        return None
+    try:
+        result = subprocess.run(  # noqa: S603 - The caller selected the account program and fixed arguments.
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            timeout=remaining,
+            check=False,
+            creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
+        )
+        if result.returncode != 0 or len(result.stdout) > MAX_BODY:
+            return None
+        data = json.loads(result.stdout)
+    except (OSError, RecursionError, ValueError, subprocess.TimeoutExpired):
+        return None
+    if isinstance(data, dict) and data.get("loggedIn") is True:
+        org, email = data.get("orgId"), data.get("email")
+        if isinstance(org, str) and org.strip() and isinstance(email, str) and email.strip():
+            identity = {"orgId": org.strip(), "email": email.strip().lower()}
+            plan = data.get("subscriptionType")
+            if isinstance(plan, str) and plan.strip():
+                identity["subscriptionType"] = plan.strip()
+            return identity
+    return None
+
+
+def probe_arguments(deadline: float, renewal_command: str | Sequence[str], status_command: str | Sequence[str]) -> list[str]:
+    return [*ARGUMENTS, str(deadline), json.dumps(renewal_command), json.dumps(status_command)]
 
 
 def probe_guest(program: str, seconds: float) -> None:
     from legion.core._skill_limits import CLEANUP_SECONDS  # noqa: PLC0415
 
     # Leave time to emit the reply before timeout kills the reader.
-    arguments = probe_arguments(time.monotonic() + seconds - CLEANUP_SECONDS, [program, *RENEWAL_ARGUMENTS])
+    arguments = probe_arguments(time.monotonic() + seconds - CLEANUP_SECONDS, [program, *RENEWAL_ARGUMENTS], [program, *AUTH_STATUS_ARGUMENTS])
     os.execv("/usr/bin/timeout", ["timeout", "--signal=KILL", f"{seconds:.6f}s", sys.executable, *arguments])  # noqa: S606 - The guest runs this packaged script.
 
 
@@ -247,11 +278,13 @@ def _paid_usage(usage: dict[str, object]) -> LimitRow:
 
 
 def measurement(data: dict[str, object]) -> Measurement:
-    from legion.services.limits.limit_probes._shared import Measurement, keep_block, object_fields, percent, row_for  # noqa: PLC0415
+    from legion.services.limits.limit_probes._shared import Measurement, identified, keep_block, object_fields, percent, row_for  # noqa: PLC0415
     from legion.services.limits.limit_probes._stdio import ProbeError  # noqa: PLC0415
 
     usage = _usage(data)
     checked_at = time.time()
+    identity = object_fields(data.get("identity"))
+    org, email, plan = identity.get("orgId"), identity.get("email"), identity.get("subscriptionType")
     windows: dict[tuple[str, str | None, str | None, str | None], tuple[LimitRow, int | Decimal | None, bool]] = {}
 
     def add(name: str, used_value: object, reset: object, *, group: str | None = None, model: str | None = None, surface: str | None = None, account_wide: bool = False) -> None:
@@ -302,7 +335,13 @@ def measurement(data: dict[str, object]) -> Measurement:
         if account_wide or block_scope is not None:
             keep_block(blocks, block_scope, row.reset_at)
     rows.append(_paid_usage(usage))
-    return Measurement(rows, checked_at, blocks)
+    return Measurement(
+        rows,
+        checked_at,
+        blocks,
+        identity=[org.strip(), email.strip().lower()] if identified(org) and identified(email) else None,
+        plan=plan.strip() if identified(plan) else None,
+    )
 
 
 def read_pipe(pipe: Stdio) -> Measurement:
@@ -310,6 +349,8 @@ def read_pipe(pipe: Stdio) -> Measurement:
 
 
 if __name__ == "__main__":
-    _, deadline, command = sys.argv
-    outcome = read_usage(os.environ.get(CONFIG_ENV, ""), float(deadline), json.loads(command))
+    _, deadline, renewal_command, status_command = sys.argv
+    outcome = read_usage(os.environ.get(CONFIG_ENV, ""), float(deadline), json.loads(renewal_command))
+    if outcome.get("status") == 200 and (identity := read_identity(json.loads(status_command), float(deadline))) is not None:
+        outcome["identity"] = identity
     sys.stdout.buffer.write(json.dumps(outcome, ensure_ascii=False).encode("utf-8") + b"\n")

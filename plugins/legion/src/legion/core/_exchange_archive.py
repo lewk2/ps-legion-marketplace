@@ -6,7 +6,7 @@ import shutil
 import stat
 import subprocess
 import tarfile
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import IO
 
@@ -58,8 +58,8 @@ RESULT_BRANCH = "legion-result"
 RESULT_REF = f"refs/heads/{RESULT_BRANCH}"
 
 
-def result_bundle_args(base: str, destination: str) -> list[str]:
-    return ["bundle", "create", destination, RESULT_REF, f"^{base}"]
+def result_bundle_args(base: str, destination: str, refs: Sequence[str] = (RESULT_REF,)) -> list[str]:
+    return ["bundle", "create", destination, *refs, f"^{base}"]
 
 
 def git(repo: Path, *args: str, stdin: IO[bytes] | int = subprocess.DEVNULL, stdout: int = subprocess.DEVNULL, stderr: int | None = None) -> subprocess.CompletedProcess[bytes]:

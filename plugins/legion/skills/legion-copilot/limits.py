@@ -33,8 +33,10 @@ COPILOT_BUDGETS = {"chat", "completions", "premium_interactions", "session", "we
 
 def read_pipe(pipe: Stdio) -> Measurement:
     identity = rpc(pipe, 1, "auth.getStatus", {})
-    if identity.get("isAuthenticated") is not True or identity.get("authType") not in ("oauth", "user") or not identified(identity.get("login")):
+    login, host = identity.get("login"), identity.get("host", "github.com")
+    if identity.get("isAuthenticated") is not True or identity.get("authType") not in ("oauth", "user") or not identified(login):
         raise ProbeError("account identity unavailable")
+    hostname = host.strip().lower().removeprefix("https://").rstrip("/") if identified(host) else ""
     session_id = str(uuid4())
     session: dict[str, object] = {"sessionId": session_id}
     created = rpc(
@@ -52,14 +54,14 @@ def read_pipe(pipe: Stdio) -> Measurement:
     try:
         requested_at = datetime.now(UTC).timestamp()
         data = rpc(pipe, 3, "session.quota.refresh", session)
-        return _copilot_measurement(data, requested_at, time.time())
+        return _copilot_measurement(data, requested_at, time.time(), [hostname, login.strip().lower()] if hostname else None)
     finally:
         # An empty session is safe to discard on a best-effort basis.
         with suppress(ProbeError, OSError):
             rpc(pipe, 4, "session.delete", session)
 
 
-def _copilot_measurement(data: dict[str, object], requested_at: float, checked_at: float) -> Measurement:
+def _copilot_measurement(data: dict[str, object], requested_at: float, checked_at: float, identity: list[str] | None) -> Measurement:
     rows = []
     paid_budgets = []
     blocks: dict[str | None, datetime] = {}
@@ -114,7 +116,7 @@ def _copilot_measurement(data: dict[str, object], requested_at: float, checked_a
     rows.extend(row_for(name, None, None) for name in rolling_windows if name not in present)
     if rows:
         rows.append(paid_budgets[0] if len(paid_budgets) == 1 else paid_row())
-    return Measurement(rows, checked_at, blocks)
+    return Measurement(rows, checked_at, blocks, identity=identity)
 
 
 def _copilot_paid(unit: str, budget: dict[str, object], snapshot: dict[str, object]) -> LimitRow:

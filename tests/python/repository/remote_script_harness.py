@@ -34,7 +34,8 @@ switch ($Scenario) {
         Assert-Decision (-not (Test-RemoteKey '-----BEGIN OPENSSH PRIVATE KEY-----')) 'Reject private keys.'
     }
     'authorized_keys' {
-        function Read-Host { return 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAABAESNFY= host' }
+        $key = 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAABAESNFY='
+        function Read-Host { return "$key new comment" }
         function Set-RemoteKeyPermissions {
             param($Path, $UserSid)
             Assert-Decision ((Test-Path -LiteralPath $Path -PathType Leaf) -and $UserSid -eq 'worker-sid') 'Lock the regular authorized_keys file.'
@@ -43,13 +44,25 @@ switch ($Scenario) {
         $ssh = Join-Path $profilePath '.ssh'
         New-Item -Path $ssh -ItemType Directory | Out-Null
         $file = Join-Path $ssh 'authorized_keys'
-        $previous = 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAABAECAwQ= other'
-        Set-Content -LiteralPath $file -Value @($previous, $previous) -Encoding Ascii
+        $other = 'ssh-rsa AAAAB3NzaC1yc2EAAAADAQABAAAABAECAwQ='
+        $comment = '# Caf' + [char]0xE9 + " $key"
+        $restricted = 'command="echo ' + $key + ' inside \"a command\"",restrict'
+        $otherLine = "$restricted $other $key"
+        $previous = "$comment`n$otherLine`n$otherLine"
+        [IO.File]::WriteAllText($file, $previous)
         Add-RemoteAuthorizedKey $profilePath 'worker-sid'
-        Add-RemoteAuthorizedKey $profilePath 'worker-sid'
-        $lines = @(Get-Content -LiteralPath $file)
-        Assert-Decision ($lines.Count -eq 2 -and $lines[0] -ceq $previous -and $lines[1] -ceq (Read-Host)) 'Keep the existing key and add the new key once.'
-        Assert-Decision ([IO.File]::ReadAllBytes($file)[0] -eq 115) 'Write ASCII with no byte order mark.'
+        $expected = $previous + [Environment]::NewLine + (Read-Host) + [Environment]::NewLine
+        $bytes = [Convert]::ToBase64String([IO.File]::ReadAllBytes($file))
+        Assert-Decision ($bytes -ceq [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes($expected))) 'Append the key without changing the existing bytes.'
+
+        [IO.File]::WriteAllText($file, "$previous`n`t$restricted`t$key old comment")
+        $before = [Convert]::ToBase64String([IO.File]::ReadAllBytes($file))
+        [IO.File]::SetLastWriteTimeUtc($file, [DateTime]::UtcNow.AddDays(-1))
+        $lastWrite = [IO.File]::GetLastWriteTimeUtc($file)
+        $output = @(Add-RemoteAuthorizedKey $profilePath 'worker-sid' 6>&1 | ForEach-Object { [string]$_ })
+        Assert-Decision ($output -contains 'skip: authorized_keys (already done)') 'Recognize the existing key with options and a different comment.'
+        Assert-Decision ([Convert]::ToBase64String([IO.File]::ReadAllBytes($file)) -ceq $before) 'Leave the restricted entry and unrelated bytes untouched.'
+        Assert-Decision ([IO.File]::GetLastWriteTimeUtc($file) -eq $lastWrite) 'Skip rewriting the file when its key is already present.'
         Assert-Decision (@(Get-ChildItem -LiteralPath $ssh -Force).Count -eq 1) 'No temporary key file remains.'
     }
     'profile' {
@@ -173,6 +186,21 @@ switch ($Scenario) {
         Assert-Decision ($script:added -eq 1 -and ($output -match '^skip: inbound firewall rule')) 'A rule covering several profiles should count on Public.'
     }
     'openssh' {
+        function Test-RemoteAdministrator { return $true }
+        function Initialize-RemoteUser {
+            $script:workerCalls++
+            return @{ Path = 'worker-profile'; User = @{ SID = 'worker-sid' } }
+        }
+        function Enable-RemoteSsh {}
+        function Add-RemoteAuthorizedKey {}
+        function Show-RemoteHostSteps {}
+        function Read-Host {
+            param($Prompt)
+            $script:prompts++
+            Assert-Decision ($script:addCalls -eq 0 -and $script:wingetCalls -eq 0) 'Ask before running either installer.'
+            Write-Host $Prompt
+            return $script:confirm
+        }
         function Get-Service {
             param($Name)
             if ($Name -eq 'sshd' -and $script:service) { return 'sshd' }
@@ -203,19 +231,33 @@ switch ($Scenario) {
             Assert-Decision ($Name -eq 'winget.exe') 'Look up winget.'
             return [pscustomobject]@{ Source = 'winget.exe' }
         }
-        foreach ($mode in @('present', 'works', 'error', 'zero', 'unavailable')) {
+        foreach ($mode in @('declined', 'present', 'works', 'error', 'zero', 'unavailable')) {
             $script:mode = $mode
             $script:service = $mode -eq 'present'
             $script:addCalls = 0
             $script:wingetCalls = 0
-            Install-RemoteOpenSsh
-            Assert-Decision ($script:addCalls -eq [int]($mode -notin @('present', 'unavailable'))) "Capability calls for $mode."
+            $script:workerCalls = 0
+            $script:prompts = 0
+            $script:confirm = if ($mode -eq 'declined') { 'n' } else { 'y' }
+            $output = @(Invoke-RemoteSetup -Install -Name 'legion' 6>&1 | ForEach-Object { [string]$_ })
+            Assert-Decision ($script:prompts -eq [int]($mode -ne 'present')) "Approval prompts for $mode."
+            if ($mode -eq 'present') {
+                Assert-Decision ($output -contains 'skip: OpenSSH Server (already done)') 'Skip an installed OpenSSH Server.'
+            } else {
+                $preview = $output[0..1] -join ' '
+                Assert-Decision ($preview -like '*OpenSSH.Server~~~~0.0.1.0*' -and $preview -like '*winget*Microsoft.OpenSSH.Preview*') 'Show both installer choices before approval.'
+                Assert-Decision ($output[2].EndsWith(' [y/N]')) 'Ask for approval after the install plan.'
+            }
+            $result = if ($mode -eq 'declined') { 'REMOTE setup cancelled.' } else { 'REMOTE setup complete.' }
+            Assert-Decision ($output[-1] -eq $result -and $script:workerCalls -eq [int]($mode -ne 'declined')) "Setup result for $mode."
+            Assert-Decision ($script:addCalls -eq [int]($mode -notin @('declined', 'present', 'unavailable'))) "Capability calls for $mode."
             Assert-Decision ($script:wingetCalls -eq [int]($mode -in @('error', 'zero', 'unavailable'))) "Winget calls for $mode."
         }
         $script:mode = 'restart'
         $script:service = $false
+        $script:addCalls = 0
         $script:wingetCalls = 0
-        Assert-Refusal { Install-RemoteOpenSsh } 'Restart REMOTE'
+        Assert-Refusal { Invoke-RemoteSetup -Install -Name 'legion' } 'Restart REMOTE'
         Assert-Decision ($script:wingetCalls -eq 0) 'Wait for the required restart before trying the winget installer.'
     }
     'uninstall' {
@@ -242,7 +284,11 @@ switch ($Scenario) {
         $script:workerProfile = [pscustomobject]@{ LocalPath = 'C:\Users\legion'; Loaded = $false; Special = $false }
         $plan = Get-RemoteUninstallPlan 'legion'
         Assert-Decision ($plan.User -eq $script:account -and $plan.Profile -eq $script:workerProfile) 'Remove the matching profile and local user.'
-        function Read-Host { return $script:confirm }
+        function Read-Host {
+            param($Prompt)
+            Write-Host $Prompt
+            return $script:confirm
+        }
         function Remove-CimInstance {
             param($InputObject)
             Assert-Decision ($InputObject -eq $script:workerProfile) 'Remove only the planned profile.'
@@ -263,7 +309,12 @@ switch ($Scenario) {
         Assert-Decision (-not $script:removed) 'Leave administrators and unmarked users alone even if removal would be confirmed.'
         $script:account.Description = 'Legion worker'
         $script:confirm = 'n'
-        Assert-Decision ((Remove-RemoteWorker 'legion') -eq 'REMOTE uninstall cancelled.' -and -not $script:removed) 'Declining confirmation keeps the profile and user.'
+        $output = @(Remove-RemoteWorker 'legion' 6>&1 | ForEach-Object { [string]$_ })
+        $removeAccount = [Array]::IndexOf($output, '  legion account remove <id>')
+        $forgetWorker = [Array]::IndexOf($output, '  legion remote remove <alias>')
+        $prompt = [Array]::IndexOf($output, 'Remove the worker user and its profile? [y/N]')
+        Assert-Decision ($removeAccount -ge 0 -and $removeAccount -lt $forgetWorker -and $forgetWorker -lt $prompt) 'Show both HOST commands in order before prompting for removal.'
+        Assert-Decision ($output[-1] -eq 'REMOTE uninstall cancelled.' -and -not $script:removed) 'Declining confirmation keeps the profile and user.'
         $script:confirm = 'y'
         Assert-Decision ((Remove-RemoteWorker 'legion') -eq 'REMOTE uninstall complete.' -and ($script:removed -join ',') -eq 'profile,user') 'Remove the profile before the user.'
         $script:workerProfile.Loaded = $true

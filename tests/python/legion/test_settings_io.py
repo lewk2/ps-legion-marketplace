@@ -1,6 +1,6 @@
 import json
 import os
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
@@ -316,9 +316,9 @@ def test_channel_load_and_replace_hold_the_writer_lock(tmp_path: Path) -> None:
         assert held, "settings loaded without the writer lock"
         return real_read(path)
 
-    def checked_save(home: Path, settings: PersonalisationSettings) -> None:
+    def checked_save(home: Path, settings: PersonalisationSettings, *, verify: Callable[[], bool] | None = None) -> None:
         assert held, "settings replaced without the writer lock"
-        real_save(home, settings)
+        real_save(home, settings, verify=verify)
 
     create_guardian(tmp_path, "keeper", "# Keeper")
     create_guardian(tmp_path, "other", "# Other")

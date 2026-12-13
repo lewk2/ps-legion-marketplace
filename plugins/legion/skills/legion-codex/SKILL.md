@@ -15,7 +15,7 @@ Use this tool skill for Codex CLI operations only. Load `legion-personalisation`
 - Resume only on the same account and in the same repository folder. Never read credential files.
 - Use the [dispatch checklist](../legion-overseer/references/task-loop.md#dispatch-checklist) for limits and routing.
 - Local members use the owner's installed tools and host rights. Container members use the image's Codex and their dedicated profile. SSH members use the worker login's rights and tools. Follow the [member safeguards](../legion-member/SKILL.md#host-safety).
-- Launch long work in the background and wait for completion rather than polling logs. Capture exit status and report.
+- Wait the way the overseer's own tool allows, whichever tool runs the member: see [run.md](references/run.md#keep-the-session-responsive). Do not poll logs. Capture exit status and report.
 
 ## Operations
 

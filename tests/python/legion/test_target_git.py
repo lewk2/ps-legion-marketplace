@@ -79,6 +79,39 @@ def host_state(worktree: Path) -> tuple[str, str, str, bytes, bytes]:
 
 
 @pytest.mark.integration
+@pytest.mark.parametrize("with_result", [False, True])
+def test_other_branches_need_the_admitted_target(worktree: Path, with_result: bool) -> None:
+    target, exchange, guest = stage(worktree)
+    if with_result:
+        commit_result(guest)
+    git(guest, "switch", "-qc", "side")
+    commit_result(guest, "side.txt")
+    refs = ["refs/heads/legion-result", "refs/heads/side"] if with_result else ["refs/heads/side"]
+    git(guest, *_exchange_archive.result_bundle_args(target.commit, str(exchange.out / "result.bundle"), refs))
+    git(worktree, "commit", "--allow-empty", "-qm", "owner moved the target")
+    before = host_state(worktree)
+    with pytest.raises(DispatchError, match="target moved"):
+        _target_git.import_result(target, exchange, keep_as="first")
+    assert host_state(worktree) == before
+
+
+@pytest.mark.integration
+def test_a_kept_ref_that_cannot_be_written_leaves_the_target_untouched(worktree: Path) -> None:
+    target, exchange, guest = stage(worktree)
+    commit_result(guest)
+    git(guest, "switch", "-qc", "side")
+    commit_result(guest, "side.txt")
+    git(guest, *_exchange_archive.result_bundle_args(target.commit, str(exchange.out / "result.bundle"), ["refs/heads/legion-result", "refs/heads/side"]))
+    lock = Path(git(worktree, "rev-parse", "--path-format=absolute", "--git-common-dir")) / "refs/legion/kept/first/side.lock"
+    lock.parent.mkdir(parents=True)
+    lock.touch()
+    before = host_state(worktree)
+    with pytest.raises(DispatchError, match="could not keep the member's other branches"):
+        _target_git.import_result(target, exchange, keep_as="first")
+    assert host_state(worktree) == before
+
+
+@pytest.mark.integration
 def test_independent_clone_and_checked_out_fast_forward(worktree: Path) -> None:
     base = git(worktree, "rev-parse", "HEAD")
     main = git(worktree, "rev-parse", "main")
@@ -422,7 +455,7 @@ def test_import_refuses_changed_host_without_modifying_it(worktree: Path, change
         assert (worktree / path).read_text(encoding="utf-8") == "ignored host data"
 
 
-@pytest.mark.parametrize("kind", ["wrong ref", "unrelated", "corrupt", "filtered"])
+@pytest.mark.parametrize("kind", ["unrelated", "corrupt", "filtered"])
 @pytest.mark.integration
 def test_import_refuses_invalid_bundle_without_modifying_host(worktree: Path, kind: str) -> None:
     target, exchange, guest = stage(worktree)
@@ -430,9 +463,7 @@ def test_import_refuses_invalid_bundle_without_modifying_host(worktree: Path, ki
     if kind == "unrelated":
         git(guest, "switch", "--orphan", "unrelated")
     commit_result(guest)
-    if kind == "wrong ref":
-        git(guest, "branch", "-m", "wrong")
-    elif kind == "unrelated":
+    if kind == "unrelated":
         git(guest, "branch", "-M", "legion-result")
     elif kind == "filtered":
         (guest / ".gitattributes").write_text("tracked.txt filter=custom\n", encoding="utf-8")
@@ -447,12 +478,11 @@ def test_import_refuses_invalid_bundle_without_modifying_host(worktree: Path, ki
     assert host_state(worktree) == before
 
 
-@pytest.mark.parametrize("extra_ref", ["refs/heads/extra", "refs/tags/extra"])
-def test_bundle_advertises_only_the_result_ref(tmp_path: Path, git_replies: dict[tuple[str, ...], bytes | None], extra_ref: str) -> None:
+def test_bundle_advertises_only_branches(tmp_path: Path, git_replies: dict[tuple[str, ...], bytes | None]) -> None:
     target = _target_git.Target(tmp_path, "a" * 40, "refs/heads/topic/build")
     exchange = make_exchange(tmp_path / ".legion/temp/exchange")
     (exchange.out / "result.bundle").write_bytes(b"fixture")
-    heads = f"{'b' * 40} refs/heads/legion-result\n{'c' * 40} {extra_ref}\n".encode()
+    heads = f"{'b' * 40} refs/heads/legion-result\n{'c' * 40} refs/tags/extra\n".encode()
 
     git_replies.update(
         {
@@ -461,5 +491,5 @@ def test_bundle_advertises_only_the_result_ref(tmp_path: Path, git_replies: dict
             ("bundle", "list-heads", str(exchange.root / "result.bundle")): heads,
         }
     )
-    with pytest.raises(DispatchError, match="must advertise only refs/heads/legion-result"):
+    with pytest.raises(DispatchError, match="must advertise only branches"):
         _target_git.import_result(target, exchange)

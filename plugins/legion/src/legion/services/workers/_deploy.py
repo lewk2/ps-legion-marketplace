@@ -11,24 +11,30 @@ from uuid import uuid4
 from legion.core import _settings_io
 from legion.core._apply import Say
 from legion.core._plugin import PLUGIN_ROOT
-from legion.core._settings_models import PersonalisationSettings, Worker, resolve_worker
+from legion.core._settings_models import (
+    PersonalisationSettings,
+    Worker,
+    WorkerSystem,
+    resolve_worker,
+)
 from legion.services.dispatch import DispatchError, dispatch_lock, read_dispatches
 from legion.services.dispatch._journal import unsettled
 from legion.services.installation import _uv_tool
 from legion.services.installation._update import compare_versions
 from legion.services.workers import WorkerError, _setup, _ssh
+from legion.services.workers._setup import TOOL_NAMES
 
-TOOL_NAMES = {"claude": "Claude Code", "codex": "Codex"}
 _PART_NAMES = {"uv": "uv", "python": "Python", "legion": "Legion", "git": "Git", "plugin": "Legion plugin", **TOOL_NAMES}
 _STEP = re.compile(
     rb"legion-step (guard|admin|identity|runs|policy|curl|uv|python|legion|git|plugin|claude|codex) "
-    rb"(installed|updated|skip|ready|missing|refused|failed)(?: ([0-9]{1,9}(?:\.[0-9]{1,9}){1,4}(?:\.windows\.[0-9]{1,9})?(?:-[a-zA-Z0-9.-]{1,40})?))?\r?\n"
+    rb"(installed|updated|refreshed|skip|ready|missing|refused|failed)(?: ([0-9]{1,9}(?:\.[0-9]{1,9}){1,4}(?:\.windows\.[0-9]{1,9})?(?:-[a-zA-Z0-9.-]{1,40})?))?\r?\n"
 )
 _LOCKED = "another deploy or dispatch is being admitted on this machine; try again when it ends."
 _HOLDING = "worker {w} still holds runs; collect them from the host that started them. For an abandoned run, delete its folder under ~/.legion/run/remote on the worker once nothing runs there."
 _NO_CURL = "worker {w}: curl is missing; install it on the worker, then run this again."
 _POLICY = "worker {w}: Windows blocked Legion's installer (execution policy or application control); ask its administrator to allow it for this login."
-_INCOMPLETE = "worker {w}: preparation stopped before it finished; the worker may still be finishing. Wait a few minutes, then run the same command again."
+_RECOVERY = "Wait a few minutes, then run the same command again."
+_INCOMPLETE = "worker {w}: preparation stopped before it finished; the worker may still be finishing. " + _RECOVERY
 
 
 class GuardRefusalError(WorkerError):
@@ -39,6 +45,7 @@ class GuardRefusalError(WorkerError):
 class Prepared:
     hello: _setup.Hello
     installed_components: bool
+    refreshed: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -69,37 +76,49 @@ class Target:
             or not self.before.programs.get(tool)
         )
 
-    def summary(self, prepared: Prepared | None = None) -> str:
+    def summary(self, prepared: Prepared) -> str:
         before = self.before
-        after = prepared.hello if prepared is not None else before
+        after = prepared.hello
         targets = ["legion", *self.tools]
         versions = {"legion": before.version, **before.versions}
         current = {"legion": after.version, **after.versions}
         versions_match = all(current.get(key) is not None and versions.get(key) == current.get(key) for key in targets)
-        if prepared is None or (versions_match and before.protocol == after.protocol and not prepared.installed_components):
+        if versions_match and before.protocol == after.protocol and not prepared.installed_components and not prepared.refreshed:
             labels = [f"{_PART_NAMES[key]} {current.get(key) or 'version unavailable'}" for key in targets]
             return f"skip: worker {self.alias} (already current: {', '.join(labels)})"
         prior = f"{before.version or 'unavailable'} → " if before.version != after.version else ""
         legion = f"Legion {prior}{after.version} (protocol {after.protocol})"
         tools = [f"{TOOL_NAMES[key]} {versions.get(key) or 'unavailable'} → {current.get(key) or 'unavailable'}" for key in self.tools if versions.get(key) != current.get(key)]
-        return f"worker {self.alias} updated: {', '.join([legion, *tools])}."
+        refreshed = f" Refreshed with the official installer: {', '.join(prepared.refreshed)}." if prepared.refreshed else ""
+        return f"worker {self.alias} updated: {', '.join([legion, *tools])}.{refreshed}"
 
     def line(self) -> str:
         before = self.before
-        if before.version is None:
-            action = f"Prepare {self.alias} for its login: install uv, Python and Legion ({self.ref} track)"
+        lines = []
+        if self.record is None:
+            lines.append("Record a new shared Legion identity on the worker and this machine.")
+        elif self.record.os is None:
+            lines.append("Use the recorded Legion identity to finish enrolling the worker on both ends.")
         else:
-            action = f"Refresh Legion ({self.ref} track)"
-            if self.accounts:
-                action += f" and the plugin in accounts {', '.join(self.accounts)}"
-        if before.version is None and self.probe.git_version is not None:
-            action += f"; Git {self.probe.git_version} is there"
-        elif self.probe.system == "windows" and not before.programs.get("git"):
-            action += "; install Git (MinGit, user folder)"
+            lines.append("Verify the worker using the shared Legion identity.")
+        lines.append("Check uv and Python and install either if missing.")
+        if before.protocol is None:
+            lines.append(f"Install Legion ({self.ref} track).")
+        else:
+            lines.append(f"Verify and refresh Legion ({self.ref} track).")
+        if self.accounts:
+            lines.append(f"Refresh the Legion plugin for accounts {', '.join(self.accounts)}.")
+        if self.probe.system == "windows":
+            lines.append("Check Git and install MinGit in the user's home if needed.")
         for tool in self.tools:
-            verb = "reinstall" if before.programs.get(tool) else "install"
-            action += f"; {verb} {TOOL_NAMES[tool]} with its official installer"
-        return action + ". Dispatches on this machine wait until this step ends."
+            name = TOOL_NAMES[tool]
+            if before.programs.get(tool):
+                lines.append(f"Refresh {name} with its official installer and check the resulting version.")
+            elif tool in before.programs:
+                lines.append(f"Install {name} with its official installer.")
+            else:
+                lines.append(f"Install or refresh {name} with its official installer.")
+        return "\n".join(lines)
 
     @contextmanager
     def locked(self, home: Path, tools: list[str], *, account_tool: str | None = None) -> Iterator[None]:
@@ -107,7 +126,8 @@ class Target:
             with dispatch_lock(home):
                 current = inspect(home, _settings_io.load_or_empty(home), self.alias, tools, self.ref, locked=True, account_tool=account_tool)
                 if current != self:
-                    raise WorkerError("The add plan changed. Review the current plan before applying.")
+                    operation = "add" if account_tool is not None else "deploy"
+                    raise WorkerError(f"The {operation} plan changed. Review the current plan before applying.")
                 yield
         except DispatchError as error:
             if str(error) == "another dispatch is being admitted; try again":
@@ -124,7 +144,7 @@ class Target:
         say(f"Preparing {alias} (this can take several minutes)...")
         reply = _ssh.send_bootstrap(alias, system, script, pending.identity, "verify" if self.accounts else "enroll", self.tools, self.ref, progress=lambda line: _say_step(self, line, say))
         try:
-            installed = _read_reply(home, self, reply)
+            installed, refreshed = _read_reply(self, reply)
         except GuardRefusalError:
             _record(home, self, pending, record)
             raise
@@ -132,6 +152,8 @@ class Target:
             after = _setup.deploy_hello(alias, system, recorded=True)
             if after.identity == pending.identity and self.tools:
                 after = _setup.with_versions(alias, system, after)
+        except _setup.WorkerConnectionError:
+            raise
         except WorkerError:
             raise WorkerError(_INCOMPLETE.format(w=alias)) from None
         if after.protocol != int(_setup.PROTOCOL) or after.identity != pending.identity or after.version is None or not all(after.programs.get(tool) for tool in ["git", *self.tools]):
@@ -139,11 +161,24 @@ class Target:
         _record(home, self, pending, pending.model_copy(update={"os": system}))
         if record is None:
             say(f"enrolled: worker {alias}")
-        return Prepared(after, installed)
+        return Prepared(after, installed, refreshed)
 
 
 def _accounts(settings: PersonalisationSettings, alias: str) -> dict[str, str]:
     return {agent.id: agent.tool for agent in settings.agents if resolve_worker(settings, agent.worker).alias == alias}
+
+
+def _refuse_unlisted_accounts(alias: str, system: WorkerSystem, identity: str, accounts: dict[str, str]) -> None:
+    # Apply refreshes the accounts the worker holds; this check compares the ready accounts it lists, for a worker already on this protocol.
+    differing: set[str] = set()
+    for tool in TOOL_NAMES:
+        listed = _setup.ask_json(alias, system, "accounts", identity, tool, step="looking for worker accounts").get("accounts")
+        if not isinstance(listed, list) or not all(isinstance(name, str) for name in listed):
+            raise WorkerError(_setup.NOT_UNDERSTOOD.format(w=alias))
+        known = {name for name, account_tool in accounts.items() if account_tool == tool}
+        differing |= known.symmetric_difference(listed)
+    if differing:
+        raise WorkerError(f"worker {alias} and this machine list different accounts: {', '.join(sorted(differing))}; add or remove them so both agree, then run this again.")
 
 
 def _refuse_runs(home: Path, alias: str, accounts: dict[str, str], *, locked: bool) -> None:
@@ -169,15 +204,19 @@ def inspect(home: Path, settings: PersonalisationSettings, alias: str, tools: li
         raise WorkerError(_setup.DIFFERENT_MACHINE.format(w=alias))
     if probe.system != "windows" and probe.git_version is None:
         raise WorkerError(_setup.NO_GIT.format(w=alias))
-    workers = settings.workers or ()
-    before = _setup.deploy_hello(alias, probe.system, recorded=record is not None, unknown_identity_hint=_setup.free_login_hint(workers))
+    before = _setup.Hello()
+    if probe.launcher_present is not False:
+        before = _setup.deploy_hello(alias, probe.system, recorded=record is not None)
     if before.protocol is not None and before.protocol > int(_setup.PROTOCOL):
         raise WorkerError(f"worker {alias} speaks exchange protocol {before.protocol}; update Legion on this machine first, then run this again.")
-    if before.protocol is not None:
+    # A protocol refusal supplies no identity. The bootstrap guard checks it before writing.
+    if before.version is not None:
         if record is None and before.identity is not None:
-            raise WorkerError(_setup.OTHER_HOST.format(w=alias) + _setup.free_login_hint(workers, before.identity))
+            raise WorkerError(_setup.OTHER_HOST.format(w=alias))
         if record is not None and before.identity != record.identity and (before.identity is not None or record.os is not None or accounts):
             raise WorkerError(_setup.DIFFERENT_MACHINE.format(w=alias))
+    if account_tool is None and record is not None and before.protocol == int(_setup.PROTOCOL) and before.identity == record.identity and record.os is not None:
+        _refuse_unlisted_accounts(alias, probe.system, record.identity, accounts)
     target = Target(alias, probe, before, record, accounts, sorted(set(accounts.values()) | set(tools)), ref)
     if account_tool is not None and target.needs_prepare(account_tool):
         _refuse_runs(home, alias, accounts, locked=locked)
@@ -201,11 +240,17 @@ def _record(home: Path, target: Target, previous: Worker | None, entry: Worker |
             _settings_io.save_locked(home, settings)
 
 
-def _read_reply(home: Path, target: Target, reply: _ssh.Reply) -> bool:
+def _read_reply(target: Target, reply: _ssh.Reply) -> tuple[bool, tuple[str, ...]]:
     alias = target.alias
+    if reply.failure == "host key not trusted":
+        raise WorkerError(_ssh.setup_failure(alias, "preparing the worker", reply.failure))
+    if reply.failure in ("cannot connect", "connection timeout", "ssh failed", "bootstrap timeout"):
+        diagnostic = _ssh.setup_failure(alias, "preparing the worker", reply.failure)
+        raise WorkerError(f"{diagnostic} The worker may still be finishing. {_RECOVERY}")
     if len(reply.out) > _ssh.BOOTSTRAP_LIMIT or reply.failure is not None:
         raise WorkerError(_INCOMPLETE.format(w=alias))
     installed = False
+    refreshed: list[str] = []
     ready = False
     lines = reply.out.splitlines(keepends=True)
     refusals = {"admin": _setup.ADMIN, "guard": _INCOMPLETE, "identity": _setup.DIFFERENT_MACHINE if target.record else _setup.OTHER_HOST, "runs": _HOLDING, "policy": _POLICY, "git": _setup.NO_GIT}
@@ -214,19 +259,19 @@ def _read_reply(home: Path, target: Target, reply: _ssh.Reply) -> bool:
         ready |= part == "guard" and status == "ready"
         reason = refusals.get(part) if status == "refused" else {"git": _setup.NO_GIT, "curl": _NO_CURL}.get(part) if status == "missing" else None
         if reason is not None:
-            hint = ""
-            if reason == _setup.OTHER_HOST:
-                settings = _settings_io.load_or_empty(home)
-                hint = _setup.free_login_hint(worker for worker in settings.workers or () if worker.id != alias)
-            raise (WorkerError if ready else GuardRefusalError)(reason.format(w=alias) + hint)
+            raise (WorkerError if ready else GuardRefusalError)(reason.format(w=alias))
         if status == "failed" and part in _PART_NAMES:
             raise WorkerError(f"worker {alias}: preparing {_PART_NAMES[part]} failed; run this again, and check HTTPS access from there if it repeats.")
+        if status == "refreshed":
+            if part not in _PART_NAMES:
+                raise WorkerError(_INCOMPLETE.format(w=alias))
+            refreshed.append(_PART_NAMES[part])
         installed |= part in ("uv", "git", "plugin") and status in ("installed", "updated")
     if reply.policy_blocked and target.probe.system == "windows":
         raise (WorkerError if ready else GuardRefusalError)(_POLICY.format(w=alias))
     if not re.search(rb"(?m)^legion-deploy done\r?\n", reply.out) or reply.code:
         raise WorkerError(_INCOMPLETE.format(w=alias))
-    return installed
+    return installed, tuple(refreshed)
 
 
 def _say_step(target: Target, line: bytes, say: Say) -> None:
@@ -242,6 +287,8 @@ def _say_step(target: Target, line: bytes, say: Say) -> None:
     if part == "git" and status == "ready":
         return
     if status == "skip":
-        say(f"{alias}: skip: {name}{version} (already done)")
+        say(f"skip: {name}{version} on {alias} (already done)")
+    elif status == "refreshed":
+        say(f"{alias}: {name}{version} refreshed with its official installer")
     elif status in ("installed", "updated", "ready"):
         say(f"{alias}: {name}{version} {status}")

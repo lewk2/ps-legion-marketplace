@@ -542,7 +542,7 @@ def test_repository_requires_complete_tracked_scaffold_and_inner_private_history
     write(legion / "state/handoff.md", "handoff")
     assert _status.repository_line(status_service.repository_status(tmp_path)) == "repo Private   lease: free   handoff: yes"
     monkeypatch.setenv("LEGION_LAUNCH_ID", register_launch(tmp_path))
-    assert _lease.take(tmp_path, tmp_path) == "lease taken"
+    assert _lease.take(tmp_path, tmp_path).splitlines()[0] == "lease taken"
     before = snapshot(legion)
     assert _status.repository_line(status_service.repository_status(tmp_path)) == "repo Private   lease: yours   handoff: yes"
     assert snapshot(legion) == before

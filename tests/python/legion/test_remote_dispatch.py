@@ -28,6 +28,7 @@ from ssh_fake import SYSTEM, Workers, windows_executable
 from legion.cli import main
 from legion.core import _home, _plugin, _stop_event
 from legion.core._launch_record import LAUNCH_ID
+from legion.core._pack import build_member_pack
 from legion.services.dispatch import (
     DispatchError,
     Request,
@@ -44,6 +45,7 @@ from legion.services.dispatch import (
     wait,
 )
 from legion.core._lifetime import administrator
+from waiting import WaitTimeoutError, eventually
 
 ID = "task-1"
 INTENT = "Verify dispatch through a remote worker."
@@ -120,6 +122,14 @@ main()
 MEMBER = """
 import os, subprocess, sys, time
 from pathlib import Path
+
+if sys.argv[1:] == ["auth", "status"]:
+    config = Path(os.environ["CLAUDE_CONFIG_DIR"])
+    if not (config / "auth-status.json").exists():
+        print("private auth diagnostic", file=sys.stderr)
+        sys.exit(1)
+    print((config / "auth-status.json").read_text(encoding="utf-8"))
+    sys.exit(0)
 
 if sys.argv[1:] == ["-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config"]:
     config = Path(os.environ["CLAUDE_CONFIG_DIR"])
@@ -234,11 +244,10 @@ class Bench:
         return CliRunner().invoke(main, ["--home", str(self.home), *words])
 
     def wait_for(self, path: Path, text: str = "") -> None:
-        deadline = time.monotonic() + 30
-        while not path.exists() or (text and text.encode() not in path.read_bytes()):
-            if time.monotonic() >= deadline:
-                pytest.fail(f"{path.name} did not arrive; calls {self.verbs()}, state {self.remote.state()}")
-            time.sleep(0.05)
+        try:
+            eventually(lambda: path.exists() and (not text or text.encode() in path.read_bytes()), f"worker marker {path.name}", timeout=90)
+        except WaitTimeoutError as error:
+            pytest.fail(f"{error}; calls {self.verbs()}, state {self.remote.state()}")
 
 
 @pytest.fixture
@@ -348,6 +357,48 @@ def test_cli_and_mcp_limits_probe_the_worker_and_keep_no_saved_evidence(bench: B
     assert offline["reason"] == "worker unreachable"
     assert (offline["state"], offline["observed_at"], offline["rows"][0]["left"]) == ("unknown", None, "unknown")
     assert bench.verbs() == ["probe", "probe", "probe"]
+
+
+@pytest.mark.integration
+def test_claude_guest_auth_status_groups_pools_and_failure_keeps_pool_and_reading(bench: Bench) -> None:
+    mate = "claude-mate"
+    accounts = bench.worker_home / ".legion/agents"
+    auth = {"loggedIn": True, "authMethod": "claude.ai", "email": "member@example.test", "orgId": "example-organization", "subscriptionType": "max"}
+    (accounts / ACCOUNT / "auth-status.json").write_text(json.dumps(auth), encoding="utf-8")
+    shutil.copytree(accounts / ACCOUNT, accounts / mate)
+    (accounts / mate / "auth-status.json").write_text(json.dumps({**auth, "email": "MEMBER@example.test", "subscriptionType": "pro"}), encoding="utf-8")
+    for root in (bench.home, bench.worker_home):
+        path = _home.settings_path(root)
+        settings = json.loads(path.read_text(encoding="utf-8"))
+        second = {**settings["agents"][0], "id": mate}
+        if root == bench.worker_home:
+            second["configDir"] = f"~/.legion/agents/{mate}"
+        settings["agents"].append(second)
+        path.write_text(json.dumps(settings), encoding="utf-8")
+
+    result = bench.cli("limits", "--json", "--id", ACCOUNT, "--id", mate)
+    assert result.exit_code == 0, result.output
+    reports = json.loads(result.stdout)
+    assert [report["pool"] for report in reports] == [[ACCOUNT, mate]] * 2
+    assert [report["plan"] for report in reports] == ["max", "pro"]
+    assert "member@example.test" not in result.output
+    assert "example-organization" not in result.output
+    assert not (bench.worker_home / ".legion/temp/limits/pool-key").exists()
+    connection = Connection(bench.home)
+    try:
+        connection.ready()
+        connection.send("tools/call", {"name": "limits", "arguments": {"accounts": [mate]}}, request=3)
+        payload = connection.receive(3)["result"]
+        [report] = payload["structuredContent"]["result"]
+        assert (report["pool"], report["plan"]) == ([ACCOUNT, mate], "pro")
+    finally:
+        connection.close()
+    (accounts / mate / "auth-status.json").unlink()
+    result = bench.cli("limits", "--json", "--id", mate)
+    assert result.exit_code == 0, result.output
+    [report] = json.loads(result.stdout)
+    assert (report["pool"], report["plan"], report["state"], report["rows"][0]["left"]) == ([ACCOUNT, mate], "pro", "current", "60%")
+    assert "private auth diagnostic" not in result.output
 
 
 @pytest.mark.integration
@@ -462,6 +513,7 @@ def test_remote_dispatch_wait_collect_and_close(bench: Bench) -> None:
     assert waited.stdout.startswith(f"done: {ID}"), waited.output
     report = (output / "report.md").read_text(encoding="utf-8")
     assert "Write the report to `../out/report.md`" in report
+    assert report.startswith(build_member_pack("claude"))
     assert report.endswith("brief contents + attachment contents")
     assert (worktree / "result.txt").read_text(encoding="utf-8") == "attachment contents"
     git = shutil.which("git")
@@ -483,7 +535,10 @@ def test_remote_dispatch_wait_collect_and_close(bench: Bench) -> None:
         connection.send("tools/call", {"name": "dispatch_close", "arguments": {"id": ID}, "_meta": {"threadId": SESSION}}, request=3)
         payload = connection.receive(3)["result"]
         assert not payload.get("isError"), payload
-        assert f"closed: dispatch {ID}" in payload["content"][0]["text"]
+        result, limits = payload["content"][0]["text"].splitlines()
+        assert result == f"closed: dispatch {ID}"
+        assert limits.startswith(f"{ACCOUNT}: ")
+        assert "60% left" in limits
     finally:
         connection.close()
 

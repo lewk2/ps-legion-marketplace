@@ -2,6 +2,7 @@
 
 import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from functools import cached_property
 from io import BytesIO
@@ -9,12 +10,22 @@ from pathlib import Path
 from typing import IO, Literal
 
 from legion.core import _exchange_archive
-from legion.core._settings_models import Agent, WorkerSystem, ssh_alias
+from legion.core._settings_models import (
+    Agent,
+    ResolvedWorker,
+    WorkerSystem,
+    ssh_alias,
+)
 from legion.services import workers
 from legion.services.dispatch import _exchange
 from legion.services.dispatch._exchange import CollectError
-from legion.services.limits.limit_probes import Measurement, ProbeError, probe_stdio
-from legion.services.workers._setup import _refusal
+from legion.services.limits.limit_probes import (
+    LimitsError,
+    Measurement,
+    ProbeError,
+    probe_stdio,
+)
+from legion.services.workers._setup import refusal
 from legion.services.workers import _ssh
 
 _PROTOCOL = str(_exchange_archive.EXCHANGE_PROTOCOL)
@@ -29,6 +40,17 @@ def probe_account(worker: str, system: WorkerSystem, identity: str, agent: Agent
     except workers.WorkerError:
         raise ProbeError("worker unreachable") from None
     return probe_stdio(agent.tool, call.command, call.environment, cwd, deadline, wait_for_exit=True, unreachable_exit_code=255)
+
+
+def probe_worker_account(worker: ResolvedWorker, agent: Agent, deadline: float) -> Measurement:
+    assert worker.identity is not None
+    assert worker.alias is not None
+    try:
+        system = _ssh.require_system(worker.alias, worker.system)
+    except _ssh.WorkerError as error:
+        raise LimitsError(str(error)) from None
+    with tempfile.TemporaryDirectory(prefix="legion-limits-") as folder:
+        return probe_account(worker.selector, system, worker.identity, agent, Path(folder), deadline)
 
 
 @dataclass(frozen=True)
@@ -72,7 +94,7 @@ class RemoteRun:
         if reply.failure:
             raise self._unreachable()
         if reply.code:
-            raise CollectError(str(_refusal(self.worker, reply.out)))
+            raise CollectError(str(refusal(self.worker, reply.out)))
         return reply.out
 
     def stage(self, home: Path, commit: str, archive: IO[bytes]) -> None:
@@ -107,7 +129,7 @@ class RemoteRun:
             raise self._unreachable()
         if code:
             destination.seek(0)
-            raise CollectError(str(_refusal(self.worker, destination.read(512))))
+            raise CollectError(str(refusal(self.worker, destination.read(512))))
 
     def stop(self) -> Literal["sealed", "unknown"]:
         reply = self._call("stop", timeout=45).rstrip(b"\r\n")

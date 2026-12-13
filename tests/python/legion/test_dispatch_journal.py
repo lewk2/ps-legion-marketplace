@@ -16,6 +16,7 @@ from dispatch_fakes import JOURNAL_INTENT, reserve
 from legion.core import _stop_event
 from legion.services.dispatch import _journal, wait
 from legion.services.dispatch._runner import run_dispatch
+from waiting import eventually
 
 pytestmark = pytest.mark.integration
 
@@ -70,11 +71,14 @@ def temp_file(home: Path, name: str) -> Path:
 
 def start_runner(home: Path, id: str, flag: Path) -> subprocess.Popen[bytes]:
     runner = subprocess.Popen([sys.executable, "-c", RUNNER, str(home), id, str(flag)])
-    deadline = time.monotonic() + 30
-    while not Path(str(flag) + ".claimed").exists():
-        assert time.monotonic() < deadline, "runner did not claim"
-        assert runner.poll() is None
-        time.sleep(0.05)
+
+    def claimed() -> bool:
+        if Path(str(flag) + ".claimed").exists():
+            return True
+        assert runner.poll() is None, "runner exited before claiming"
+        return False
+
+    eventually(claimed, f"runner to claim {id}")
     return runner
 
 

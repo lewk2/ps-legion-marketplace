@@ -286,13 +286,12 @@ class _Stream:
 def _bundle(repo: Path, admitted: str, destination: Path) -> None:
     if not _home.owner_path_safe(repo, repo.parent):
         raise ValueError("repository path contains a link")
-    try:
-        result = exchange.git(repo, "rev-parse", "--verify", exchange.RESULT_REF, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    except subprocess.CalledProcessError:
+    # Every local branch with commits beyond the admitted commit, by full ref name, one per line.
+    listing = exchange.git(repo, "for-each-ref", f"--no-merged={admitted}", "--format=%(refname)", "refs/heads/", stdout=subprocess.PIPE).stdout
+    refs = [ref for ref in listing.decode("utf-8").split("\n") if ref]
+    if not refs:
         return
-    if result.stdout.decode("ascii").strip() == admitted:
-        return
-    exchange.git(repo, *exchange.result_bundle_args(admitted, str(destination)), stderr=subprocess.DEVNULL)
+    exchange.git(repo, *exchange.result_bundle_args(admitted, str(destination), refs), stderr=subprocess.DEVNULL)
     if destination.stat().st_size > exchange.RESULT_LIMITS[exchange.RESULT_BUNDLE]:
         raise ValueError("result bundle exceeds the exchange limit")
 

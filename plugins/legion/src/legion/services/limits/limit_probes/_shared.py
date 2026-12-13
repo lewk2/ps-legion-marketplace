@@ -9,6 +9,7 @@ from datetime import UTC, datetime
 from decimal import Decimal, DecimalException
 from email.utils import parsedate_to_datetime
 from pathlib import Path, PurePath
+from typing import TypeGuard
 
 from legion.core._run import _native_command
 from legion.core._skill_limits import CLEANUP_SECONDS, load_limits
@@ -33,6 +34,9 @@ class Measurement:
     observed_at: float
     # None is the account-wide scope. Other keys are explicit model IDs.
     blocks: dict[str | None, datetime]
+    identity: list[str] | None = None
+    plan: str | None = None
+    unlimited: bool = False
 
 
 def keep_block(blocks: dict[str | None, datetime], model: str | None, reset: datetime | None) -> None:
@@ -128,7 +132,7 @@ def rpc(pipe: Stdio, id: int, method: str, params: dict[str, object] | None = No
         raise ProbeError("check failed")
 
 
-def identified(value: object) -> bool:
+def identified(value: object) -> TypeGuard[str]:
     return isinstance(value, str) and bool(value.strip())
 
 
@@ -196,8 +200,9 @@ def probe_words(tool: str, command: AccountCommand, deadline: float) -> list[str
     reader = load_limits(tool)
     if tool == "claude":
         renewal = _native_command(str(command.program), [*command.prefix, *reader.RENEWAL_ARGUMENTS])
+        status = _native_command(str(command.program), [*command.prefix, *reader.AUTH_STATUS_ARGUMENTS])
         # The reader needs time to return its own failure reason before the outer exchange expires.
-        return [sys.executable, *reader.probe_arguments(deadline - 2 * CLEANUP_SECONDS, renewal)]
+        return [sys.executable, *reader.probe_arguments(deadline - 2 * CLEANUP_SECONDS, renewal, status)]
     return command.words(reader.ARGUMENTS)
 
 
@@ -251,6 +256,6 @@ def probe_stdio(
     except ProbeError:
         if measurement is None:
             raise
-    if measurement is None or not measurement.rows:
+    if measurement is None or (not measurement.rows and not measurement.unlimited):
         raise ProbeError("no limit readout")
     return measurement

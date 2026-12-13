@@ -54,7 +54,11 @@ def _vendor(installer: _tool_install.ToolInstaller, name: str, before: str | Non
         after = _tool_install.installed_version(_tool_install.find_recipe(name))
     if code or not after or after == "persisted PATH":
         raise _tool_install.ToolInstallError(f"{name} not available after installation")
-    _version_step(name, before, after)
+    if before == after:
+        # The vendor installer ran and returned the same version; it gives no change result.
+        _step(name, "refreshed", after)
+    else:
+        _version_step(name, before, after)
 
 
 def _plugins(home: Path, ref: str, updating: bool) -> None:
@@ -76,11 +80,11 @@ def _plugins(home: Path, ref: str, updating: bool) -> None:
                 raise _lifecycle.LifecycleError(f"{entry.id} command is missing")
             entry = entry.model_copy(update={"command": command})
             before = _targets.installed_version(folder, entry)
-            after, _ = plugins.install(entry, folder, source, False, lambda _line: None, updating=updating)
+            after, result = plugins.install(entry, folder, source, False, lambda _line: None, updating=updating)
             if after is None:
                 raise _lifecycle.LifecycleError("worker plugin is missing after apply")
             version, _ = after
-            if version != before:
+            if result != "already done":
                 changed.append(version)
                 updated |= before is not None
     if changed:

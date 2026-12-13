@@ -4,7 +4,6 @@ import os
 import shutil
 import subprocess
 import sys
-import time
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
@@ -36,8 +35,10 @@ from test_limits import (
 
 from legion.core._process import process_started_at
 from legion.core._run import run_command
+from legion.core._strategy_models import TITLE_LIMIT
 from legion.mcp.server import build
 from legion.services.dispatch import _attachments
+from waiting import eventually
 
 pytest_plugins = ["status_parity"]
 dispatch = test_dispatch.dispatch
@@ -64,18 +65,12 @@ def connection(bench: Bench) -> Iterator[Connection]:
 def wait_pid(path: Path) -> int:
     # The writer signals after closing the PID file, so Windows can open it for reading.
     ready = path.with_suffix(".ready")
-    deadline = time.monotonic() + 30
-    while not ready.is_file():
-        assert time.monotonic() < deadline, f"no readiness file: {ready}"
-        time.sleep(0.01)
+    eventually(ready.is_file, f"readiness file {ready.name}")
     return int(path.read_text(encoding="utf-8"))
 
 
 def assert_dead(pid: int) -> None:
-    deadline = time.monotonic() + 5
-    while process_started_at(pid) is not None:
-        assert time.monotonic() < deadline, f"process {pid} survived disconnect"
-        time.sleep(0.01)
+    eventually(lambda: process_started_at(pid) is None, f"process {pid} to exit after disconnect", timeout=5)
 
 
 def test_mcp_lists_status_limits_strategy_and_dispatch_tools(connection: Connection) -> None:
@@ -94,17 +89,21 @@ def test_mcp_lists_status_limits_strategy_and_dispatch_tools(connection: Connect
     takeover = next(tool for tool in tools if tool["name"] == "takeover_brief")
     assert set(takeover["inputSchema"]["properties"]) == {"repo"}
     assert not takeover["inputSchema"].get("required")
-    assert takeover["annotations"] == {"readOnlyHint": True, "openWorldHint": False}
-    remember = next(tool for tool in tools if tool["name"] == "remember")
-    assert set(remember["inputSchema"]["properties"]) == {"text", "scope", "repo"}
-    assert remember["inputSchema"]["required"] == ["text"]
-    assert remember["inputSchema"]["properties"]["scope"]["default"] == "repo"
+    assert takeover["annotations"] == {"readOnlyHint": False, "destructiveHint": False, "openWorldHint": True}
+    remember = next(tool["inputSchema"] for tool in tools if tool["name"] == "remember")
+    properties = remember["properties"]
+    assert set(properties) == {"text", "scope", "repo", "override"}
+    assert remember["required"] == ["text"]
+    assert properties["scope"]["default"] == "repo"
+    assert set(properties["scope"]["enum"]) == {"repo", "global", "team", "knowledge"}
+    assert properties["override"]["type"] == "boolean"
+    assert properties["override"]["default"] is False
     dispatch = next(tool for tool in tools if tool["name"] == "dispatch")
     schema = dispatch["inputSchema"]
     assert schema["required"] == ["request"]
     assert set(schema["properties"]) == {"request"}
     request = schema["$defs"]["Request"]
-    assert set(request["required"]) == {"id", "account", "mode", "brief", "report", "repo", "worktree", "intent"}
+    assert set(request["required"]) == {"id", "account", "mode", "brief", "report", "repo", "intent"}
     assert set(request["properties"]) == {"id", "account", "mode", "brief", "report", "repo", "worktree", "intent", "model", "commit", "resume", "expected_minutes", "task", "attachments"}
     attachments = request["properties"]["attachments"]
     assert attachments["type"] == "array"
@@ -113,7 +112,7 @@ def test_mcp_lists_status_limits_strategy_and_dispatch_tools(connection: Connect
     assert dispatch["annotations"] == {"readOnlyHint": False, "destructiveHint": False, "idempotentHint": True, "openWorldHint": True}
     close = next(tool for tool in tools if tool["name"] == "dispatch_close")
     assert close["inputSchema"]["required"] == ["id"]
-    assert close["annotations"] == {**dispatch["annotations"], "openWorldHint": False}
+    assert close["annotations"] == dispatch["annotations"]
     progress = next(tool for tool in tools if tool["name"] == "progress")
     assert progress["inputSchema"]["required"] == ["id"]
     assert progress["annotations"] == {"readOnlyHint": True, "openWorldHint": True}
@@ -126,6 +125,22 @@ def test_mcp_lists_status_limits_strategy_and_dispatch_tools(connection: Connect
         assert changes["inputSchema"]["required"] == ["action"]
         assert changes["annotations"]["readOnlyHint"] is False
         assert changes["annotations"]["openWorldHint"] is False
+    goals_item = next(tool for tool in tools if tool["name"] == "goals_write")["inputSchema"]["properties"]["item"]
+    assert goals_item["properties"]["title"]["maxLength"] == TITLE_LIMIT
+    assert "required" not in goals_item
+    backlog_item = next(tool for tool in tools if tool["name"] == "backlog_write")["inputSchema"]["properties"]["item"]
+    assert "properties" not in backlog_item
+
+
+def test_goals_write_refuses_a_title_over_the_limit_before_the_service_runs(tmp_path: Path) -> None:
+    async def check() -> None:
+        async with create_connected_server_and_client_session(build(tmp_path)) as session:
+            result = await session.call_tool("goals_write", {"action": "add", "item": {"title": "x" * (TITLE_LIMIT + 1)}})
+            assert result.isError
+            assert "Input validation error" in str(result.content)
+            assert "is too long" in str(result.content)
+
+    anyio.run(check)
 
 
 def test_all_hosts_register_same_installed_command() -> None:

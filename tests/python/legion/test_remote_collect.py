@@ -23,6 +23,7 @@ from legion.services.dispatch import (
     collect,
 )
 from legion.core._lifetime import administrator
+from legion.services.workers import _ssh
 
 pytestmark = pytest.mark.integration
 
@@ -157,7 +158,9 @@ def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bench:
 
 
 @pytest.mark.parametrize("worker", ["same", "down", "changed"])
-def test_collect_legacy_row_without_a_recorded_system(bench: Bench, worker: str) -> None:
+def test_collect_legacy_row_without_a_recorded_system(bench: Bench, worker: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    if SYSTEM == "windows":
+        monkeypatch.setattr(_ssh, "_PROBE_SECONDS", 90)
     path = _home.settings_path(bench.home)
     settings = json.loads(path.read_text(encoding="utf-8"))
     del settings["workers"][0]["os"]

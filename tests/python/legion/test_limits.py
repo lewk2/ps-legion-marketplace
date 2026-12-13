@@ -1,4 +1,5 @@
 import base64
+import hmac
 import json
 import os
 import shutil
@@ -27,7 +28,7 @@ from legion.core._home import (
     same_path,
 )
 from legion.core._process import process_started_at
-from legion.core._settings_models import Agent
+from legion.core._settings_models import Agent, ResolvedWorker
 from legion.services.channels import _overseer
 from legion.services import limits as limit_service
 from legion.services.accounts._account_command import account_command
@@ -41,12 +42,15 @@ from legion.services.limits.limit_probes import (
 )
 from legion.services.limits import (
     AccountLimits,
+    account_limits,
+    bars_lines,
     check_account,
     limits,
     report_lines,
 )
 from legion.services.limits._backoff import retry_deadline, save_retry_deadline
 from legion.services.limits._models import LimitSnapshot
+from waiting import eventually
 
 FIXTURES = REPO / "tests" / "fixtures" / "limits"
 SESSION_ID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
@@ -170,8 +174,8 @@ def test_bare_text_cli_lists_every_account_in_any_role(bench: Bench, monkeypatch
     monkeypatch.setenv(environment, value)
     assert run(["--home", str(bench.home), "limits"]) == 0
     output = capsys.readouterr().out
-    assert "claude-a" in output
-    assert "copilot-a" in output
+    assert any(line.startswith("🟠 a ") for line in output.splitlines())
+    assert any(line.startswith("⚫ a ") for line in output.splitlines())
 
 
 @pytest.mark.integration
@@ -200,6 +204,7 @@ def test_cli_limits_help_describes_metadata_read(capsys: pytest.CaptureFixture[s
         "without a model turn",
         "one check per account",
         "--id",
+        "--details",
         "--json",
         "bare text call selects all accounts",
         "MCP tool require explicit",
@@ -289,6 +294,175 @@ def test_limits_table_shows_paid_status_on_a_blocked_account() -> None:
     assert paid.endswith("no cap")
 
 
+def test_cli_limits_displays_bars_for_the_selected_pools(bench: Bench, capsys: pytest.CaptureFixture[str]) -> None:
+    pool = ["codex-personal", "codex-linux", "codex-third"]
+    reports = [
+        AccountLimits(
+            account="claude-team",
+            tool="claude",
+            running=0,
+            state="current",
+            rows=[
+                LimitRow(window="five_hour", used="22%"),
+                LimitRow(window="seven_day_opus", used="100%"),
+                LimitRow(window="seven_day", used="18%"),
+                LimitRow(window="paid", used="-"),
+            ],
+        ),
+        AccountLimits(
+            account="claude-personal",
+            tool="claude",
+            running=0,
+            state="current",
+            rows=[
+                LimitRow(window="session", limit_id="session", used="36%"),
+                LimitRow(window="weekly_all", limit_id="account", used="32%"),
+            ],
+        ),
+        AccountLimits(
+            account="codex-team",
+            tool="codex",
+            running=0,
+            state="current",
+            rows=[
+                LimitRow(window="5h", limit_id="model-a", used="0%"),
+                LimitRow(window="7d", limit_id="codex", used="5%"),
+            ],
+        ),
+        AccountLimits(
+            account="codex-personal",
+            tool="codex",
+            running=0,
+            pool=pool,
+            state="current",
+            rows=[
+                LimitRow(window="5h", limit_id="codex", used="45%"),
+                LimitRow(window="7d", limit_id="codex", used="18%"),
+            ],
+        ),
+        AccountLimits(account="codex-linux", tool="codex", running=0, pool=pool, state="unknown", rows=[LimitRow()], reason="worker unreachable"),
+        AccountLimits(
+            account="copilot-personal",
+            tool="copilot",
+            running=0,
+            state="current",
+            rows=[
+                LimitRow(window="included", used="100%"),
+                LimitRow(window="paid", used="9%"),
+            ],
+        ),
+    ]
+    bench.monkeypatch.setattr(limit_service, "limits", lambda *_args, **_kwargs: reports)
+    assert run(["--home", str(bench.home), "limits", *[arg for report in reports for arg in ("--id", report.account)]]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "            5 hours   week      month",
+        "🟠 team     ████░ 78  ████░ 82",
+        "🟠 personal ███░░ 64  ███░░ 68",
+        "🔵 team       —       █████ 95",
+        "🔵 personal ███░░ 55  ████░ 82",
+        "   ↳ shared by linux, third",
+        "⚫ personal   —         —       ░░░░░ 0",
+        "   ↳ paid: █████ 91",
+    ]
+
+
+def test_cli_limits_displays_unknown_windows_and_running_members(bench: Bench, capsys: pytest.CaptureFixture[str]) -> None:
+    pool = ["codex-a", "codex-b"]
+    reports = [
+        AccountLimits(account="codex-b", tool="codex", running=1, pool=pool, state="unknown", rows=[LimitRow()], reason="worker unreachable"),
+        AccountLimits(account="codex-a", tool="codex", running=2, pool=pool, state="unknown", rows=[LimitRow()], reason="check timed out"),
+        AccountLimits(account="copilot-a", tool="copilot", running=0, state="unknown", rows=[LimitRow()], reason="check failed"),
+    ]
+    bench.monkeypatch.setattr(limit_service, "limits", lambda *_args, **_kwargs: reports)
+    assert run(["--home", str(bench.home), "limits", "--id", "codex-b", "--id", "codex-a", "--id", "copilot-a"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "            5 hours   week      month",
+        "🔵 b          ?         ? ▶3",
+        "   ↳ shared by a",
+        "   ↳ worker unreachable",
+        "⚫ a          ?         ?         ?",
+        "   ↳ check failed",
+    ]
+
+
+def test_cli_limits_uses_the_first_current_reading_in_a_pool(bench: Bench, capsys: pytest.CaptureFixture[str]) -> None:
+    pool = ["codex-a", "codex-b", "codex-c"]
+    offline = AccountLimits(account="codex-a", tool="codex", running=1, pool=pool, state="unknown", rows=[LimitRow()], reason="worker unreachable")
+    current = AccountLimits(account="codex-b", tool="codex", running=2, pool=pool, state="current", rows=[LimitRow(window="5h", used="40%")])
+    later = AccountLimits(account="codex-c", tool="codex", running=0, pool=pool, state="current", rows=[LimitRow(window="5h", used="20%")])
+    bench.monkeypatch.setattr(limit_service, "limits", lambda *_args, **_kwargs: [offline, current, later, current])
+    assert run(["--home", str(bench.home), "limits", "--id", "codex-a", "--id", "codex-b", "--id", "codex-c", "--id", "codex-b"]) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        "🔵 b        ███░░ 60    — ▶3",
+        "   ↳ shared by a, c",
+    ]
+
+
+def test_cli_limits_displays_copilot_session_weekly_and_included_budgets(bench: Bench, capsys: pytest.CaptureFixture[str]) -> None:
+    report = AccountLimits(
+        account="copilot-a",
+        tool="copilot",
+        running=0,
+        state="current",
+        rows=[LimitRow(window="session", used="30%"), LimitRow(window="weekly", used="40%"), LimitRow(window="included", used="20%")],
+    )
+    bench.monkeypatch.setattr(limit_service, "limits", lambda *_args, **_kwargs: [report])
+    assert run(["--home", str(bench.home), "limits", "--id", "copilot-a"]) == 0
+    assert capsys.readouterr().out.splitlines()[1] == "⚫ a        ████░ 70  ███░░ 60  ████░ 80"
+
+
+def test_cli_limits_wraps_between_account_names(bench: Bench, capsys: pytest.CaptureFixture[str]) -> None:
+    account = "codex-my-very-long-account-name-for-the-build-box-x"
+    pool = [account, "codex-alpha-one", "codex-beta-two", "codex-gamma-three"]
+    report = AccountLimits(account=account, tool="codex", running=0, pool=pool, state="current", rows=[LimitRow(window="7d", used="20%")])
+    bench.monkeypatch.setattr(limit_service, "limits", lambda *_args, **_kwargs: [report])
+    assert run(["--home", str(bench.home), "limits", "--id", account]) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        "🔵 my-very-long-account-name-for-the-build-box-x",
+        "              —       ████░ 80",
+        "   ↳ shared by alpha-one, beta-two,",
+        "     gamma-three",
+    ]
+
+
+def test_cli_limits_shows_when_an_account_block_ends_in_local_time(bench: Bench, capsys: pytest.CaptureFixture[str]) -> None:
+    reset = datetime(2026, 2, 1, 10, 23, tzinfo=UTC)
+    report = AccountLimits(
+        account="codex-a",
+        tool="codex",
+        running=0,
+        state="current",
+        reset_at=reset,
+        rows=[LimitRow(window="5h", used="100%", reset_at=reset)],
+    )
+    bench.monkeypatch.setattr(limit_service, "limits", lambda *_args, **_kwargs: [report])
+    assert run(["--home", str(bench.home), "limits", "--id", "codex-a"]) == 0
+    assert capsys.readouterr().out.splitlines()[1:] == [
+        "🔵 a        ░░░░░ 0     —",
+        f"   ↳ out until {reset.astimezone():%H:%M}",
+    ]
+
+
+@pytest.mark.parametrize(("used", "expected"), [("100%", "░░░░░ 0"), ("99%", "█░░░░ 1"), ("91%", "█░░░░ 9"), ("90%", "█░░░░ 10"), ("50%", "███░░ 50"), ("0%", "█████ 100")])
+def test_cli_limits_rounds_half_cells_up(bench: Bench, capsys: pytest.CaptureFixture[str], used: str, expected: str) -> None:
+    report = AccountLimits(account="claude-a", tool="claude", running=0, state="current", rows=[LimitRow(window="5h", used=used)])
+    bench.monkeypatch.setattr(limit_service, "limits", lambda *_args, **_kwargs: [report])
+    assert run(["--home", str(bench.home), "limits", "--id", "claude-a"]) == 0
+    assert capsys.readouterr().out.splitlines()[1] == f"🟠 a        {expected:<9}   —"
+
+
+def test_cli_limits_details_prints_the_existing_table(bench: Bench, capsys: pytest.CaptureFixture[str]) -> None:
+    report = AccountLimits(account="codex-a", tool="codex", running=2, state="current", plan="plus", rows=[LimitRow(window="5h", used="20%")])
+    bench.monkeypatch.setattr(limit_service, "limits", lambda *_args, **_kwargs: [report])
+    assert run(["--home", str(bench.home), "limits", "--id", "codex-a", "--details"]) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "",
+        "Account Tool  Running Plan Window Left Resets at Status",
+        "------- ----  ------- ---- ------ ---- --------- ------",
+        "codex-a codex 2       plus 5h     80%  unknown   -",
+    ]
+
+
 def test_account_folder_starts_at_the_home_root(tmp_path: Path) -> None:
     assert same_path(resolve_directory(home_path("~/.legion/agents/codex-a", tmp_path)), resolve_directory(tmp_path / ".legion/agents/codex-a"))
     assert same_path(resolve_directory(home_path("~\\agents", tmp_path)), resolve_directory(tmp_path / "agents"))
@@ -376,6 +550,7 @@ def test_explicit_codex_reads_metadata_only(bench: Bench, capsys: pytest.Capture
     assert result["rows"][0]["resets"] == datetime.fromtimestamp(reset, UTC).isoformat(sep=" ")
     requests = bench.requests("codex")
     assert [request["method"] for request in requests] == ["initialize", "initialized", "account/read", "account/rateLimits/read"]
+    assert requests[0]["params"]["capabilities"]["experimentalApi"] is True
     assert requests[1] == {"method": "initialized"}
     assert requests[2]["params"] == {"refreshToken": False}
     assert requests[3] == {"id": 3, "method": "account/rateLimits/read", "params": {"excludeResetCreditDetails": True}}
@@ -384,7 +559,8 @@ def test_explicit_codex_reads_metadata_only(bench: Bench, capsys: pytest.Capture
     assert call["ambient_auth"] == []
     assert same_path(resolve_directory(Path(call["config"]["CODEX_HOME"])), resolve_directory(bench.config("codex-a")))
     assert_disposable_folder(call["folder"])
-    assert process_started_at(call["pid"]) is None
+    pid = call["pid"]
+    eventually(lambda: process_started_at(pid) is None, f"fake Codex process {pid} to exit", timeout=5)
     assert bench.calls("git") == []
 
 
@@ -551,7 +727,9 @@ def test_copilot_reads_fresh_quota_without_messages(
     assert same_path(resolve_directory(Path(call["config"]["COPILOT_HOME"])), resolve_directory(bench.config("copilot-a")))
     assert call["ambient_auth"] == []
     assert same_path(resolve_directory(Path(call["gh_config"])), resolve_directory(Path(call["folder"])))
-    assert process_started_at(call["pid"]) is None
+    pid = call["pid"]
+    # On Windows the probe waits for the cmd.exe wrapper, and the fake runs as its descendant.
+    eventually(lambda: process_started_at(pid) is None, f"fake Copilot process {pid} to exit", timeout=5)
 
 
 @pytest.mark.integration
@@ -763,8 +941,10 @@ def test_explicit_metadata_timeout_ends_process_tree(bench: Bench, capsys: pytes
     assert (result["reason"], result["state"], result["observed_at"]) == ("check timed out", "unknown", None)
     assert 2.5 <= time.monotonic() - start < 4.5
     [call] = bench.calls("codex")
-    assert process_started_at(call["pid"]) is None
-    assert process_started_at(wait_for_fixture_pid(bench.logs / "grandchild.pid")) is None
+    pid = call["pid"]
+    eventually(lambda: process_started_at(pid) is None, f"fake Codex process {pid} to exit", timeout=5)
+    grandchild = wait_for_fixture_pid(bench.logs / "grandchild.pid")
+    eventually(lambda: process_started_at(grandchild) is None, f"fake CLI grandchild {grandchild} to exit", timeout=5)
     assert_disposable_folder(call["folder"])
 
 
@@ -846,10 +1026,9 @@ def test_bare_limits_reads_all_subscription_accounts(bench: Bench, capfd: pytest
     write_settings(bench.home, ACCOUNTS)
     assert run(["--home", str(bench.home), "limits"]) == 0
     captured = capfd.readouterr()
-    assert "Running" in captured.out
-    assert "pay per use · current deployment headroom unknown" in captured.out
-    assert "unknown" in captured.out
-    assert all(account["id"] in captured.out for account in ACCOUNTS)
+    assert captured.out.splitlines()[0].split() == ["5", "hours", "week", "month"]
+    assert "deployment headroom unknown" in captured.out
+    assert all(any(line.startswith(prefix) for line in captured.out.splitlines()) for prefix in ("🟠 a ", "🔵 a ", "⚫ a ", "🟠 foundry-a"))
     assert "Checking limits for codex-a" in captured.err
     assert [len(bench.calls(name)) for name in ("claude", "codex", "copilot", "az", "git")] == [0, 1, 1, 0, 0]
 
@@ -889,12 +1068,16 @@ def test_limits_counts_members_on_one_account_under_two_awake_guardians(tmp_path
                     )
                 )
                 wrappers.append(wrapper)
-            deadline = time.monotonic() + 25
-            while not all(path.exists() for path in ready) and all(wrapper.poll() is None for wrapper in wrappers) and time.monotonic() < deadline:
-                time.sleep(0.05)
-            assert all(path.exists() for path in ready)
+
+            def wrappers_ready() -> bool:
+                if all(path.exists() for path in ready):
+                    return True
+                assert all(wrapper.poll() is None for wrapper in wrappers), "wrapper exited before becoming ready"
+                return False
+
+            eventually(wrappers_ready, "all limit wrappers to publish readiness")
             assert run(["--home", str(home), "limits"]) == 0
-            assert next(line for line in capsys.readouterr().out.splitlines() if line.startswith("copilot-a")).split()[:3] == ["copilot-a", "copilot", "2"]
+            assert next(line for line in capsys.readouterr().out.splitlines() if line.startswith("⚫ a ")).endswith("▶2")
             assert run(["--home", str(home), "limits", "--id", "copilot-a", "--json"]) == 0
             assert json.loads(capsys.readouterr().out)[0]["running"] == 2
         finally:
@@ -917,7 +1100,7 @@ def test_account_rename_keeps_no_reading_to_move(bench: Bench, capsys: pytest.Ca
     after = explicit_limits(bench, capsys, "codex-b")
     assert (after["state"], after["observed_at"], after["rows"][0]["left"]) == ("unknown", None, "unknown")
     assert len(bench.calls("codex")) == 2
-    assert not (bench.home / ".legion/temp/limits").exists()
+    assert after["pool"] == ["codex-b"]
 
 
 def member_run(bench: Bench, tool: str, *arguments: str) -> subprocess.CompletedProcess[str]:
@@ -1005,10 +1188,10 @@ def test_limits_takes_at_most_one_named_account_and_no_other_flags(bench: Bench,
 REMOTE_ACCOUNTS = [{"id": "claude-remote", "tool": "claude", "worker": "build-box"}, {"id": "claude-second", "tool": "claude", "worker": "build-box"}]
 
 
-def write_remote_settings(home: Path, identity: str) -> None:
+def write_remote_settings(home: Path, identity: str, agents: list[dict[str, Any]] = REMOTE_ACCOUNTS) -> None:
     file = home / ".legion" / "configuration" / "personalisation.json"
     file.parent.mkdir(parents=True, exist_ok=True)
-    file.write_text(json.dumps({"schemaVersion": 1, "agents": REMOTE_ACCOUNTS, "channels": [], "workers": [{"id": "build-box", "identity": identity}]}), encoding="utf-8")
+    file.write_text(json.dumps({"schemaVersion": 1, "agents": agents, "channels": [], "workers": [{"id": "build-box", "identity": identity}]}), encoding="utf-8")
 
 
 def test_remote_backoff_belongs_to_the_worker_identity_the_account_and_the_tool(bench: Bench) -> None:
@@ -1060,3 +1243,370 @@ def test_copilot_keeps_a_reading_when_session_cleanup_fails(bench: Bench, cleanu
     reading = direct_probe(bench, 2)
     assert [(row.window, row.left) for row in reading.rows] == [("weekly", "42%"), ("paid", "unknown")]
     assert bench.requests("copilot")[-1]["method"] == "session.delete"
+
+
+CODEX_MATE = {**ACCOUNTS[1], "id": "codex-mate", "configDir": "~/.legion/agents/codex-mate"}
+
+
+def codex_pool_reply(bench: Bench, *, email: str = "member@example.test", plan: str = "plus", used: int = 20, workspace_id: str | None = None) -> None:
+    account: dict[str, object] = {"account": {"type": "chatgpt", "email": email, "planType": plan}}
+    if workspace_id is not None:
+        account["workspaceRouting"] = {"chatgptAccountId": workspace_id, "accountRoutingOverride": "NO_CONSTRAINT", "backendOrigin": "https://example.test"}
+    bench.metadata("codex", codex_replies({"result": {"rateLimits": {"primary": {"usedPercent": used}}}}, account={"result": account}))
+
+
+@pytest.mark.integration
+def test_codex_pool_json_and_text(bench: Bench, capsys: pytest.CaptureFixture[str]) -> None:
+    write_settings(bench.home, [ACCOUNTS[1], CODEX_MATE])
+    codex_pool_reply(bench)
+    command = ["--home", str(bench.home), "limits"]
+    assert run([*command, "--id", "codex-mate", "--id", "codex-a", "--json"]) == 0
+    reports = json.loads(capsys.readouterr().out)
+    assert [row["account"] for row in reports] == ["codex-mate", "codex-a"]
+    assert [row["pool"] for row in reports] == [["codex-a", "codex-mate"]] * 2
+    assert [row["plan"] for row in reports] == ["plus", "plus"]
+    assert all(row["rows"][0]["left"] == "80%" for row in reports)
+    assert run([*command, "--details"]) == 0
+    table = capsys.readouterr().out
+    assert "Plan" in table.splitlines()[1].split()
+    assert [line.split()[3] for line in table.splitlines() if line.startswith("codex-")] == ["plus", "-", "-"]
+    assert table.count("80%") == 1
+    assert "same pool as codex-a" in table
+    assert len(bench.calls("codex")) == 4
+    first, second = (AccountLimits.model_validate(report) for report in reversed(reports))
+    different = second.model_copy(update={"rows": [second.rows[0].model_copy(update={"used": "25%"}), *second.rows[1:]]})
+    table = "\n".join(report_lines([first, different]))
+    assert "80%" in table
+    assert "75%" in table
+    assert "same pool as" not in table
+    assert table.count("plus") == 1
+    table = "\n".join(report_lines([first.model_copy(update={"plan": None}), second]))
+    assert "same pool as codex-a" in table
+    assert "plus" not in table
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(("email", "plan"), [("other@example.test", "plus"), ("member@example.test", "team")])
+def test_codex_pool_distinguishes_email_and_plan(bench: Bench, email: str, plan: str) -> None:
+    write_settings(bench.home, [ACCOUNTS[1], CODEX_MATE])
+    codex_pool_reply(bench)
+    assert limits(bench.home, ["codex-a"])[0].pool == ["codex-a"]
+    codex_pool_reply(bench, email=email, plan=plan)
+    assert limits(bench.home, ["codex-mate"])[0].pool == ["codex-mate"]
+
+
+@pytest.mark.integration
+def test_codex_pool_distinguishes_workspaces(bench: Bench) -> None:
+    write_settings(bench.home, [ACCOUNTS[1], CODEX_MATE])
+    codex_pool_reply(bench, plan="team", workspace_id="workspace-one", used=100)
+    assert limits(bench.home, ["codex-a"])[0].pool == ["codex-a"]
+    codex_pool_reply(bench, plan="team", workspace_id="workspace-two")
+    [mate] = limits(bench.home, ["codex-mate"])
+    assert mate.pool == ["codex-mate"]
+    assert mate.rows[0].left == "80%"
+    codex_pool_reply(bench, plan="team", workspace_id="workspace-one")
+    assert limits(bench.home, ["codex-mate"])[0].pool == ["codex-a", "codex-mate"]
+
+
+@pytest.mark.integration
+def test_copilot_pool_matches_login_and_distinguishes_host(bench: Bench) -> None:
+    mate = {**ACCOUNTS[2], "id": "copilot-mate", "configDir": "~/.legion/agents/copilot-mate"}
+    write_settings(bench.home, [ACCOUNTS[2], mate])
+    quota = copilot_quota("weekly", budgetMetadata={"entitlement": 100, "remainingPercentage": 42})
+    replies = copilot_replies([quota])
+    bench.metadata("copilot", replies)
+    [reading] = limits(bench.home, ["copilot-a"])
+    assert (reading.pool, reading.plan) == (["copilot-a"], None)
+    for host, expected in [("https://github.com", ["copilot-a", "copilot-mate"]), ("https://github.example.test", ["copilot-mate"])]:
+        auth = {"result": {"isAuthenticated": True, "authType": "oauth", "login": "SAMPLE-USER", "host": host}}
+        bench.metadata("copilot", {**replies, "auth.getStatus": auth})
+        assert limits(bench.home, ["copilot-mate"])[0].pool == expected
+
+
+@pytest.mark.integration
+def test_local_and_ssh_accounts_share_a_pool(bench: Bench) -> None:
+    remote = {"id": "codex-remote", "tool": "codex", "worker": "build-box"}
+    write_remote_settings(bench.home, "a" * 32, [ACCOUNTS[1], remote])
+    codex_pool_reply(bench, email="MEMBER@example.test")
+
+    def remote_probe(worker: ResolvedWorker, agent: Agent, _deadline: float) -> Measurement:
+        assert (worker.identity, agent.id) == ("a" * 32, "codex-remote")
+        return Measurement([LimitRow(window="primary", used="20%")], time.time(), {}, identity=["member@example.test", "plus"])
+
+    results = limits(bench.home, ["codex-remote", "codex-a"], remote_probe=remote_probe)
+    assert [report.pool for report in results] == [["codex-a", "codex-remote"]] * 2
+
+
+@pytest.mark.integration
+def test_subscription_pool_keeps_personal_values_out_of_output_and_files(bench: Bench, capsys: pytest.CaptureFixture[str]) -> None:
+    write_settings(bench.home, ACCOUNTS)
+    workspace_id = "workspace-one"
+    codex_pool_reply(bench, workspace_id=workspace_id)
+    bench.metadata("copilot", copilot_replies([copilot_quota("weekly", budgetMetadata={"entitlement": 100, "remainingPercentage": 42})]))
+    org = "00000000-0000-0000-0000-100000000001"
+    claude = Agent.model_validate(ACCOUNTS[0])
+    check_account(
+        bench.home,
+        claude,
+        guest_probe=lambda _: Measurement([LimitRow(window="five_hour", used="20%")], time.time(), {}, identity=[org, "member@example.test"], plan="max"),
+    )
+    assert run(["--home", str(bench.home), "limits", "--id", "codex-a", "--id", "copilot-a", "--id", "claude-a", "--json"]) == 0
+    output = capsys.readouterr()
+    storage = bench.home / ".legion/temp/limits"
+    records = {path.read_bytes() for path in (storage / "pool").iterdir()}
+    key = (storage / "pool-key").read_bytes()
+    assert len(key) == 32
+    identities = [["codex", "member@example.test", "plus", workspace_id], ["copilot", "github.com", "sample-user"], ["claude", org, "member@example.test"]]
+    fingerprints = [hmac.digest(key, json.dumps(identity).encode("ascii"), "sha256").hex()[:16].encode("ascii") for identity in identities]
+    assert records == {fingerprints[0] + b"\nplus", fingerprints[1], fingerprints[2] + b"\nmax"}
+    contents = [output.out.encode(), output.err.encode(), *(path.read_bytes() for path in bench.home.rglob("*") if path.is_file())]
+    assert all(value not in data for data in contents for value in (b"member@example.test", b"sample-user", org.encode(), workspace_id.encode()))
+    assert all(value not in output.out.encode() + output.err.encode() for value in fingerprints)
+
+
+@pytest.mark.integration
+def test_pool_memory_and_account_lifecycle(bench: Bench, capsys: pytest.CaptureFixture[str]) -> None:
+    remote = {"id": "codex-remote", "tool": "codex", "worker": "build-box"}
+    accounts = [ACCOUNTS[1], CODEX_MATE, remote]
+    write_remote_settings(bench.home, "a" * 32, accounts)
+    codex_pool_reply(bench)
+    reading = explicit_limits(bench, capsys, "codex-a")
+    assert (reading["pool"], reading["plan"]) == (["codex-a"], "plus")
+    assert explicit_limits(bench, capsys, "codex-mate")["pool"] == ["codex-a", "codex-mate"]
+    table = report_lines(limits(bench.home, ["codex-mate"]))
+    assert any("pool: codex-a" in line for line in table)
+    files = bench.home / ".legion/temp/limits/pool"
+    command = ["--home", str(bench.home), "account"]
+    assert run([*command, "signin", "codex-a"]) == 0
+    assert len(list(files.iterdir())) == 1
+    bench.metadata("codex", codex_replies({"error": {"code": -32000}}))
+    capsys.readouterr()
+    signed_in = explicit_limits(bench, capsys, "codex-a")
+    assert (signed_in["pool"], signed_in["plan"]) == (None, None)
+    assert run([*command, "remove", "codex-mate"]) == 0
+    assert not list(files.iterdir())
+    capsys.readouterr()
+    write_remote_settings(bench.home, "a" * 32, [ACCOUNTS[1], remote])
+    checked = limits(
+        bench.home,
+        ["codex-remote"],
+        remote_probe=lambda *_: Measurement([LimitRow(window="primary", used="20%")], time.time(), {}, identity=["member@example.test", "plus"]),
+    )
+    assert checked[0].pool == ["codex-remote"]
+    write_remote_settings(bench.home, "b" * 32, [ACCOUNTS[1], remote])
+    codex_pool_reply(bench)
+    assert explicit_limits(bench, capsys, "codex-a")["pool"] == ["codex-a"]
+    assert limits(bench.home, ["codex-remote"])[0].pool is None
+
+
+@pytest.mark.integration
+def test_failed_and_throttled_checks_keep_pool_but_report_unknown_capacity(bench: Bench) -> None:
+    write_settings(bench.home, [ACCOUNTS[1], CODEX_MATE])
+    codex_pool_reply(bench)
+    expected = ["codex-a", "codex-mate"]
+    assert limits(bench.home, expected)[0].pool == expected
+    bench.metadata("codex", codex_replies({"error": {"code": -32000}}))
+    failed = limits(bench.home, ["codex-a"])[0]
+    assert (failed.pool, failed.plan, failed.state, failed.rows[0].left) == (expected, "plus", "unknown", "unknown")
+    save_retry_deadline(bench.home, Agent.model_validate(ACCOUNTS[1]), time.time() + 60)
+    codex_pool_reply(bench)
+    delayed, mate = limits(bench.home, expected)
+    assert (delayed.pool, delayed.state, delayed.reason, delayed.rows[0].left) == (expected, "unknown", "check throttled", "unknown")
+    assert (mate.pool, mate.state) == (expected, "current")
+    table = "\n".join(report_lines([delayed, mate]))
+    assert "check throttled" in table
+    assert "80%" in table
+    assert [line.split()[3] for line in table.splitlines() if line.startswith("codex-")] == ["-", "plus", "-"]
+    assert len(bench.calls("codex")) == 4
+
+
+def test_foundry_subscription_pool_is_unknown(bench: Bench, capsys: pytest.CaptureFixture[str]) -> None:
+    write_settings(bench.home, [ACCOUNTS[3]])
+    result = explicit_limits(bench, capsys, "foundry-a")
+    assert result["pool"] is None
+    assert result["plan"] is None
+    assert not (bench.home / ".legion/temp/limits/pool-key").exists()
+
+
+@pytest.mark.parametrize("placement", ["local", "container"])
+def test_self_hosted_codex_limits(bench: Bench, placement: str, capsys: pytest.CaptureFixture[str]) -> None:
+    account = {**ACCOUNTS[1], "worker": placement}
+    write_settings(bench.home, [account])
+    profile = bench.config("codex-a")
+    profile.mkdir(parents=True)
+    (profile / "config.toml").write_text(
+        'model = "model-a"\nmodel_provider = "self_hosted"\n[model_providers.self_hosted]\nbase_url = "http://127.0.0.1:19000/v1"\nwire_api = "responses"\nrequires_openai_auth = false\n',
+        encoding="utf-8",
+    )
+    [reading] = limits(bench.home, ["codex-a"])
+    assert (reading.state, reading.reason, reading.reset_at, reading.pool, reading.plan) == ("unlimited", None, None, None, None)
+    assert report_lines([reading]) == [
+        "",
+        "Account Tool  Running Plan Window Left Resets at Status",
+        "------- ----  ------- ---- ------ ---- --------- ------",
+        "codex-a codex 0       -    -      -    -         local · no limit",
+    ]
+    assert bars_lines([reading]) == ["            5 hours   week      month", "🔵 a        local · no limit"]
+    result = explicit_limits(bench, capsys, "codex-a")
+    assert (result["state"], result["rows"][0]["status"], result["pool"], result["plan"]) == ("unlimited", "local · no limit", None, None)
+    assert not bench.calls("codex")
+
+
+def test_unlimited_codex_reading_preserves_remembered_pool(bench: Bench) -> None:
+    write_settings(bench.home, [ACCOUNTS[1], CODEX_MATE])
+    agent, mate = (Agent.model_validate(row) for row in (ACCOUNTS[1], CODEX_MATE))
+    quota = Measurement([LimitRow(window="5h", used="20%")], time.time(), {}, identity=["member@example.test", "plus"], plan="plus")
+    check_account(bench.home, agent, guest_probe=lambda _: quota)
+    mate_reading = check_account(bench.home, mate, guest_probe=lambda _: quota)
+    pool = ["codex-a", "codex-mate"]
+    assert account_limits(bench.home, mate, mate_reading).pool == pool
+
+    profile = bench.config("codex-a")
+    profile.mkdir(parents=True)
+    config = profile / "config.toml"
+    config.write_text(
+        'model_provider = "custom"\n[model_providers.custom]\nbase_url = "http://127.0.0.1:19000/v1"\nrequires_openai_auth = false\n',
+        encoding="utf-8",
+    )
+    [reading] = limits(bench.home, ["codex-a"])
+    assert (reading.state, reading.pool, reading.plan) == ("unlimited", None, None)
+
+    config.write_text('model_provider = "openai"\n', encoding="utf-8")
+    anonymous_quota = Measurement(quota.rows, quota.observed_at, {})
+    subscription = check_account(bench.home, agent, guest_probe=lambda _: anonymous_quota)
+    restored = account_limits(bench.home, agent, subscription)
+    assert (restored.state, restored.pool, restored.plan) == ("current", pool, "plus")
+
+
+@pytest.mark.parametrize(
+    "credential",
+    [
+        'env_key = "EXAMPLE_API_KEY"',
+        'auth = {command = "example-auth"}',
+        'experimental_bearer_token = "example-token"',
+        'http_headers = {"Authorization" = "Bearer example-token"}',
+        'env_http_headers = {"api-key" = "EXAMPLE_API_KEY"}',
+        'query_params = {key = "example-token"}',
+        'query_params = {api-version = "example-version"}',
+        'gateway_oauth = {credential_export = {command = "example-auth"}}',
+        'aws = {profile = "example-profile"}',
+        'credential_file = "/example/application-credentials.json"',
+    ],
+    ids=["env-key", "auth-command", "bearer-token", "http-headers", "env-http-headers", "query-key", "query-version", "gateway-oauth", "aws", "credential-file"],
+)
+def test_credentialed_codex_provider_is_not_unlimited(bench: Bench, credential: str) -> None:
+    write_settings(bench.home, [ACCOUNTS[1]])
+    profile = bench.config("codex-a")
+    profile.mkdir(parents=True)
+    (profile / "config.toml").write_text(
+        f'model_provider = "custom"\n[model_providers.custom]\nbase_url = "http://127.0.0.1:19000/v1"\nrequires_openai_auth = false\n{credential}\n',
+        encoding="utf-8",
+    )
+    bench.metadata("codex", codex_replies({"error": {"code": -32000}}, account={"result": {"account": {"type": "apiKey"}}}))
+    [reading] = limits(bench.home, ["codex-a"])
+    assert (reading.state, reading.pool, reading.plan) == ("unknown", None, None)
+
+
+@pytest.mark.parametrize("url_setting", ["", 'base_url = ""', 'base_url = " "', "base_url = 1"], ids=["missing", "empty", "blank", "non-string"])
+def test_codex_provider_without_base_url_is_unknown(bench: Bench, url_setting: str) -> None:
+    write_settings(bench.home, [ACCOUNTS[1]])
+    profile = bench.config("codex-a")
+    profile.mkdir(parents=True)
+    (profile / "config.toml").write_text(f'model_provider = "custom"\n[model_providers.custom]\n{url_setting}\n', encoding="utf-8")
+    bench.metadata("codex", codex_replies({"error": {"code": -32000}}, account={"result": {"account": {"type": "apiKey"}}}))
+    [reading] = limits(bench.home, ["codex-a"])
+    assert reading.state == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("provider", "override"),
+    [
+        ("openai", 'base_url = "https://example.test/v1"\nmodel_catalog_url = "https://api.openai.com/v1/models"'),
+        ("amazon-bedrock", 'base_url = "https://example.test/v1"'),
+        ("amazon-bedrock-runtime", 'base_url = "https://example.test/v1"'),
+        ("gcp", 'base_url = "https://example.test/v1"\nproject_id = "example-project"'),
+    ],
+)
+def test_builtin_codex_provider_override_keeps_authenticated_probe(bench: Bench, provider: str, override: str) -> None:
+    write_settings(bench.home, [ACCOUNTS[1]])
+    profile = bench.config("codex-a")
+    profile.mkdir(parents=True)
+    (profile / "config.toml").write_text(f'model_provider = "{provider}"\n[model_providers.{provider}]\n{override}\n', encoding="utf-8")
+    codex_pool_reply(bench)
+    [reading] = limits(bench.home, ["codex-a"])
+    assert reading.state == "current"
+
+
+@pytest.mark.parametrize(("root_provider", "profile_provider", "expected"), [("custom", "openai", "current"), ("openai", "custom", "unlimited")])
+def test_active_codex_profile_selects_provider(bench: Bench, root_provider: str, profile_provider: str, expected: str) -> None:
+    write_settings(bench.home, [ACCOUNTS[1]])
+    agent = Agent.model_validate(ACCOUNTS[1])
+    profile = bench.config("codex-a")
+    profile.mkdir(parents=True)
+    (profile / "config.toml").write_text(
+        f"""\
+profile = "work"
+model_provider = "{root_provider}"
+[profiles.work]
+model_provider = "{profile_provider}"
+[model_providers.custom]
+base_url = "http://127.0.0.1:19000/v1"
+requires_openai_auth = false
+""",
+        encoding="utf-8",
+    )
+    quota = Measurement([LimitRow(window="5h", used="20%")], time.time(), {}, identity=["member@example.test", "plus"], plan="plus")
+    reading = check_account(bench.home, agent, guest_probe=lambda _: quota)
+    assert reading.state == expected
+
+
+@pytest.mark.parametrize("profile_settings", ["", 'profile = "work"\n[profiles.work]\nmodel = "model-a"\n'], ids=["root", "profile-fallback"])
+def test_vllm_provider_without_openai_auth_flag_is_unlimited(bench: Bench, profile_settings: str) -> None:
+    write_settings(bench.home, [ACCOUNTS[1]])
+    profile = bench.config("codex-a")
+    profile.mkdir(parents=True)
+    (profile / "config.toml").write_text(
+        f'model_provider = "vllm"\n{profile_settings}[model_providers.vllm]\nbase_url = "http://127.0.0.1:19000/v1"\nwire_api = "responses"\nquery_params = {{}}\n',
+        encoding="utf-8",
+    )
+    assert limits(bench.home, ["codex-a"])[0].state == "unlimited"
+
+
+@pytest.mark.parametrize(("selected", "flag"), [("unused", "false"), ("custom", "true"), ("custom", '"false"')])
+def test_other_codex_profiles_keep_the_subscription_check(bench: Bench, selected: str, flag: str) -> None:
+    agent = Agent.model_validate(ACCOUNTS[1])
+    write_settings(bench.home, [ACCOUNTS[1]])
+    profile = bench.config("codex-a")
+    profile.mkdir(parents=True)
+    (profile / "config.toml").write_text(
+        f'model_provider = "{selected}"\n[model_providers.custom]\nbase_url = "http://127.0.0.1:19000/v1"\nrequires_openai_auth = {flag}\n',
+        encoding="utf-8",
+    )
+    quota = Measurement([LimitRow(window="5h", used="20%")], time.time(), {}, identity=["member@example.test", "plus"], plan="plus")
+    reading = check_account(bench.home, agent, guest_probe=lambda _deadline: quota)
+    report = account_limits(bench.home, agent, reading)
+    assert (report.state, report.rows[0].left, report.pool, report.plan) == ("current", "80%", ["codex-a"], "plus")
+
+
+def test_foundry_keeps_pay_per_use_with_a_self_hosted_codex_profile(bench: Bench) -> None:
+    write_settings(bench.home, [{**ACCOUNTS[1], "provider": FOUNDRY}])
+    profile = bench.config("codex-a")
+    profile.mkdir(parents=True)
+    (profile / "config.toml").write_text(
+        'model_provider = "custom"\n[model_providers.custom]\nbase_url = "http://127.0.0.1:19000/v1"\nrequires_openai_auth = false\n',
+        encoding="utf-8",
+    )
+    [report] = limits(bench.home, ["codex-a"])
+    assert (report.state, report.rows[0].status, report.pool, report.plan) == ("unknown", "pay per use · current deployment headroom unknown", None, None)
+    assert not bench.calls("codex")
+
+
+@pytest.mark.integration
+def test_renamed_account_keeps_subscription_pool(bench: Bench, capsys: pytest.CaptureFixture[str]) -> None:
+    write_settings(bench.home, [ACCOUNTS[1], CODEX_MATE])
+    codex_pool_reply(bench)
+    assert limits(bench.home, ["codex-a", "codex-mate"])[0].pool == ["codex-a", "codex-mate"]
+    assert run(["--home", str(bench.home), "account", "rename", "codex-a", "codex-renamed"]) == 0
+    capsys.readouterr()
+    bench.metadata("codex", codex_replies({"error": {"code": -32000}}))
+    assert explicit_limits(bench, capsys, "codex-renamed")["pool"] == ["codex-renamed", "codex-mate"]

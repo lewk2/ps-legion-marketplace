@@ -1,0 +1,39 @@
+name: Share your setup
+description: Tell us how you run Legion and what works for you.
+title: "Share your setup: "
+labels: ["documentation"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Short answers are fine. Please leave out host names, user names and addresses; use neutral names such as `codex-a` or `my-laptop`.
+  - type: textarea
+    id: machines
+    attributes:
+      label: Machines
+      description: Where the overseer and the members run.
+    validations:
+      required: true
+  - type: textarea
+    id: subscriptions
+    attributes:
+      label: Subscriptions and tools
+      description: Which providers, accounts and channels you use.
+    validations:
+      required: true
+  - type: textarea
+    id: solved
+    attributes:
+      label: What it solved
+    validations:
+      required: true
+  - type: textarea
+    id: watch-out
+    attributes:
+      label: Watch out for
+      description: Anything that surprised you.
+  - type: input
+    id: version
+    attributes:
+      label: Legion version
+      placeholder: "0.43.1"

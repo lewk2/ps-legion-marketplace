@@ -8,8 +8,8 @@ param(
     [switch]$Uninstall,
     [switch]$Purge,
     [string]$HomeRoot,
-    [string]$Worker,
     [string]$Identity,
+    [string]$Intent,
     [string[]]$Tool
 )
 
@@ -44,17 +44,17 @@ function Test-InstallAdministrator {
 }
 
 function Test-WorkerIdentity {
-    param([IO.FileSystemInfo]$File, [string]$Worker)
+    param([IO.FileSystemInfo]$File, [string]$Identity)
     return $File -is [IO.FileInfo] -and
         -not ($File.Attributes -band [IO.FileAttributes]::ReparsePoint) -and
-        $File.Length -eq 33 -and [IO.File]::ReadAllText($File.FullName) -ceq "$Worker`n"
+        $File.Length -eq 33 -and [IO.File]::ReadAllText($File.FullName) -ceq "$Identity`n"
 }
 
 function Initialize-InstallWorker {
     param([Collections.IDictionary]$Parameters)
     $step = 'guard'
     try {
-        if ($Parameters.Worker -cnotmatch '\A[0-9a-f]{32}\z' -or $Parameters.Identity -cnotin @('enroll', 'verify') -or
+        if ($Parameters.Identity -cnotmatch '\A[0-9a-f]{32}\z' -or $Parameters.Intent -cnotin @('enroll', 'verify') -or
                 $Parameters.DryRun -or $Parameters.Update -or $Parameters.Uninstall -or $Parameters.Purge -or
                 ($Parameters.Source -and $Parameters.Source -ne 'BlackGad/ps-legion-marketplace')) {
             throw 'Worker setup was refused.'
@@ -71,8 +71,8 @@ function Initialize-InstallWorker {
         $existing = Get-Item -LiteralPath $identityFile -Force -ErrorAction SilentlyContinue
         $step = 'identity'
         if ($existing) {
-            if (-not (Test-WorkerIdentity -File $existing -Worker $Parameters.Worker)) { throw 'Worker identity differs.' }
-        } elseif ($Parameters.Identity -eq 'verify') {
+            if (-not (Test-WorkerIdentity -File $existing -Identity $Parameters.Identity)) { throw 'Worker identity differs.' }
+        } elseif ($Parameters.Intent -eq 'verify') {
             throw 'Worker identity is missing.'
         }
         if (Test-Path -LiteralPath $remote) {
@@ -88,11 +88,11 @@ function Initialize-InstallWorker {
                 $file = [IO.File]::Open($identityFile, [IO.FileMode]::CreateNew, [IO.FileAccess]::Write)
             } catch [IO.IOException] {
                 $existing = Get-Item -LiteralPath $identityFile -Force -ErrorAction SilentlyContinue
-                if (-not (Test-WorkerIdentity -File $existing -Worker $Parameters.Worker)) { throw }
+                if (-not (Test-WorkerIdentity -File $existing -Identity $Parameters.Identity)) { throw }
             }
             if ($file) {
                 try {
-                    $bytes = [Text.Encoding]::ASCII.GetBytes("$($Parameters.Worker)`n")
+                    $bytes = [Text.Encoding]::ASCII.GetBytes("$($Parameters.Identity)`n")
                     $file.Write($bytes, 0, $bytes.Length)
                 } finally { $file.Dispose() }
             }
@@ -163,8 +163,12 @@ function Test-InstallUv {
 
 function Test-InstallPython {
     param([string]$Uv)
-    & $Uv python find '>=3.12.4' *> $null
-    return $LASTEXITCODE -eq 0
+    $ErrorActionPreference = 'Stop'
+    try {
+        # Windows PowerShell can throw on native stderr. PowerShell 7 returns it as error records.
+        $errors = & $Uv python find '>=3.12.4' 2>&1 | Where-Object { $_ -is [Management.Automation.ErrorRecord] }
+    } catch { return $false }
+    return $LASTEXITCODE -eq 0 -and -not $errors
 }
 
 # Temporary folders live in the system temp folder, outside .legion, so a purge can delete .legion while they are in use.
@@ -359,7 +363,7 @@ function Invoke-InstallBootstrap {
     $savedEnvironment = $env:UV_PROJECT_ENVIRONMENT
     $savedPath = $env:PATH
     $cleanup = [bool]$Parameters.Uninstall -or [bool]$Parameters.Purge
-    $worker = $Parameters.Keys -contains 'Worker'
+    $worker = $Parameters.Keys -contains 'Identity' -or $Parameters.Keys -contains 'Intent'
     $step = ''
     $savedBins = @{}
     try {

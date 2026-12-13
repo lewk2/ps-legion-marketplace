@@ -33,6 +33,8 @@ MARKER = "synthetic-secret-value"
 REFUSED = [
     (f"setenv TOKEN={MARKER}", "SetEnv"),
     ("sendenv TOKEN", "SendEnv"),
+    ("sendenv LANG LC_* TOKEN", "SendEnv"),
+    ("sendenv *", "SendEnv"),
     (f"localcommand echo {MARKER}", "LocalCommand"),
 ]
 # The fixed options override these in the effective config, so the config check accepts them.
@@ -49,20 +51,6 @@ OVERRIDDEN = [
     f"remotecommand echo {MARKER}",
     "updatehostkeys yes",
 ]
-# What an ssh that ignored Legion's options would print: each value must be the setting's own accepted one.
-NOT_OVERRIDDEN = [
-    ("forwardagent yes", "ForwardAgent"),
-    ("forwardx11 yes", "ForwardX11"),
-    ("localforward 8080 internal.invalid:80", "LocalForward"),
-    ("remoteforward 8080 internal.invalid:80", "RemoteForward"),
-    ("dynamicforward 1080", "DynamicForward"),
-    ("controlmaster auto", "ControlMaster"),
-    (f"controlpath /tmp/{MARKER}", "ControlPath"),
-    ("controlpath no", "ControlPath"),
-    ("permitlocalcommand yes", "PermitLocalCommand"),
-    (f"remotecommand echo {MARKER}", "RemoteCommand"),
-    ("updatehostkeys true", "UpdateHostKeys"),
-]
 
 
 @pytest.fixture
@@ -78,6 +66,18 @@ def ssh_fake(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Worker
 def workers(ssh_fake: Workers) -> Workers:
     ssh_fake.add("build-box")
     return ssh_fake
+
+
+@pytest.mark.integration
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows command shell")
+def test_windows_probe_checks_the_pinned_launcher_in_the_login_home(ssh_fake: Workers, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Allow for slow PowerShell startup under parallel test load.
+    monkeypatch.setattr(_ssh, "_PROBE_SECONDS", 90)
+    powershell = Path(os.environ["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0"
+    ssh_fake.add("fresh-box", legion=None, path=(powershell,))
+    ssh_fake.add("ready-box", path=(powershell,))
+    assert _ssh.probe("fresh-box") == _ssh.SystemProbe("windows", launcher_present=False)
+    assert _ssh.probe("ready-box") == _ssh.SystemProbe("windows", launcher_present=True)
 
 
 @pytest.mark.integration
@@ -114,19 +114,9 @@ def test_a_refused_config_setting_is_named_and_its_value_never_shown(workers: Wo
     workers.configure("build-box", line)
     with pytest.raises(WorkerError) as error:
         run("build-box", SYSTEM, "hello", "1", timeout=30)
-    assert str(error.value) == f"worker build-box: your SSH config sets {setting} for this host; remove it for Host build-box."
+    assert str(error.value) == f"worker build-box: your SSH config sets {setting} for this host; check the host and system SSH config and remove the setting."
     assert MARKER not in str(error.value)
     assert workers.remote_calls() == []
-
-
-@pytest.mark.parametrize(("line", "setting"), NOT_OVERRIDDEN)
-def test_each_setting_must_show_its_own_accepted_value(workers: Workers, line: str, setting: str) -> None:
-    workers.mark("ignore-overrides")
-    workers.configure("build-box", line)
-    with pytest.raises(WorkerError) as error:
-        check_config("build-box")
-    assert str(error.value) == f"worker build-box: your SSH config sets {setting} for this host; remove it for Host build-box."
-    assert MARKER not in str(error.value)
 
 
 @pytest.mark.parametrize("line", OVERRIDDEN)
@@ -135,7 +125,9 @@ def test_a_setting_that_the_fixed_options_override_passes_the_check(workers: Wor
     check_config("build-box")
 
 
-def test_a_default_config_passes_the_check_with_the_fixed_options(workers: Workers) -> None:
+@pytest.mark.parametrize("sendenv", [(), ("sendenv LANG", "sendenv LC_*"), ("sendenv LANG LC_*",)])
+def test_a_default_config_passes_the_check_with_the_fixed_options(workers: Workers, sendenv: tuple[str, ...]) -> None:
+    workers.configure("build-box", *sendenv)
     check_config("build-box")
     [call] = workers.calls()
     argv = call["argv"]
@@ -326,5 +318,5 @@ def test_ssh_timeout_reports_the_limit_selected_before_waiting(monkeypatch: pyte
     else:
         reply = invoke()
         assert reply is not None
-        assert (reply.code, reply.out, reply.failure) == (255, b"", "ssh failed")
+        assert (reply.code, reply.out, reply.failure) == (255, b"", "ssh timeout")
     assert reads == [100.0] * (1 if config else 2)

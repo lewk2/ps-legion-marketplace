@@ -101,6 +101,37 @@ From then on, `legion` is all you need. In a new repository it starts the overse
 
 Add more subscriptions the same way whenever you like. `legion status` shows what is set up, and `legion update` keeps Legion current. [Commands, update and uninstall](docs/reference.md)
 
+### Optional: another PC as a worker
+
+To run members on a second Windows or Linux PC, prepare it once as its administrator; the script asks for a worker name and your public key, and prints what to check next.
+
+Windows (PowerShell as administrator):
+
+```powershell
+& ([scriptblock]::Create((irm https://raw.githubusercontent.com/BlackGad/ps-legion-marketplace/main/remote.ps1)))
+```
+
+Linux:
+
+```sh
+curl -fsSL https://raw.githubusercontent.com/BlackGad/ps-legion-marketplace/main/remote.sh | sudo sh
+```
+
+Then say "Add a remote Codex agent on build-box" and the overseer takes it from there. See the worker guide for [Windows](docs/remote-windows.md), [Linux](docs/remote-linux.md) or [macOS](docs/remote-macos.md).
+
+## Working with Legion: hints from real use
+
+Legion delivers working features. But a feature can work and still be built in a way that is hard to keep. This is where your experience matters. Here is how one project went for me.
+
+1. **The specification was ignored.** The project had a large architecture specification. Legion's first run read the code around it, which worked, but it did not read the specification. It changed things that should stay the same, and it broke the specification. I told it to read and follow the specification. I also told it to tell me first when something in the work contradicts the specification. Theory and practice can differ, and something simple in words can be too hard to build. Legion saved this rule in its notes, memory and knowledge, and it followed the rule after that.
+2. **The feature came with extras.** It built what I asked for, and it added things I did not ask for. For example, it added JSON serialization to entities that should be serialized only as binary. One library did not work on all platforms, so it replaced it with our own library. I had allowed that. Then it also switched old code to the new library. That old code should have stayed as it was, because we were building a new way next to it. I told it that old code must work as before and only new code uses the new library. It fixed this.
+3. **The pull request was too big to review.** Next I got a pull request with 11k changed lines. Nobody can really review that. So I changed the process for this project: stacked pull requests, each one a finished, independent feature of a reasonable size. Legion worked this way from then on, and I could review every change.
+4. **The series lost its coherence.** When the feature was done, the split had left a lot of repeated documentation. Many tests also checked almost the same things. So now I add one more milestone after a series. Its goal is less code and fewer repeated tests, with no lost features. Legion now plans with this in mind too.
+
+The result was good for the business. But it was built in a way that would cost a lot of technical debt later. You are the one who can see that early.
+
+These are things you can run into. Your flow may go differently from what you expect. That is normal. Build the habit of correcting Legion and telling it how to work. Say it once, and Legion keeps it in its notes and knowledge. Legion is not a magic box. It works well when you guide it.
+
 ## What is coming
 
 Legion grows with the way I work. Next on the road:
@@ -119,6 +150,7 @@ Choose where each member account runs. A local member has your full user rights.
 
 ## Learn more
 
+- [Setups that work](docs/setups.md): real setups, or share yours in [#251](https://github.com/BlackGad/ps-legion-marketplace/issues/251).
 - [Technical reference](docs/reference.md): commands, installer options and files.
 - [DESIGN.md](DESIGN.md): architecture, for contributors.
 - [AI.md](AI.md): contracts for AI agents that use Legion.

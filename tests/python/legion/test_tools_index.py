@@ -41,6 +41,7 @@ def plugin(tmp_path: Path) -> Path:
     shutil.copyfile(PLUGIN / "helpers.json", root / "helpers.json")
     for name in ("install.sh", "install.ps1"):
         shutil.copyfile(REPO / name, tmp_path / name)
+    (tmp_path / "tools").mkdir()
     return root
 
 
@@ -82,7 +83,10 @@ def test_command_checks_writes_and_skips(generator: ModuleType, plugin: Path, mo
     assert b"\r" not in expected
     assert expected.endswith(b"\n")
     assert not expected.endswith(b"\n\n")
-    outputs = [index, *bootstraps]
+    scripts = plugin.parents[1] / "tools" / "README.md"
+    assert scripts.read_bytes() == (REPO / "tools" / "README.md").read_bytes()
+    assert "| [flaky.py](flaky.py) |" in scripts.read_text(encoding="utf-8")
+    outputs = [index, scripts, *bootstraps]
     original = [path.stat().st_mtime_ns for path in outputs]
     skip = runner.invoke(generator.main)
     assert skip.exit_code == 0
@@ -90,6 +94,13 @@ def test_command_checks_writes_and_skips(generator: ModuleType, plugin: Path, mo
     assert "updated: bootstrap copy" not in skip.output
     assert runner.invoke(generator.main, ["--check"]).exit_code == 0
     assert [path.stat().st_mtime_ns for path in outputs] == original
+
+    scripts.unlink()
+    check = runner.invoke(generator.main, ["--check"])
+    assert check.exit_code == 1
+    assert "repository tools index is missing or out of date" in check.output
+    assert not scripts.exists()
+    assert runner.invoke(generator.main).exit_code == 0
 
     for script in bootstraps:
         contents = script.read_bytes()
@@ -228,9 +239,11 @@ def test_duplicate_tool_id_takes_precedence_over_a_skill_error(generator: Module
     [
         ("schemaVersion", 2, "schemaVersion"),
         ("id", "wrong", "does not match"),
-        ("launch", {"unknown": []}, "unknown channel tool 'unknown'"),
+        ("launch", {"claude": [], "unknown": []}, "unknown channel tool 'unknown'"),
         ("launch", {"claude": [1]}, "launch"),
         ("launch", {"claude": "not an array"}, "launch"),
+        ("launch", {"codex": []}, "pairing requires Claude launch arguments and state"),
+        ("pairing", {"label": "Telegram", "steps": []}, "pairing.steps"),
         ("extra", 1, "extra"),
     ],
 )

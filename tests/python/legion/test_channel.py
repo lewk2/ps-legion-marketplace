@@ -6,7 +6,6 @@ import stat
 import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
@@ -18,6 +17,7 @@ from launcher_fakes import only_on_path
 from legion.services.channels import _channel
 from legion.core import _validate
 from legion.core._home import create_guardian, settings_path
+from waiting import eventually
 
 if sys.platform == "win32":
     import _winapi
@@ -154,13 +154,14 @@ def test_remove_repairs_a_stale_binding_and_keeps_others(home: Path) -> None:
 
 
 def wait_for_file(path: Path, child: subprocess.Popen[str]) -> None:
-    deadline = time.monotonic() + 15
-    while not path.is_file():
+    def marker_written() -> bool:
+        if path.is_file():
+            return True
         if child.poll() is not None:
             pytest.fail(f"Child exited before creating {path.name}: {child.communicate(timeout=2)}")
-        if time.monotonic() >= deadline:
-            pytest.fail(f"Child did not create {path.name}")
-        time.sleep(0.05)
+        return False
+
+    eventually(marker_written, f"child to create {path.name}")
 
 
 @pytest.mark.integration

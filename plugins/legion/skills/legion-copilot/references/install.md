@@ -6,7 +6,7 @@ If installation reports a new terminal is needed for PATH, ask the owner to open
 
 If setup cannot install legion, after the owner's yes, run `legion run --account <id> -- plugin marketplace add BlackGad/ps-legion-marketplace#stable`, then `legion run --account <id> -- plugin install legion@ps-legion-marketplace`.
 
-If winget is unavailable or fails, follow the [method choice](../../legion-repository/references/tools.md).
+If winget is unavailable or fails, follow the [method choice](../../legion-overseer/references/tools.md).
 
 Legion reads installed plugin state with `copilot plugin list --json` and matches the plugin by name and marketplace. [Copilot plugin listing reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference#copilot-plugin-list-options)
 

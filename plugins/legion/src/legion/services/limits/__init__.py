@@ -13,7 +13,12 @@ from pathlib import Path
 from typing import Optional
 
 from legion.core import _stop_event
-from legion.core._home import legion_home, settings_path
+from legion.core._home import (
+    home_path,
+    legion_home,
+    resolve_directory,
+    settings_path,
+)
 from legion.core._settings_io import SettingsError, load_or_empty, missing_settings_message
 from legion.core._settings_models import (
     Agent,
@@ -22,9 +27,13 @@ from legion.core._settings_models import (
     UnknownWorkerError,
     resolve_worker,
 )
+from legion.core._skill_limits import load_limits
 from legion.core._validate import read_text
 from legion.services.accounts._account_command import account_command
 from legion.services.accounts._launchers import LauncherError
+from legion.services.limits import _pool
+from legion.services.limits._bars import bars_lines
+from legion.services.limits._binding import matches_account_binding
 from legion.services.limits._models import (
     CheckFailure,
     LimitRow,
@@ -32,7 +41,6 @@ from legion.services.limits._models import (
     limit_reached_line,
 )
 from legion.services.limits._backoff import (
-    matches_account_binding,
     retry_deadline,
     save_retry_deadline,
 )
@@ -48,6 +56,7 @@ from legion.services.limits.limit_probes import (
 __all__ = [
     "AccountLimits",
     "account_limits",
+    "bars_lines",
     "check_account",
     "configured_accounts",
     "limit_reached_line",
@@ -60,6 +69,8 @@ class AccountLimits(LimitSnapshot):
     account: str
     tool: str
     running: int
+    pool: list[str] | None = None
+    plan: str | None = None
 
 
 def _configured_settings(home: Optional[Path]) -> PersonalisationSettings:
@@ -105,7 +116,6 @@ def limits(
         selected.append(agents[account])
 
     running = _stop_event.running_members(home)
-    reports = []
     checked: dict[str, LimitSnapshot] = {}
     for agent in selected:
         if agent.id not in checked:
@@ -118,13 +128,19 @@ def limits(
             else:
                 guest_probe = partial(remote_probe, worker, agent) if worker.identity is not None and remote_probe is not None else None
                 checked[agent.id] = check_account(home, agent, guest_probe=guest_probe, worker_identity=worker.identity, worker=worker)
-        reading = checked[agent.id]
-        reports.append(AccountLimits(account=agent.id, tool=agent.tool, running=running[agent.tool, agent.id], **reading.model_dump()))
-    return reports
+    # A worker alias or profile can change while a probe is running.
+    subscriptions: dict[str, _pool.Subscription] = {}
+    with suppress(LimitsError):
+        subscriptions = _pool.subscriptions(home, _configured_settings(home))
+    return [_account_report(agent, checked[agent.id], running[agent.tool, agent.id], subscriptions.get(agent.id)) for agent in selected]
 
 
 def _foundry_snapshot() -> LimitSnapshot:
     return LimitSnapshot(state="unknown", rows=[LimitRow(used="-", status="pay per use · current deployment headroom unknown")])
+
+
+def _local_provider_snapshot(observed_at: float) -> LimitSnapshot:
+    return LimitSnapshot(state="unlimited", observed_at=observed_at, rows=[LimitRow(used="-", status="local · no limit")])
 
 
 def _unknown(reason: CheckFailure) -> LimitSnapshot:
@@ -133,7 +149,21 @@ def _unknown(reason: CheckFailure) -> LimitSnapshot:
 
 def account_limits(home: Path, agent: Agent, reading: LimitSnapshot) -> AccountLimits:
     running = _stop_event.running_members(home)[agent.tool, agent.id]
-    return AccountLimits(account=agent.id, tool=agent.tool, running=running, **reading.model_dump())
+    subscription = _pool.subscriptions(home, load_or_empty(home, references=False)).get(agent.id)
+    return _account_report(agent, reading, running, subscription)
+
+
+def _account_report(agent: Agent, reading: LimitSnapshot, running: int, subscription: _pool.Subscription | None) -> AccountLimits:
+    if reading.state == "unlimited":
+        subscription = None
+    return AccountLimits(
+        account=agent.id,
+        tool=agent.tool,
+        running=running,
+        pool=subscription.pool if subscription else None,
+        plan=subscription.plan if subscription else None,
+        **reading.model_dump(),
+    )
 
 
 def _still_bound(home: Path, agent: Agent, worker_identity: str) -> bool:
@@ -143,7 +173,7 @@ def _still_bound(home: Path, agent: Agent, worker_identity: str) -> bool:
         return False
 
 
-# One live check of one account: the answer of this call, or unknown with the reason. Nothing is read back from an earlier check.
+# Each check reports quota independently of the remembered subscription metadata.
 def check_account(
     home: Path,
     agent: Agent,
@@ -161,6 +191,11 @@ def check_account(
         except UnknownWorkerError:
             return _unknown("worker unreachable")
     destination = worker.kind
+    if destination != "ssh" and agent.tool == "codex":
+        with suppress(OSError, RuntimeError):
+            profile = resolve_directory(home_path(agent.config_dir, home))
+            if load_limits("codex").local_provider(profile):
+                return _local_provider_snapshot(time.time())
     if destination != "local" and guest_probe is None:
         # Only the caller that holds the container or the pipe can probe.
         return _unknown("worker unreachable" if destination == "ssh" else "container check unavailable")
@@ -187,15 +222,23 @@ def check_account(
     if worker_identity is not None and not _still_bound(home, agent, worker_identity):
         # An alias pointed at another machine during the check: the answer belongs to the old one.
         return _unknown("check failed")
+    return _measured_snapshot(home, agent, worker, model, measurement)
+
+
+def _measured_snapshot(home: Path, agent: Agent, worker: ResolvedWorker, model: str | None, measurement: Measurement) -> LimitSnapshot:
+    if measurement.unlimited:
+        return _local_provider_snapshot(measurement.observed_at)
     reset = max((reset for scope, reset in measurement.blocks.items() if scope is None or scope == model), default=None)
     if reset is not None and reset.timestamp() <= time.time():
         reset = None
     rows = measurement.rows or [LimitRow()]
     has_reading = any(row.window != "paid" and (row.used != "unknown" or row.reset_at is not None or row.status == "unlimited") for row in rows)
+    if has_reading and measurement.identity is not None:
+        _pool.remember(home, agent, worker, measurement.identity, plan=measurement.plan)
     return LimitSnapshot(state="current" if has_reading else "unknown", observed_at=measurement.observed_at, rows=rows, reset_at=reset)
 
 
-COLUMNS = ["Account", "Tool", "Running", "Window", "Left", "Resets at", "Status"]
+COLUMNS = ["Account", "Tool", "Running", "Plan", "Window", "Left", "Resets at", "Status"]
 
 
 def _table_reset(reset_at: datetime) -> str:
@@ -208,22 +251,59 @@ def _table_reset(reset_at: datetime) -> str:
     return minute.replace(tzinfo=None).isoformat(sep=" ", timespec="minutes") + " UTC"
 
 
-def row_display(reading: LimitSnapshot, row: LimitRow) -> tuple[str, str, str]:
+def row_display(reading: LimitSnapshot, row: LimitRow) -> list[str]:
     resets = _table_reset(row.reset_at) if row.reset_at is not None else row.resets
     status = row.status
     if reading.reset_at is not None and row.window != "paid":
         status = f"out until {_table_reset(reading.reset_at)}"
     if reading.reason:
         status = reading.reason if status == "-" else f"{status} · {reading.reason}"
-    return row.left, resets, status
+    return [row.left, resets, status]
+
+
+def _same_windows(first: AccountLimits, second: AccountLimits) -> bool:
+    if len(first.rows) != len(second.rows):
+        return False
+    # Compare resets at table precision and preserve differences in the other quota fields.
+    return all(
+        row.model_copy(update={"reset_at": None}) == other.model_copy(update={"reset_at": None}) and row_display(first, row) == row_display(second, other)
+        for row, other in zip(first.rows, second.rows, strict=True)
+    )
 
 
 def report_lines(reports: list[AccountLimits]) -> list[str]:
     rows = []
-    for item in reports:
+    shown: dict[str, AccountLimits] = {}
+    selected = {item.account for item in reports}
+    plan_rows: dict[str, int] = {}
+    for index, item in enumerate(reports):
+        if not item.rows:
+            continue
+        pool_id = item.pool[0] if item.pool else item.account
+        first = plan_rows.setdefault(pool_id, index)
+        if item.state == "current" and reports[first].state != "current":
+            plan_rows[pool_id] = index
+    show_plan = set(plan_rows.values())
+    for index, item in enumerate(reports):
+        prefix = [item.account, item.tool, str(item.running)]
+        pool = item.pool or []
+        if item.state == "current":
+            earlier = next((name for name, prior in shown.items() if name != item.account and name in pool and _same_windows(prior, item)), None)
+            if earlier is not None:
+                rows.append([*prefix, "-", "-", "-", "-", f"same pool as {earlier}"])
+                continue
+            shown[item.account] = item
+        outside = [name for name in pool if name not in selected]
+        first_row = len(rows)
+        plan = (item.plan or "-") if index in show_plan else "-"
         for row in item.rows:
             window = f"{row.limit_id}/{row.window}" if row.limit_id else row.window
-            rows.append([item.account, item.tool, str(item.running), window, *row_display(item, row)])
+            rows.append([*prefix, plan, window, *row_display(item, row)])
+            plan = "-"
+        if outside and len(rows) > first_row:
+            note = f"pool: {', '.join(outside)}"
+            status = rows[-1][-1]
+            rows[-1][-1] = note if status == "-" else f"{status} · {note}"
     if not rows:
         return ["No accounts yet; run legion account add."]
     return table_lines(rows)

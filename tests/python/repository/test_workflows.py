@@ -314,13 +314,24 @@ def test_integration_process_matrix_and_gate() -> None:
     jobs = job_blocks(integration)
     process = jobs["process"]
     assert "os: [windows-2025, macos-15, ubuntu-24.04]" in process
+    assert "shard: [contained, dispatch, rest]" in process
+    workers = re.findall(r"- \{os: ([\w.-]+), workers: (\d+)\}", process)
+    assert workers == [("windows-2025", "4"), ("macos-15", "3"), ("ubuntu-24.04", "4")]
+    assert "timeout-minutes: 25" in process
     assert "fail-fast: false" in process
     assert process.count("uses: actions/checkout@") == process.count(PINNED_REF) == 1
     assert "persist-credentials: false" in process
     assert "LEGION_TEST_PWSH=$pwsh" in process
     assert "python-version: ${{ env.PYTHON_VERSION }}" in process
-    assert "run: uv run --project plugins/legion --frozen --extra mcp --group dev pytest -n 2 -m integration" in process
-    assert "name: process-${{ runner.os }}" in process
+    assert "PROCESS_SHARD: ${{ matrix.shard }}" in process
+    assert "PYTEST_WORKERS: ${{ matrix.workers }}" in process
+    assert "'rest' { ($contained + $dispatch) | ForEach-Object { \"--ignore=$_\" } }" in process
+    selected = re.findall(r"'(tests/python/[\w/]+\.py)'", process)
+    assert selected
+    assert len(selected) == len(set(selected))
+    assert all((REPO / path).is_file() for path in selected)
+    assert "uv run --project plugins/legion --frozen --extra mcp --group dev pytest -n $env:PYTEST_WORKERS -m integration @selection" in process
+    assert "name: process-${{ runner.os }}-${{ matrix.shard }}" in process
     assert "path: .legion/temp/python/junit.xml" in process
     report = jobs["report-process"]
     assert "needs: process" in report

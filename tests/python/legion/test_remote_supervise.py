@@ -7,8 +7,7 @@ import shutil
 import subprocess
 import sys
 import tarfile
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import suppress
 from pathlib import Path
 
@@ -26,6 +25,7 @@ from test_remote_side import (
 
 from legion.core import _lifetime
 from legion.services.installation import _user_path
+from waiting import eventually
 
 MEMBER = """
 import json, os, shutil, subprocess, sys, time
@@ -66,16 +66,6 @@ if sys.argv[1] == 'noise':
     sys.stderr.buffer.write(b'n' * (8 * 1024 * 1024 + 1))
 sys.exit(3 if sys.argv[1] == 'fail' else 0)
 """
-
-
-def eventually[T](check: Callable[[], T], *, timeout: float = 30) -> T:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        value = check()
-        if value:
-            return value
-        time.sleep(0.07)
-    pytest.fail("worker did not reach the expected state")
 
 
 @pytest.fixture
@@ -150,7 +140,7 @@ def stage(worker: tuple[Path, str, Path], mode: str, action: str) -> None:
 
 
 def sealed(home: Path, identity: str) -> tuple[dict[str, object], dict[str, bytes]]:
-    eventually(lambda: remote(home, "state", identity, TOKEN).stdout.strip() == "finished")
+    eventually(lambda: remote(home, "state", identity, TOKEN).stdout.strip() == "finished", "worker to finish")
     reply = remote(home, "result", identity, TOKEN)
     assert reply.exit_code == 0, reply.output_bytes
     assert remote(home, "result", identity, TOKEN).stdout_bytes == reply.stdout_bytes
@@ -202,14 +192,14 @@ def test_worker_starts_once_reports_progress_and_stops(worker: tuple[Path, str, 
         content = reply.stdout_bytes.decode()
         return content if "live stderr" in content and "finished output" in content else ""
 
-    live = eventually(progress)
+    live = eventually(progress, "worker's live stdout and stderr")
     assert live.count("x") < 64 * 1024
     assert "\ufffdfinished output" in live
     header, _, body = live.partition("\n")
     assert int(header.split()[1]) > 0
     assert len(body.encode()) == 64 * 1024 + 2  # UTF-8 replacement expands the one invalid byte.
     assert remote(home, "state", identity, TOKEN).stdout.strip() == "running 1"
-    eventually(lambda: remote(home, "state", identity, TOKEN).stdout.strip() == "running 2", timeout=70)
+    eventually(lambda: remote(home, "state", identity, TOKEN).stdout.strip() == "running 2", "worker's second heartbeat", timeout=70)
     assert remote(home, "stop", identity, TOKEN).stdout.strip() == "sealed"
     manifest, entries = sealed(home, identity)
     assert manifest["stopped"] is True
@@ -229,7 +219,10 @@ def test_worker_state_requires_a_live_supervisor_before_the_first_beat(worker: t
         discarded = remote(home, "discard", identity, TOKEN)
         process.kill()
         supervisor.wait(timeout=5)
+    # Release Popen's handle so Windows can retire the process ID.
+    del supervisor
     assert (discarded.exit_code, discarded.stdout.strip()) == (2, "the member is still running; stop it first")
+    eventually(lambda: not process.is_running(), "worker supervisor PID to retire", timeout=5)
     assert remote(home, "state", identity, TOKEN).stdout.strip() == "unknown"
     assert remote(home, "stop", identity, TOKEN).stdout.strip() == "unknown"
     assert remote(home, "result", identity, TOKEN).exit_code == 2
@@ -240,12 +233,13 @@ def test_worker_does_not_seal_if_the_supervisor_dies_during_the_run(worker: tupl
     home, identity, root = worker
     stage(worker, "build", "wait")
     assert remote(home, "start", identity, TOKEN, ACCOUNT).stdout.strip() == "started"
-    eventually(lambda: (root / "member.pid").exists() and remote(home, "state", identity, TOKEN).stdout.strip() == "running 1")
+    eventually(lambda: (root / "member.pid").exists() and remote(home, "state", identity, TOKEN).stdout.strip() == "running 1", "member PID and first heartbeat")
     pid, created = json.loads((root / "supervisor").read_bytes())
     supervisor = psutil.Process(pid)
     assert supervisor.create_time() == created
     supervisor.kill()
-    eventually(lambda: remote(home, "state", identity, TOKEN).stdout.strip() == "unknown")
+    # This supervisor is not a child of the test. The kill request can return before the worker observes its exit.
+    eventually(lambda: remote(home, "state", identity, TOKEN).stdout.strip() == "unknown", "worker supervisor exit to become visible", timeout=5)
     assert remote(home, "stop", identity, TOKEN).stdout.strip() == "unknown"
     assert remote(home, "result", identity, TOKEN).exit_code == 2
     assert not (root / "result.partial").exists()

@@ -25,6 +25,8 @@ from pydantic.alias_generators import to_camel
 from pydantic.json_schema import JsonSchemaValue
 from pydantic_core import InitErrorDetails, PydanticCustomError
 
+DEFAULT_REREAD_HOURS = 2
+
 
 def _unique(items: list[str]) -> list[str]:
     if len(set(items)) < len(items):
@@ -283,6 +285,7 @@ class PersonalisationSettings(SettingsModel):
     channels: list[Channel]
     workers: Optional[list[Worker]] = None
     knowledge_enabled: Optional[bool] = None
+    reread_hours: int = Field(DEFAULT_REREAD_HOURS, alias="reread_hours", ge=0, description="Hours between overseer context rereads. Zero disables periodic rereads.")
 
     @model_validator(mode="before")
     @classmethod
@@ -360,6 +363,11 @@ def _receiver_filename(name: str) -> str:
 ReceiverFilename = Annotated[str, Field(pattern=r"^[^/\\:\x00-\x1f]+$"), AfterValidator(_receiver_filename)]
 
 
+class ChannelPairing(SettingsModel):
+    label: Text
+    steps: list[Text] = Field(min_length=1)
+
+
 class ChannelDescriptor(SettingsModel):
     schema_version: SchemaVersion
     id: Name
@@ -367,6 +375,13 @@ class ChannelDescriptor(SettingsModel):
     state: Optional[dict[str, ChannelState]] = None
     ready: Optional[ChannelReady] = None
     receiver_pid_files: Optional[dict[str, ReceiverFilename]] = None
+    pairing: Optional[ChannelPairing] = None
+
+    @model_validator(mode="after")
+    def _pairing_state_required(self) -> "ChannelDescriptor":
+        if self.pairing is not None and ("claude" not in self.launch or "claude" not in (self.state or {})):
+            raise ValueError("pairing requires Claude launch arguments and state")
+        return self
 
 
 # Tool descriptor patterns use look-ahead, which needs Python's regular expressions.

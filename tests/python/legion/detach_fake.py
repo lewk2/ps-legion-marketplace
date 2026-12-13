@@ -4,19 +4,15 @@ import json
 import os
 import sqlite3
 import sys
-import time
 from contextlib import closing
 from pathlib import Path
 
 from legion.core._detach import DetachError, spawn_detached
+from waiting import eventually
 
 
 def wait_for(path: Path, seconds: int = 15) -> None:
-    deadline = time.monotonic() + seconds
-    while not path.is_file():
-        if time.monotonic() >= deadline:
-            raise TimeoutError(str(path))
-        time.sleep(0.02)
+    eventually(path.is_file, f"fixture file {path.name}", timeout=seconds)
 
 
 def run(root: Path) -> None:

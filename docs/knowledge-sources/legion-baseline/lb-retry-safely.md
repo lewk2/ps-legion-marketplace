@@ -8,4 +8,4 @@
 
 **Reason:** An interruption can leave a mix of old and new state. A retry can finish the work without replacing settings or duplicating completed changes.
 
-**Public evidence:** [Repository setup](../../../plugins/legion/skills/legion-repository/references/setup.md)
+**Public evidence:** [Repository setup](../../../plugins/legion/skills/legion-overseer/references/setup.md)

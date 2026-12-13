@@ -331,9 +331,17 @@ def _kill_tree(process: subprocess.Popen[bytes], job: Optional[int]) -> None:
     except ProcessLookupError:
         pass
     except PermissionError:
-        # macOS answers EPERM for a group of only zombies when the exit races the timeout; a live leader is a real denial.
-        if process.poll() is None:
-            raise
+        if sys.platform == "darwin":
+            # Darwin may refuse the signal before an exiting leader can be reaped.
+            # Its exit alone does not tell us whether the group still has descendants.
+            try:
+                process.wait(timeout=DRAIN_SECONDS)
+                os.killpg(process.pid, 0)
+            except ProcessLookupError:
+                return
+            except (PermissionError, subprocess.TimeoutExpired):
+                pass
+        raise
 
 
 _CREATE_SUSPENDED = 0x00000004

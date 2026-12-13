@@ -21,7 +21,7 @@ from dataclasses import dataclass
 from functools import partialmethod
 from pathlib import Path
 from unittest.mock import Mock
-from typing import Any
+from typing import Any, Literal
 
 import psutil
 import pytest
@@ -42,7 +42,12 @@ from legion.cli import main
 from legion.core import _process, _stop_event
 from legion.core import _lifetime
 from legion.core._exchange_archive import EXCHANGE_PROTOCOL
-from legion.core._apply import apply
+from legion.core._apply import (
+    Plan,
+    Step,
+    StepResult,
+    apply,
+)
 from legion.core._home import create_guardian
 from legion.core._run import RunResult
 from settings_fakes import settings_for
@@ -65,6 +70,7 @@ from legion.services.lifecycle import (
 )
 from legion.services.repository._repository import write_guardian
 from legion.services.workers import _container
+from waiting import WaitTimeoutError, eventually
 
 REPO = Path(__file__).resolve().parents[3]
 TEST_GIT = shutil.which("git")
@@ -152,13 +158,12 @@ class Lifecycle:
 
     def await_removal(self, *paths: Path) -> None:
         pending = (self.uv, self.home / ".legion/run/stop", *paths)
-        deadline = time.monotonic() + 15
-        while any(path.exists() for path in pending):
-            if time.monotonic() > deadline:
-                log = self.home / ".legion/temp/uv-tool.log"
-                detail = log.read_text(encoding="utf-8") if log.exists() else ""
-                pytest.fail(f"Handover left {[path for path in pending if path.exists()]}\n{detail}")
-            time.sleep(0.05)
+        try:
+            eventually(lambda: not any(path.exists() for path in pending), "handover to remove its pending files")
+        except WaitTimeoutError as error:
+            log = self.home / ".legion/temp/uv-tool.log"
+            detail = log.read_text(encoding="utf-8") if log.exists() else ""
+            pytest.fail(f"{error}: {[path for path in pending if path.exists()]}\n{detail}")
 
 
 @pytest.fixture
@@ -271,6 +276,12 @@ def test_worker_apply_installs_then_skips_without_asking(lifecycle: Lifecycle, m
     assert f"legion-step legion skip {lifecycle.version}" in updated
     assert not lifecycle.outlander("codex").exists()
     assert "legion-step plugin skip" in lifecycle.invoke("_worker-apply", "--ref", "main").stdout.splitlines()
+    # Same version, new files: the installer's change result decides, not the version string.
+    (lifecycle.source / "plugins/legion/skills").mkdir()
+    (lifecycle.source / "plugins/legion/skills/changed.md").write_text("changed", encoding="utf-8")
+    same_version = lifecycle.invoke("_worker-apply", "--ref", "main").stdout.splitlines()
+    assert f"legion-step plugin updated {UPDATED}" in same_version
+    assert "legion-step plugin skip" in lifecycle.invoke("_worker-apply", "--ref", "main").stdout.splitlines()
 
 
 @pytest.mark.usefixtures("recorded_tool_commands")
@@ -382,10 +393,10 @@ def test_worker_apply_reruns_official_vendor_recipes_and_compares_versions(lifec
     monkeypatch.setattr(_tool_install, "run_command", run_vendor)
     outputs = lifecycle.invoke("_worker-apply", "claude", "codex").stdout.splitlines()
     assert "legion-step claude updated 1.2.4" in outputs
-    assert "legion-step codex skip 4.5.6" in outputs
+    assert "legion-step codex refreshed 4.5.6" in outputs
     outputs = lifecycle.invoke("_worker-apply", "claude", "codex").stdout.splitlines()
-    assert "legion-step claude skip 1.2.4" in outputs
-    assert "legion-step codex skip 4.5.6" in outputs
+    assert "legion-step claude refreshed 1.2.4" in outputs
+    assert "legion-step codex refreshed 4.5.6" in outputs
     assert vendor_runs == ["claude", "codex", "claude", "codex"]
     fail = True
     outputs = lifecycle.invoke("_worker-apply", "claude", "codex", code=1).stdout.splitlines()
@@ -530,7 +541,8 @@ def test_update_reports_one_result_when_planning_raises_unexpectedly(lifecycle: 
 @pytest.mark.usefixtures("recorded_tool_commands")
 def test_update_repairs_interrupted_hub_initialization(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, interrupted: str | None) -> None:
     monkeypatch.setattr(_user_path, "persistent_folders", list)
-    lifecycle.settings.parent.mkdir(parents=True)
+    lifecycle.install()
+    lifecycle.settings.parent.mkdir(parents=True, exist_ok=True)
     lifecycle.settings.write_text('{"schemaVersion":1,"agents":[],"channels":[],"knowledgeEnabled":true}', encoding="utf-8")
     _knowledge_hub.initialize(lifecycle.home, [])
     hub = lifecycle.home / ".legion/knowledge"
@@ -572,8 +584,9 @@ def test_update_repairs_interrupted_hub_initialization(lifecycle: Lifecycle, mon
     if interrupted == "initial-commit":
         assert not head.exists()
 
-    lifecycle.invoke(*arguments, "--yes")
+    result = lifecycle.invoke(*arguments, "--yes")
 
+    assert "Relaunch" not in result.output
     assert read_json(pointer)["hub_path"] == ("~/.legion/knowledge" if interrupted == "pointer" else "~/other-hub")
     if interrupted == "initial-commit":
         assert head.exists()
@@ -792,14 +805,15 @@ with _stop_event.registered(Path(sys.argv[1])):
     runner = subprocess.Popen([sys.executable, "-c", script, str(home), str(ready), str(observed), scenario])
     dispatch_process = child = None
     try:
-        deadline = time.monotonic() + 15
-        while True:
+
+        def read_ready() -> str:
             with suppress(FileNotFoundError, PermissionError):
                 if content := ready.read_text(encoding="utf-8"):
-                    break
-            assert runner.poll() is None
-            assert time.monotonic() < deadline
-            time.sleep(0.01)
+                    return content
+            assert runner.poll() is None, "runner exited before publishing PIDs"
+            return ""
+
+        content = eventually(read_ready, "runner and child PIDs")
         pid, child_pid = map(int, content.split())
         dispatch_process = psutil.Process(pid)
         child = psutil.Process(child_pid)
@@ -903,10 +917,12 @@ def test_update_from_the_installed_tool_waits_until_it_exits(lifecycle: Lifecycl
     assert output.splitlines()[-1] == f"Legion command replacement scheduled. Check {lifecycle.home / _uv_tool.HANDOVER_LOG} before restarting."
     receipt = lifecycle.home / ".legion/uv-source"
     stop = lifecycle.home / ".legion/run/stop"
-    deadline = time.monotonic() + 15
-    while not receipt.is_file() or stop.exists():
-        assert time.monotonic() < deadline, (lifecycle.home / ".legion/temp/uv-tool.log").read_text(encoding="utf-8")
-        time.sleep(0.05)
+    try:
+        eventually(lambda: receipt.is_file() and not stop.exists(), "handover receipt and cleared stop marker")
+    except WaitTimeoutError as error:
+        log = lifecycle.home / ".legion/temp/uv-tool.log"
+        detail = log.read_text(encoding="utf-8") if log.exists() else ""
+        pytest.fail(f"{error}\n{detail}")
     assert read_json(lifecycle.uv)["version"] == UPDATED
 
 
@@ -1239,11 +1255,14 @@ with _stop_event.registered(home):
 """
     with subprocess.Popen([sys.executable, "-c", code, str(lifecycle.home)]) as session:
         try:
-            deadline = time.monotonic() + 10
-            while not (lifecycle.home / "registered").exists():
-                assert session.poll() is None
-                assert time.monotonic() < deadline, "Session did not register"
-                time.sleep(0.02)
+
+            def registered() -> bool:
+                if (lifecycle.home / "registered").exists():
+                    return True
+                assert session.poll() is None, "session exited before registering"
+                return False
+
+            eventually(registered, "session to register")
             result = lifecycle.invoke("account", "add", "claude", "--source", str(lifecycle.source), answer="y\n")
             assert session.poll() is None
             assert not (lifecycle.home / "stopped").exists()
@@ -1860,6 +1879,7 @@ def test_update_across_accounts_and_outlanders(installed_accounts: Lifecycle) ->
         QUESTION + "\n",
         WAITING,
         f"Installing Legion {UPDATED}...",
+        RELAUNCH,
         "Legion updated.",
     )
     assert "Results:" not in result.output
@@ -1869,6 +1889,105 @@ def test_update_across_accounts_and_outlanders(installed_accounts: Lifecycle) ->
     assert read_json(env.uv)["version"] == UPDATED
     assert [args[:2] for args in calls(env.uv.with_suffix(".log"))[count:]].count(["tool", "install"]) == 1
     assert {agent["id"] for agent in read_json(env.settings)["agents"]} == {"claude1", "codex1"}
+
+
+RELAUNCH = "Relaunch open Legion sessions to load the new skills."
+RELAUNCH_SCHEDULED = "After the command replacement succeeds, relaunch open Legion sessions to load the new skills."
+RELAUNCH_UPDATED = "Relaunch open Legion sessions for the updated targets to load the new skills."
+
+
+def update_step(target: str, outcome: str | StepResult | Exception) -> Step:
+    def run(_say: Callable[[str], None]) -> str | StepResult:
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    return Step(f"Update {target}", target, Path(target), run)
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "last", "reminder"),
+    [
+        (["updated"], "Legion updated.", RELAUNCH),
+        (["updated", OSError("boom")], "Update incomplete. Earlier steps may have succeeded. Run legion update again.", RELAUNCH_UPDATED),
+        ([OSError("boom")], "Update incomplete. Earlier steps may have succeeded. Run legion update again.", None),
+        (["already done", "off", "skipped (no successful plugin copy)"], "Legion is already up to date.", None),
+        ([StepResult("scheduled", "Legion command replacement scheduled.")], "Legion command replacement scheduled.", RELAUNCH_SCHEDULED),
+    ],
+    ids=["changed", "partial", "failed", "no-change", "scheduled"],
+)
+def test_update_reminds_to_relaunch_sessions(outcomes: list[str | StepResult | Exception], last: str, reminder: str | None) -> None:
+    lines: list[str] = []
+    steps = [update_step(f"target{number}", outcome) for number, outcome in enumerate(outcomes)]
+    apply(Plan("update", steps), yes=True, say=lines.append)
+    assert lines[-1] == last
+    assert (reminder in lines) is bool(reminder)
+    if reminder:
+        assert lines.index(reminder) == len(lines) - 2
+    assert not any(line.startswith("Relaunch") for line in lines if line != reminder)
+
+
+@pytest.mark.parametrize(("dry_run", "answer", "last"), [(True, "", "Preview complete. Nothing changed."), (False, "n\n", "Update declined. Nothing changed.")], ids=["preview", "declined"])
+def test_update_that_changes_nothing_does_not_remind(dry_run: bool, answer: str, last: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "stdin", io.StringIO(answer))
+    lines: list[str] = []
+    apply(Plan("update", [update_step("target", "updated")], dry_run=dry_run), say=lines.append)
+    assert lines[-1] == last
+    assert not any(line.startswith("Relaunch") for line in lines)
+
+
+MEMBERS_WARNING = "Running members keep their current plugin until they exit. Let them finish before updating."
+
+
+@pytest.mark.parametrize(
+    ("account", "flags", "answer", "warned"),
+    [
+        (("claude-a", "claude", "member"), (), "n\n", True),
+        (("claude-a", "claude", "member"), ("--yes",), None, True),
+        (("claude-a", "claude", "member"), ("--dry-run",), None, True),
+        (None, (), "n\n", False),
+    ],
+    ids=["declined", "yes", "preview", "nonmember"],
+)
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_update_warns_once_about_running_members(lifecycle: Lifecycle, account: tuple[str, str, Literal["member"]] | None, flags: tuple[str, ...], answer: str | None, warned: bool) -> None:
+    lifecycle.install()
+    lifecycle.publish_update()
+    with _stop_event.registered(lifecycle.home, account=account):
+        result = lifecycle.invoke("update", "--source", str(lifecycle.source), *flags, answer=answer)
+    assert result.output.count(MEMBERS_WARNING) == int(warned)
+    if warned and not flags:
+        assert result.output.index(MEMBERS_WARNING) < result.output.index(QUESTION)
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_update_ignores_stale_member_registrations(lifecycle: Lifecycle) -> None:
+    lifecycle.install()
+    lifecycle.publish_update()
+    run = lifecycle.home / ".legion/run"
+    run.mkdir(parents=True, exist_ok=True)
+    (run / "999999999.pid").write_text("999999999\nclaude-a\nclaude\nmember", encoding="utf-8")
+    assert MEMBERS_WARNING not in lifecycle.invoke("update", "--source", str(lifecycle.source), answer="n\n").output
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_update_warns_about_members_without_a_new_version(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_user_path, "persistent_folders", list)
+    lifecycle.install()
+    lifecycle.settings.write_text('{"schemaVersion":1,"agents":[],"channels":[],"knowledgeEnabled":true}', encoding="utf-8")
+    _knowledge_hub.initialize(lifecycle.home, [])
+    (lifecycle.home / ".config/llm-wiki/config.json").unlink()
+    with _stop_event.registered(lifecycle.home, account=("claude-a", "claude", "member")):
+        output = lifecycle.invoke("update", "--source", str(lifecycle.source), "--dry-run").output
+    ordered(output, MEMBERS_WARNING, "Prepare the knowledge hub")
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_update_with_no_changes_does_not_warn_about_members(lifecycle: Lifecycle) -> None:
+    lifecycle.install()
+    with _stop_event.registered(lifecycle.home, account=("claude-a", "claude", "member")):
+        result = lifecycle.invoke("update", "--source", str(lifecycle.source))
+    assert MEMBERS_WARNING not in result.output
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
@@ -2122,11 +2241,14 @@ registration.unlink()
 """
     with subprocess.Popen([sys.executable, "-c", code, str(run), str(cli_log), str(observed)]) as child:
         try:
-            deadline = time.monotonic() + 10
-            while not any(registration.stat().st_size for registration in run.glob("*.pid")):
-                assert child.poll() is None, "Session exited before registering"
-                assert time.monotonic() < deadline, "Session did not register"
-                time.sleep(0.02)
+
+            def registered() -> bool:
+                if any(registration.stat().st_size for registration in run.glob("*.pid")):
+                    return True
+                assert child.poll() is None, "session exited before registering"
+                return False
+
+            eventually(registered, "session to write its registration")
             output = lifecycle.invoke_in_child("uninstall", "--yes", answer="")
             ordered(output, f"\n{WAITING}\n", f"codex plugin remove {PLUGIN}", "Results:", REMOVAL)
             assert child.wait(timeout=5) == 0
@@ -2201,10 +2323,10 @@ def test_purge_keeps_legion_files_after_uv_failure(lifecycle: Lifecycle, monkeyp
     if windows:
         log = lifecycle.home / ".legion/temp/uv-tool.log"
         stop = lifecycle.home / ".legion/run/stop"
-        deadline = time.monotonic() + 15
-        while not log.is_file() or "uv tool command exited 1" not in log.read_text(encoding="utf-8") or stop.exists():
-            assert time.monotonic() < deadline, "Failed handover did not finish"
-            time.sleep(0.05)
+        eventually(
+            lambda: log.is_file() and "uv tool command exited 1" in log.read_text(encoding="utf-8") and not stop.exists(),
+            "failed handover to report its error and clear the stop marker",
+        )
     assert lifecycle.uv.is_file()
     assert lifecycle.settings.is_file()
     monkeypatch.delenv("FAKE_UV_FAIL")
