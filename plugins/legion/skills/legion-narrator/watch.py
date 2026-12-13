@@ -4,8 +4,9 @@ import argparse
 import json
 import subprocess
 import sys
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
 from concurrent.futures import Executor, Future, ThreadPoolExecutor
+from contextlib import contextmanager
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -15,6 +16,11 @@ from typing import Any
 
 import narration
 import sources
+
+if sys.platform == "win32":
+    import msvcrt
+else:
+    import fcntl
 
 INTERVAL = {"git": 5, "status": 5, "goals": 60, "backlog": 60, "github": 60, "usage": 300}
 READ_ERRORS = (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, OverflowError, AttributeError, RecursionError)
@@ -290,6 +296,23 @@ class Watcher:
         }
 
 
+@contextmanager
+def watch_lock(repo: Path) -> Iterator[None]:
+    path = repo / ".legion/temp/narrator/watch.lock"
+    sources.refuse_links(repo, path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("ab") as stream:
+        try:
+            if sys.platform == "win32":
+                stream.seek(0)
+                msvcrt.locking(stream.fileno(), msvcrt.LK_NBLCK, 1)
+            else:
+                fcntl.flock(stream.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except (BlockingIOError, PermissionError):
+            sys.exit(f"Another Narrator is already watching {repo.name}. Stop it first, or open its page.")
+        yield
+
+
 def serve(repo: Path, port: int, account: str | None) -> None:
     page = Path(__file__).with_name("assets") / "index.html"
     data = repo / ".legion/temp/narrator/data.json"
@@ -321,7 +344,7 @@ def serve(repo: Path, port: int, account: str | None) -> None:
         def log_message(self, format: str, *args: object) -> None:
             pass  # Periodic browser refreshes should leave the operator's console quiet.
 
-    with ThreadingHTTPServer(("127.0.0.1", port), Handler) as server, ThreadPoolExecutor(max_workers=7) as pool:
+    with watch_lock(repo), ThreadingHTTPServer(("127.0.0.1", port), Handler) as server, ThreadPoolExecutor(max_workers=7) as pool:
         watcher = Watcher(repo, pool, account)
         server.timeout = 0.25
         mode = "narration requested" if account else "metrics only"

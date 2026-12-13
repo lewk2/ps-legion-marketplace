@@ -1,6 +1,8 @@
 import importlib
 import json
+import socket
 import subprocess
+import sys
 import threading
 from collections import Counter
 from collections.abc import Callable, Iterator
@@ -20,6 +22,7 @@ from test_sources import (
     status,
 )
 
+SKILL = REPO / "plugins/legion/skills/legion-narrator"
 GOALS = ("legion", "goals", "list", "--json")
 BACKLOG = ("legion", "backlog", "list", "--json")
 LIMITS = ("legion", "limits", "--id", "claude-a", "--json")
@@ -83,7 +86,7 @@ def commands(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Commands:
 
 @pytest.fixture
 def watch(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    monkeypatch.syspath_prepend(str(REPO / "plugins/legion/skills/legion-narrator"))
+    monkeypatch.syspath_prepend(str(SKILL))
     return importlib.import_module("watch")
 
 
@@ -105,6 +108,29 @@ def settle(watcher: Any, seconds: int, *, slow: str = "") -> None:
 
 def read(repo: Path) -> dict:
     return json.loads((repo / ".legion/temp/narrator/data.json").read_text(encoding="utf-8"))
+
+
+def test_watch_lock_is_exclusive_until_released(tmp_path: Path, watch: ModuleType) -> None:
+    with watch.watch_lock(tmp_path), pytest.raises(SystemExit, match="Another Narrator is already watching"), watch.watch_lock(tmp_path):
+        pytest.fail("A second watcher acquired the lock")
+    with watch.watch_lock(tmp_path):
+        assert (tmp_path / ".legion/temp/narrator/watch.lock").is_file()
+
+
+@pytest.mark.integration
+def test_second_watcher_exits_before_binding_or_publishing(tmp_path: Path, watch: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+    data = tmp_path / ".legion/temp/narrator/data.json"
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with watch.watch_lock(tmp_path), socket.socket() as listener:
+        data.write_bytes(b'{"active":true}')
+        listener.bind(("127.0.0.1", 0))
+        listener.listen()
+        port = listener.getsockname()[1]
+        result = subprocess.run([sys.executable, SKILL / "watch.py", "--port", str(port)], cwd=tmp_path, capture_output=True, text=True, timeout=10, check=False)
+    assert result.returncode != 0
+    assert result.stdout == ""
+    assert result.stderr == f"Another Narrator is already watching {tmp_path.name}. Stop it first, or open its page.\n"
+    assert data.read_bytes() == b'{"active":true}'
 
 
 def test_metrics_publish_during_slow_read(tmp_path: Path, start_watcher: Callable, commands: Commands) -> None:
