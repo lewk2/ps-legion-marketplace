@@ -389,8 +389,9 @@ def test_models_uses_fresh_settings_after_discovery(tmp_path: Path, monkeypatch:
 
 def test_copilot_cleanup_survives_a_file_that_another_launch_just_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     gone = tmp_path / "copilot-providers-100-00000000-0000-0000-0000-000000000001.json"
-    monkeypatch.setattr(Path, "glob", lambda _self, _pattern: [gone])
-    copilot.cleanup(tmp_path, now=150)
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "glob", lambda _self, _pattern: [gone])
+        copilot.cleanup(tmp_path, now=150)
 
 
 def test_tool_with_foundry_descriptor_but_no_recipe_is_refused_in_one_line_before_az(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

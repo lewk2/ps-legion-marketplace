@@ -4,7 +4,6 @@ import runpy
 import subprocess
 import sys
 import threading
-import time
 from _thread import interrupt_main
 from contextlib import redirect_stdout
 from http.client import HTTPConnection
@@ -16,6 +15,7 @@ import psutil
 import pytest
 from conftest import REPO, Fence
 from test_watch import Commands
+from waiting import eventually
 
 SKILL = REPO / "plugins/legion/skills/legion-narrator"
 
@@ -43,14 +43,18 @@ def test_watcher_binds_loopback_publishes_and_stops(tmp_path: Path, monkeypatch:
     child = ctx.Process(target=start_watcher, args=(tmp_path, stop))
     child.start()
     try:
-        deadline = time.monotonic() + 15
-        while time.monotonic() < deadline and child.is_alive():
+
+        def live_snapshot() -> dict | None:
+            assert child.is_alive(), "Watcher stopped before publishing the live stage"
             path = folder / "data.json"
-            if path.exists() and (data := json.loads(path.read_text(encoding="utf-8")))["work"]["stage"] == "Tasks":
-                break
-            time.sleep(0.05)
-        else:
-            pytest.fail("Watcher did not publish the live stage")
+            if path.exists():
+                data = json.loads(path.read_text(encoding="utf-8"))
+                if data["work"]["stage"] == "Tasks":
+                    return data
+            return None
+
+        data = eventually(live_snapshot, "watcher to publish the live stage", timeout=15)
+        assert data is not None
         assert data["mode"] == "metrics-only"
         assert data["sourceHealth"]["narrator"]["state"] == "idle"
         assert data["identity"]["guardian"] == "guardian-a"
