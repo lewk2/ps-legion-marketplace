@@ -1,4 +1,5 @@
 import json
+import subprocess
 import sys
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -17,6 +18,8 @@ from legion.services.accounts import _accounts
 from legion.services.accounts._launchers import LauncherError
 from legion.core import _settings_io
 from legion.core._home import settings_path
+from legion.core._settings_models import resolve_worker
+from legion.services.limits import _pool
 
 
 class World:
@@ -105,6 +108,66 @@ def test_local_signin_opens_the_existing_profile_and_prints_a_retry(world: World
     output = capfd.readouterr()
     assert f"var={world.folder('codex-a')}" in output.out
     assert f"Retry: legion --home '{world.home}' account signin codex-a" in output.err
+    assert world.settings_bytes() == before
+
+
+@pytest.mark.integration
+def test_copilot_signin_uses_the_account_environment(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert add(world, "copilot-a", "copilot") == 0
+    for name in ("GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN", "GH_CONFIG_DIR", "COPILOT_HOME"):
+        monkeypatch.setenv(name, "inherited fixture")
+    real_popen = subprocess.Popen
+    seen = []
+
+    def popen(*args: Any, **kwargs: Any) -> Any:
+        env = kwargs.get("env")
+        if env and env.get("COPILOT_HOME") == str(world.folder("copilot-a")):
+            seen.append(True)
+            assert all(name not in env for name in ("GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN"))
+            gh_config = Path(env["GH_CONFIG_DIR"])
+            assert gh_config.is_dir()
+            assert not list(gh_config.iterdir())
+        return real_popen(*args, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", popen)
+    assert account(world, "signin", "copilot-a") == 3
+    assert seen == [True]
+
+
+@pytest.mark.integration
+def test_account_signin_clears_the_pool_and_removal_clears_the_identity_pin(world: World) -> None:
+    assert add(world, "copilot-a", "copilot") == 0
+    settings = _settings_io.load(world.home)
+    [agent] = settings.agents
+    worker = resolve_worker(settings, agent.worker)
+    identity = ("github.com", "sample-user")
+    assert _pool.enroll_identity(world.home, agent, worker, identity)
+    _pool.remember(world.home, agent, worker, list(identity), plan=None)
+    storage = world.home / ".legion/temp/limits"
+    [pin] = (storage / "identity").iterdir()
+    [pool] = (storage / "pool").iterdir()
+    record = pin.read_bytes()
+    assert record == pool.read_bytes()
+
+    assert account(world, "signin", agent.id) == 3
+    assert not pool.exists()
+    assert pin.read_bytes() == record
+    assert account(world, "remove", agent.id) == 0
+    assert not pin.exists()
+
+
+def test_copilot_account_removal_keeps_the_binding_if_the_pin_cannot_be_deleted(world: World) -> None:
+    assert add(world, "copilot-a", "copilot") == 0
+    settings = _settings_io.load(world.home)
+    [agent] = settings.agents
+    worker = resolve_worker(settings, agent.worker)
+    assert _pool.enroll_identity(world.home, agent, worker, ("github.com", "sample-user"))
+    [pin] = (world.home / ".legion/temp/limits/identity").iterdir()
+    pin.unlink()
+    pin.mkdir()
+    before = world.settings_bytes()
+
+    assert account(world, "remove", agent.id) == 1
     assert world.settings_bytes() == before
 
 

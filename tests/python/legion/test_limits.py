@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from app_fakes import make_link
 from cli_runner import run
 from conftest import REPO
 from launcher_fakes import LIMITS_FAKE_CLI, write_executable
@@ -28,7 +29,8 @@ from legion.core._home import (
     same_path,
 )
 from legion.core._process import process_started_at
-from legion.core._settings_models import Agent, ResolvedWorker
+from legion.core._settings_io import load
+from legion.core._settings_models import Agent, ResolvedWorker, resolve_worker
 from legion.services.channels import _overseer
 from legion.services import limits as limit_service
 from legion.services.accounts._account_command import account_command
@@ -42,12 +44,16 @@ from legion.services.limits.limit_probes import (
 )
 from legion.services.limits import (
     AccountLimits,
+    CopilotLogin,
     account_limits,
     bars_lines,
     check_account,
+    check_copilot_login,
+    copilot_login_refusal,
     limits,
     report_lines,
 )
+from legion.services.limits._pool import enroll_identity
 from legion.services.limits._backoff import retry_deadline, save_retry_deadline
 from legion.services.limits._models import LimitSnapshot
 from waiting import eventually
@@ -1321,6 +1327,99 @@ def test_copilot_pool_matches_login_and_distinguishes_host(bench: Bench) -> None
         auth = {"result": {"isAuthenticated": True, "authType": "oauth", "login": "SAMPLE-USER", "host": host}}
         bench.metadata("copilot", {**replies, "auth.getStatus": auth})
         assert limits(bench.home, ["copilot-mate"])[0].pool == expected
+
+
+def test_copilot_login_compares_only_the_enrolled_identity(bench: Bench) -> None:
+    write_settings(bench.home, [ACCOUNTS[2]])
+    settings = load(bench.home)
+    [agent] = settings.agents
+    worker = resolve_worker(settings, agent.worker)
+    identity = ("github.com", "sample-user")
+    save_retry_deadline(bench.home, agent, time.time() + 60)
+    retry_at = retry_deadline(bench.home, agent)
+    assert retry_at is not None
+    before = time.monotonic()
+
+    def login(deadline: float) -> tuple[str, str]:
+        assert before + 30 <= deadline <= time.monotonic() + 30
+        return identity
+
+    assert check_copilot_login(bench.home, agent, worker, login) == "no pin"
+    assert check_copilot_login(bench.home, agent, worker, lambda _: None) == "signed out"
+    assert enroll_identity(bench.home, agent, worker, identity)
+    assert check_copilot_login(bench.home, agent, worker, login) == "pinned"
+    for other in [("github.example.test", identity[1]), (identity[0], "other-user")]:
+        assert check_copilot_login(bench.home, agent, worker, lambda _, other=other: other) == "other identity"
+
+    def failed(_: float) -> tuple[str, str]:
+        raise ThrottledError(time.time() + 120)
+
+    assert check_copilot_login(bench.home, agent, worker, failed) == "failed"
+    assert retry_deadline(bench.home, agent) == retry_at
+    storage = bench.home / ".legion/temp/limits"
+    [pin] = (storage / "identity").iterdir()
+    key_path = storage / "pool-key"
+    key = key_path.read_bytes()
+    assert len(key) == 32
+    assert pin.read_bytes() == hmac.digest(key, json.dumps(["copilot", *identity]).encode("ascii"), "sha256").hex()[:16].encode("ascii")
+    assert not (storage / "pool").exists()
+
+    replacement = ("github.com", "other-user")
+    assert enroll_identity(bench.home, agent, worker, replacement)
+    assert key_path.read_bytes() == key
+    assert check_copilot_login(bench.home, agent, worker, login) == "other identity"
+    assert check_copilot_login(bench.home, agent, worker, lambda _: replacement) == "pinned"
+    pin.write_bytes(b"invalid fingerprint")
+    assert check_copilot_login(bench.home, agent, worker, lambda _: replacement) == "failed"
+    assert not enroll_identity(bench.home, agent, worker, None)
+    assert not pin.exists()
+    assert check_copilot_login(bench.home, agent, worker, login) == "no pin"
+
+
+def test_enrolling_copilot_identity_reports_a_malformed_pool_key(bench: Bench) -> None:
+    write_settings(bench.home, [ACCOUNTS[2]])
+    settings = load(bench.home)
+    [agent] = settings.agents
+    worker = resolve_worker(settings, agent.worker)
+    storage = bench.home / ".legion/temp/limits"
+    storage.mkdir(parents=True)
+    key_path = storage / "pool-key"
+    key_path.touch()
+
+    with pytest.raises(ValueError, match=r"the quota pool key is malformed \(limits/pool-key must contain 32 bytes\)"):
+        enroll_identity(bench.home, agent, worker, ("github.com", "sample-user"))
+
+    assert key_path.stat().st_size == 0
+    assert not (storage / "identity").exists()
+
+
+def test_enrolling_copilot_identity_refuses_a_linked_pool_key(bench: Bench) -> None:
+    write_settings(bench.home, [ACCOUNTS[2]])
+    settings = load(bench.home)
+    [agent] = settings.agents
+    worker = resolve_worker(settings, agent.worker)
+    storage = bench.home / ".legion/temp/limits"
+    target = bench.home / "outside-limits"
+    target.mkdir()
+    make_link(storage / "pool-key", target)
+
+    assert not enroll_identity(bench.home, agent, worker, ("github.com", "sample-user"))
+    assert not (storage / "identity").exists()
+    assert list(target.iterdir()) == []
+
+
+@pytest.mark.parametrize(
+    ("result", "description"),
+    [
+        ("pinned", None),
+        ("no pin", "account copilot-a has no verified Copilot sign-in"),
+        ("signed out", "account copilot-a is signed out of Copilot"),
+        ("other identity", "account copilot-a is signed in to Copilot as a different identity"),
+        ("failed", "could not verify Copilot sign-in for account copilot-a"),
+    ],
+)
+def test_copilot_login_refusals(result: CopilotLogin, description: str | None) -> None:
+    assert copilot_login_refusal("copilot-a", result) == (f"{description}; run legion account signin copilot-a" if description else None)
 
 
 @pytest.mark.integration

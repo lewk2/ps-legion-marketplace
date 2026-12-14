@@ -3,6 +3,10 @@
 import json
 import re
 import subprocess
+import sys
+import tempfile
+import time
+from collections.abc import Callable
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import cast
@@ -12,10 +16,12 @@ from legion.core._generated import owner_shell_literal
 from legion.core._run import display_command
 from legion.core._settings_models import (
     PersonalisationSettings,
+    ResolvedWorker,
     Worker,
     WorkerSystem,
     resolve_worker,
 )
+from legion.core._skill_limits import PROBE_SECONDS, load_limits
 from legion.services.workers import (
     ADMIN_REFUSAL,
     UNENROLLED,
@@ -33,7 +39,7 @@ PROTOCOL = str(_exchange_archive.EXCHANGE_PROTOCOL)
 STEP_SECONDS = 30
 # Account provisioning: the worker allows 180 s per plugin command and one cold install runs several, so the host waits for the whole.
 PROVISION_SECONDS = 900
-TOOL_NAMES = {"claude": "Claude Code", "codex": "Codex"}
+TOOL_NAMES = {"claude": "Claude Code", "codex": "Codex", "copilot": "Copilot CLI"}
 DISPATCH_PAUSE_NOTICE = "New dispatches on this machine pause during worker preparation."
 PREPARATION_NOTICES = [
     "Worker preparation requires a standard SSH user. Any installs go into that user's home without elevation.",
@@ -53,7 +59,7 @@ _REFUSALS = {
 }
 _PROTOCOL_REFUSAL = re.compile(r"exchange protocol [0-9]{1,9} expected, worker speaks ([0-9]{1,9}); update Legion on the side that is older\.")
 VERSION = re.compile(r"[0-9]{1,9}(?:\.[0-9]{1,9}){1,4}(?:-[a-zA-Z0-9.-]{1,40})?")
-_PROGRAM_MISSING = re.compile(r"the (claude|codex) program is not installed on this worker")
+_PROGRAM_MISSING = re.compile(r"the (" + "|".join(_exchange_archive.EXCHANGE_TOOLS) + r") program is not installed on this worker")
 
 
 class WorkerConnectionError(WorkerError):
@@ -100,7 +106,12 @@ def read_hello(output: bytes) -> dict[str, object] | None:
         if not isinstance(answer, dict) or not {"protocol", "os", "root", "identity"} <= answer.keys():
             continue
         programs = answer.get("programs")
-        if isinstance(answer.get("version"), str) and isinstance(programs, dict) and programs.keys() == {"claude", "codex", "git"} and all(type(value) is bool for value in programs.values()):
+        if (
+            isinstance(answer.get("version"), str)
+            and isinstance(programs, dict)
+            and programs.keys() == {*_exchange_archive.EXCHANGE_TOOLS, "git"}
+            and all(type(value) is bool for value in programs.values())
+        ):
             return answer
     return None
 
@@ -160,7 +171,7 @@ def with_versions(worker: str, system: WorkerSystem, hello: Hello) -> Hello:
     if hello.protocol != int(PROTOCOL):
         return hello
     versions = ask_json(worker, system, "versions", hello.identity or UNENROLLED, step="checking tool versions on the worker")
-    return replace(hello, versions={name: value for name, value in versions.items() if name in ("claude", "codex") and isinstance(value, str) and VERSION.fullmatch(value)})
+    return replace(hello, versions={name: value for name, value in versions.items() if name in _exchange_archive.EXCHANGE_TOOLS and isinstance(value, str) and VERSION.fullmatch(value)})
 
 
 def _hello_identity(worker: str, system: WorkerSystem, hello: dict[str, object], invalid_identity: str) -> str | None:
@@ -197,6 +208,17 @@ def signin_command(home: Path, account: str) -> str:
     return command + " " + display_command(["account", "signin", account])
 
 
+def probe_copilot_login(worker: ResolvedWorker, account: str, deadline: float, *, stop_requested: Callable[[], bool] | None = None) -> tuple[str, str] | None:
+    if worker.alias is None or worker.identity is None:
+        raise OSError("worker unreachable")
+    try:
+        call = connect(worker.alias, worker.system, "probe", PROTOCOL, worker.identity, account, deadline=deadline)
+    except WorkerError:
+        raise OSError("worker unreachable") from None
+    with tempfile.TemporaryDirectory(prefix="legion-limits-") as folder:
+        return load_limits("copilot").check_login_stdio(call.command, call.environment, Path(folder), deadline, stop_requested=stop_requested)
+
+
 def signin(home: Path, account: str) -> int:
     settings = _settings_io.load(home)
     agent = next((candidate for candidate in settings.agents if candidate.id == account), None)
@@ -208,12 +230,28 @@ def signin(home: Path, account: str) -> int:
     alias, identity = binding.alias, binding.identity
     if alias is None or identity is None:
         raise WorkerError(f"account {account} runs in a local container.")
+    if agent.tool == "copilot" and not sys.stdin.isatty():
+        raise WorkerError(f"Run {signin_command(home, account)} in your own terminal to answer Copilot's storage prompt.")
     # The identity is checked here and again by the worker's own verb, before the account's program opens.
     state = ask_json(alias, binding.system, "account", identity, account, step="checking the worker account")
     if state.get("state") != "ok" or state.get("tool") != agent.tool:
         raise WorkerError(f"account {account} on {alias} is not ready; run legion account add {agent.tool} {account} --remote {alias}.")
     call = connect(alias, binding.system, "signin", PROTOCOL, identity, account, interactive=True)
     code = subprocess.run(call.command, env=call.environment, check=False).returncode
+    if code == 0 and agent.tool == "copilot":
+        # Limits depends on account commands, which themselves import worker setup.
+        from legion.services.limits import copilot_login_refusal  # noqa: PLC0415
+        from legion.services.limits._pool import enroll_identity  # noqa: PLC0415
+        from legion.services.limits.limit_probes import ProbeError  # noqa: PLC0415
+
+        try:
+            deadline = time.monotonic() + PROBE_SECONDS
+            login = probe_copilot_login(binding, account, deadline)
+        except (ProbeError, OSError, subprocess.TimeoutExpired):
+            raise WorkerError(copilot_login_refusal(account, "failed")) from None
+        if not enroll_identity(home, agent, binding, login):
+            reason = copilot_login_refusal(account, "signed out" if login is None else "failed")
+            raise WorkerError(reason)
     if code:
         print(f"Retry: {signin_command(home, account)}")
     else:

@@ -191,7 +191,11 @@ def test_bounded_probe_stops_excess_output() -> None:
 
 @pytest.mark.parametrize(
     ("tool", "output", "version"),
-    [("claude", "2.1.89 (Claude Code)\n", "2.1.89"), ("codex", "codex-cli 0.175.0-alpha.2\n", "0.175.0-alpha.2")],
+    [
+        ("claude", "2.1.89 (Claude Code)\n", "2.1.89"),
+        ("codex", "codex-cli 0.175.0-alpha.2\n", "0.175.0-alpha.2"),
+        ("copilot", "GitHub Copilot CLI 1.0.125.\nRun 'copilot update' to check for updates.\n", "1.0.125"),
+    ],
 )
 def test_exact_native_version_is_cached_until_binary_changes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str, output: str, version: str) -> None:
     program = tmp_path / (tool + (".exe" if os.name == "nt" else ""))
@@ -204,11 +208,14 @@ def test_exact_native_version_is_cached_until_binary_changes(tmp_path: Path, mon
 
     def run(command: str, args: list[str], timeout: float, env: dict[str, str], cwd: Path, *, stdout_limit: int) -> RunResult:
         assert Path(command) == program
-        assert args == ["--version"]
+        assert args == (["--no-auto-update", "--version"] if tool == "copilot" else ["--version"])
         assert 0 < timeout <= 10
         assert 0 < stdout_limit <= 512
         assert Path(env["CODEX_HOME"]) == Path(env["CLAUDE_CONFIG_DIR"]) == cwd
         assert cwd != tmp_path / "real-login"
+        if tool == "copilot":
+            assert Path(env["COPILOT_HOME"]) == Path(env["GH_CONFIG_DIR"]) == cwd
+            assert not list(cwd.iterdir())
         calls.append(command)
         return RunResult(exit_code=0, output=output, error="", timed_out=False)
 
@@ -252,3 +259,41 @@ def test_present_broken_tool_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(_tool_version, "run_command", lambda *_args, **_kwargs: RunResult(exit_code=code, output=output, error="private", timed_out=timed_out))
     with pytest.raises(SecurityError, match=r"^Could not read the installed codex version; check its local installation\.$"):
         _tool_version.host_tool_version("codex")
+
+
+@pytest.mark.parametrize(
+    ("banner", "refusal"),
+    [
+        ("", "cannot read the Copilot CLI version on local; check the installation and dispatch again"),
+        ("GitHub Copilot CLI 1.0.124.", "Copilot CLI 1.0.124 is older than 1.0.125; update it and dispatch again"),
+        ("GitHub Copilot CLI 1.0.125-2.", "Copilot CLI 1.0.125-2 is older than 1.0.125; update it and dispatch again"),
+        ("GitHub Copilot CLI 1.0.125.", None),
+        ("GitHub Copilot CLI 1.0.126.", None),
+    ],
+)
+def test_local_copilot_version_requirement(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, banner: str, refusal: str | None) -> None:
+    program = tmp_path / "copilot"
+    program.touch()
+    monkeypatch.setattr(_tool_version, "run_command", lambda *_args, **_kwargs: RunResult(exit_code=0, output=banner, error="", timed_out=False))
+    if refusal is None:
+        _tool_version.require_local_copilot_version(program)
+    else:
+        with pytest.raises(SecurityError, match=f"^{re.escape(refusal)}$"):
+            _tool_version.require_local_copilot_version(program)
+
+
+@pytest.mark.parametrize(
+    ("version", "refusal"),
+    [
+        (None, "cannot read the Copilot CLI version on container; check the installation and dispatch again"),
+        ("not a version", "cannot read the Copilot CLI version on container; check the installation and dispatch again"),
+        ("1.0.124", "Copilot CLI 1.0.124 is older than 1.0.125; update it and dispatch again"),
+        ("1.0.125", None),
+    ],
+)
+def test_copilot_version_requirement_names_the_placement(version: str | None, refusal: str | None) -> None:
+    if refusal is None:
+        _tool_version.require_copilot_version(version, "container")
+    else:
+        with pytest.raises(SecurityError, match=f"^{re.escape(refusal)}$"):
+            _tool_version.require_copilot_version(version, "container")

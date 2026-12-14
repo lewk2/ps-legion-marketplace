@@ -330,7 +330,6 @@ def test_project_security_level_is_rejected_by_presence(value: str | bool | None
         (REMOTE_ACCOUNT | {"worker": "container:analysis"}, "agents.0.configDir: Field required"),
         (LOCAL_ACCOUNT | {"worker": "container", "provider": FOUNDRY_PROVIDER}, "agents.0: Value error, an account on a container does not allow provider"),
         (LOCAL_ACCOUNT | {"worker": "container", "command": "wrapper"}, "agents.0: Value error, an account on a container does not allow command"),
-        (LOCAL_ACCOUNT | {"worker": "container", "tool": "copilot"}, "agents.0: Value error, tool 'copilot' does not run in a container"),
     ],
 )
 def test_account_folder_rules_follow_the_worker(account: dict[str, JsonValue], expected: str) -> None:

@@ -17,6 +17,7 @@ from legion.core._settings_models import (
     ProjectSettings,
     ToolDescriptor,
     UnknownWorkerError,
+    copilot_ssh_refusal,
     resolve_worker,
 )
 from legion.core._text import decode_text
@@ -70,12 +71,14 @@ def _reference_issues(settings: PersonalisationSettings, tools: list[ToolDescrip
         if agent.tool not in tool_ids:
             issues.append(f"agents: unknown tool '{agent.tool}'")
         try:
-            destination = resolve_worker(settings, agent.worker).kind
+            worker = resolve_worker(settings, agent.worker)
         except UnknownWorkerError as error:
             issues.append(f"agents: account '{agent.id}' names {error}")
-            destination = "ssh"
-        if destination == "ssh" and agent.tool not in REMOTE_TOOLS:
-            issues.append(f"agents: account '{agent.id}' cannot run on a worker; tool '{agent.tool}' runs on this machine only")
+        else:
+            if worker.kind == "ssh" and agent.tool not in REMOTE_TOOLS:
+                issues.append(f"agents: account '{agent.id}' cannot run on a worker; tool '{agent.tool}' runs on this machine only")
+            elif worker.kind == "ssh" and (reason := copilot_ssh_refusal(agent.tool, worker.system)):
+                issues.append(f"agents: account '{agent.id}': {reason}")
         ids.append(agent.id)
     channel_ids: list[str] = []
     owners: dict[tuple[str, str], Channel] = {}

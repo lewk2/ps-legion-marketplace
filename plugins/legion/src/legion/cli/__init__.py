@@ -16,6 +16,7 @@ from typing import (
 import click
 
 from legion.core import _home, _plugin
+from legion.core._exchange_archive import EXCHANGE_TOOLS
 from legion.core._plugin import DEFAULT_SOURCE
 
 if TYPE_CHECKING:
@@ -831,7 +832,7 @@ def remote() -> None:
 
 @remote.command("deploy", help="Prepare or update an SSH worker")
 @click.argument("alias")
-@click.option("--tool", type=click.Choice(["claude", "codex"]), multiple=True)
+@click.option("--tool", type=click.Choice(EXCHANGE_TOOLS), multiple=True)
 @click.option("--ref", type=click.Choice(["release", "main"]), default="release")
 @click.option("--yes", is_flag=True, help="Apply the worker deployment plan.")
 @click.option("--approval", hidden=True, help="Apply a specific preview.")
@@ -1199,7 +1200,7 @@ def remote_command(context: click.Context, words: tuple[str, ...]) -> None:
 
 
 @main.command("_worker-apply", hidden=True)
-@click.argument("tools", nargs=-1, type=click.Choice(["claude", "codex"]))
+@click.argument("tools", nargs=-1, type=click.Choice(EXCHANGE_TOOLS))
 @click.option("--ref", type=click.Choice(["main"]), default=None)
 @click.pass_context
 def worker_apply_command(context: click.Context, tools: tuple[str, ...], ref: str | None) -> None:

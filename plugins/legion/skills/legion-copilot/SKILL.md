@@ -12,7 +12,7 @@ Follow [owner notes](../legion-personalisation/references/fields.md) before choo
 Use this tool skill for Copilot CLI operations only. Load `legion-personalisation` and its notes first. Pass a model only as the overseer's [model tiers](../legion-overseer/references/task-loop.md#model-tiers) allow. Respect any paid-account approval in notes. The overseer owns account and task selection and the handoff. Speak to the owner in plain words; show commands only when asked or when they must run them themselves.
 
 - Legion applies the member settings when it dispatches work. Keep interactive sessions separate. See [run.md](references/run.md) for waiting and collecting results.
-- Copilot members use local accounts and the owner's host rights. Follow the [member safeguards](../legion-member/SKILL.md#host-safety).
+- Copilot members use the owner's host rights on local accounts or a dedicated profile in a container. Follow the [member safeguards](../legion-member/SKILL.md#host-safety).
 - A dispatched review relies on the read-only brief plus the before and after snapshot checks (the recorded `checkout:` result and the overseer's live checks); per-reviewer write denials come later with Sentinel mode. Never let a review modify the frozen checkout.
 - Resume only on the same account and folder. Never read credentials.
 - Use the [dispatch checklist](../legion-overseer/references/task-loop.md#dispatch-checklist) for limits and routing.

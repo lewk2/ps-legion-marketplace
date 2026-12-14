@@ -275,7 +275,7 @@ Run `legion help` for the full list.
 | `legion account add <tool> <id> --provider foundry --endpoint <url> --deployment <name> --default <name> [--yes]` | Plan and ask before creating a Foundry account. Use `--list` for read-only discovery. |
 | `legion account models --id <id> [--deployment <name> --default <name>] [--alias <a>=<b>] [--standard] [--list]` | Show or change a Foundry account's deployments |
 | `legion account rename <id> <new-id>` | Rename an account and keep its folder. |
-| `legion account remove <id> [--forget]` | Remove an account and keep its folder. `--forget` drops the record of an account on a worker that cannot be reached. |
+| `legion account remove <id> [--forget]` | Remove an account and keep its folder. Removal clears remembered quota pool membership and any saved Copilot identity pin when the binding is known. `--forget` drops the record of an account on a worker that cannot be reached. |
 
 #### Run an account's tool directly
 
@@ -284,6 +284,7 @@ Run `legion help` for the full list.
 - Without arguments after `--`, it starts the tool interactively in the current folder. Resume the session of a Foundry-backed Copilot account this way.
 - Only accounts on this machine run. An SSH or container account is refused with a message naming where it runs, and nothing starts.
 - A missing CLI stops with the `legion tool install` hint; an unknown id exits 1.
+- Copilot launches and sign-in use the selected account's folder. Legion removes inherited `COPILOT_`, `GH_` and `GITHUB_` variables and gives GitHub CLI an empty configuration folder.
 
 ```text
 legion run --account claude-a --
@@ -299,7 +300,7 @@ A plugin added this way belongs to that account only. `legion update` updates on
 
 | Command | What it does |
 | --- | --- |
-| `legion remote deploy <alias> [--tool claude\|codex] [--ref main] [--yes]` | Preview and prepare or update an SSH worker. |
+| `legion remote deploy <alias> [--tool claude\|codex\|copilot]... [--ref main] [--yes]` | Preview and prepare or update an SSH worker after approval. Repeat `--tool` once per tool. |
 | `legion remote remove <alias>` | Forget the enrollment after removing its accounts. |
 | `legion container lock <name> [--build-secret NAME]... [--runtime-secret NAME]...` | Approve a [named container base](#named-container-base) in an interactive owner terminal. |
 | `legion container info [<name>]` | Inspect sources, approval, local images per tool and matching accounts. |
@@ -339,11 +340,15 @@ A bare `legion` offers to set up Private orchestration when the repository needs
 
 A bare launch connects the Guardian’s last selected channel when the tool supports it, otherwise its first supported binding in settings order. `--channel` confirms an owned, supported channel. `--no-channel` selects console-only for this launch. [Launcher defaults](../plugins/legion/skills/legion-personalisation/references/launcher.md)
 
+Legion uses the naming options declared by each CLI skill. Claude receives the name on start and resume, and Copilot receives it on start. The name uses the Guardian ID and repository folder, for example `my-guardian · my-project`. Copilot keeps the saved session's name on resume. Codex has no launch option to set a session name.
+
 The launcher prints a size warning when the overseer's context pack exceeds 48 KiB. It shows the sizes of your contributions and keeps the full text. At startup it removes context folders whose launch receipts are gone.
 
 The [launcher guide](../plugins/legion/skills/legion-personalisation/references/launcher.md) covers saved launches, account selection and how the Guardian’s channel connects.
 
 #### Member dispatches
+
+Local Copilot members require Copilot CLI 1.0.125 or later. Legion checks the selected executable before reserving the run. If the stock CLI is missing, Legion shows how to install it. If Legion reports an unreadable version, check the installation. If it reports an older version, update the CLI before dispatching again.
 
 | Command | What it does |
 | --- | --- |
@@ -583,7 +588,9 @@ sequenceDiagram
 
 1. Supply a clean, attached linked worktree for a build. For a fresh review, give the commit and omit the worktree to let Legion prepare a clean, detached checkout. Put its brief and report in the repository's `.legion/temp/`. You can supply a clean, detached worktree if you need to manage it yourself. Legion captures the target and reserves the worktree and outputs. Local admission refuses a leftover run folder or a link in its path below the Legion home.
 2. Legion starts a detached runner and returns a receipt. The live account check runs after the runner claims the reservation. For Contained, the runner starts and inspects the fresh container before using it to probe the account or stage inputs. A failed inspection prevents member execution.
-3. After the capacity check, the runner stages the admitted commit, brief and inbox in a fresh checkout. The brief starts with a fixed member pack, the same for every placement, with no owner notes or host paths. Builds use the admitted target's Git author name and email. The checkout path derives from the host worktree so folder-based sessions can reopen there. The runner attempts member start once and monitors the heartbeat.
+3. After the capacity check, the runner stages the admitted commit, brief and inbox in a fresh checkout. The brief starts with a fixed member pack, the same for every placement, with no owner notes or host paths. Builds use the admitted target's Git author name and email. The checkout path derives from the host worktree so folder-based sessions can reopen there. A Copilot member also gets its run folder granted with `--add-dir`, so it can read the brief and inbox and write `out/` without a prompt. The runner attempts member start once and monitors the heartbeat.
+
+Legion assigns a new session ID to each fresh local Copilot dispatch. To resume, use the earlier dispatch ID on the same account and worktree. Legion checks the account's session folder before starting the member and reopens that exact session. If the folder is missing, start a fresh dispatch.
 
 #### Collection and import
 
@@ -593,13 +600,13 @@ Local results come from files on the host. For Contained, Legion confirms the co
 - **Builds.** Only a successful build with a result bundle can advance the clean admitted worktree on its original branch and commit. Legion verifies that the proposed tip descends from the admitted commit and checks changed paths. A retry can reuse a clean target already at the verified tip. A stop observed before the checkout write or a terminal limit hit prevents import. Dirty targets are refused with the dirty paths listed.
 - **Failed or stopped builds.** When the build sealed commits, collection saves them beside the report as `<report>.<id>.unimported.bundle` (`<id>` is the dispatch ID) and leaves the target branch at its existing commit. `legion wait` prints the saved path on a separate `bundle:` line. The bundle comes from a failed member, so treat it as unchecked data. Open it in a throwaway clone that has the admitted commit, check it there with `git bundle verify "<bundle-path>"`, list its full refs with `git bundle list-heads "<bundle-path>"`, fetch each listed ref into a ref of its own and read `git log <admitted-commit>..<that-ref>` and the diff, and bring changes over only after that review, never into your working repository directly.
 - **Other branches.** After a successful import, every other local branch the member committed on is stored as `refs/legion/kept/<dispatch-id>/<branch>`, never checked out. Collection prints one `kept: <ref> <commit>` line for each as it stores the ref: in the run log when the runner collects, on the terminal for a manual `legion collect`.
-- **Settlement.** Worktree and output reservations last until settlement or owner-approved abandonment. Normal collection retains a valid tool session ID when available. Late collection leaves the session unavailable for resume. On Windows, collection can remove read-only directories left in the private run folder. Retry pending cleanup with `collect`.
+- **Settlement.** Worktree and output reservations last until settlement or owner-approved abandonment. Normal collection retains a valid tool session ID when available. For local Copilot, it retains the ID only after successful settlement, with no quota hit or stop and with any build import complete. Late collection leaves the session unavailable for resume. On Windows, collection can remove read-only directories left in the private run folder. Retry pending cleanup with `collect`.
 
 Use `progress`, `wait`, `collect` and `dispatch-close` across all placements. The MCP name for close is `dispatch_close`. The exit codes for `wait` are 0 done, 1 failed, 2 unknown ID or usage error, 3 stopped, 4 lost and 5 pending or overdue.
 
 ### Member placement
 
-Choose placement per account. A repository can use all three. Only local accounts can lead overseers or own channels. Copilot, Foundry and custom programs require local placement.
+Choose placement per account. A repository can use all three. Only local accounts can lead overseers or own channels. Foundry and custom programs use local placement. Copilot members use local or container placement.
 
 ```mermaid
 flowchart TD
@@ -623,14 +630,16 @@ Owner placement rules (for example "all Windows testing goes to this worker") ar
 
 1. Put `docker` and `devcontainer` on PATH. Select a local engine via `DOCKER_HOST` or the Docker context, using a Unix socket or named pipe on this machine. Legion uses that endpoint for every call. It supplies its own Dev Container definition and ignores the repository's configuration.
 2. If the Dev Container CLI is missing, the account-add plan can install it with npm after approval. If npm is also missing, install Node.js and put npm on PATH, then retry. Complete any Docker steps shown in the plan. Native Linux requires a UID 1000 login owning its writable dedicated folder and an engine without user namespace remapping.
-3. Use a dedicated Claude Code or Codex subscription. For the packaged image run `legion account add <tool> --container default`. Run the printed `legion account signin <id>` yourself from any directory. Sign-in always uses the default image and saves the file-backed login (`.credentials.json` or `auth.json`) in the dedicated folder mounted at `/member/account`. Retry sign-in directly if it fails.
+3. Use a dedicated Claude Code, Codex or Copilot subscription. For the packaged image run `legion account add <tool> --container default`. Run the printed `legion account signin <id>` yourself from any directory. Sign-in uses the default image and the dedicated folder mounted at `/member/account`. For Copilot, run sign-in in your own terminal and answer the device-code login's storage prompt. Sign-in succeeds when a fresh container can verify the saved login.
 4. For Codex, sign-in writes `cli_auth_credentials_store = "file"` in a missing or empty `config.toml`. If Legion reports that an existing profile lacks that exact top-level value, set it above the first table header in the file Legion names, then retry. Approve any named environment in each dispatch repository. [Named container base](#named-container-base)
 
-Legion checks the login file exists without opening it. It refuses links along the profile path and overlaps with the host checkout, worktree, Git directories, protected home data or other accounts. The account folder is the sole host mount. Concurrent runs on separate targets use separate containers but share that folder and can reach the public network.
+Legion checks for Claude and Codex login files without opening them. It verifies Copilot's signed-in account before checking quota or staging a dispatch. Status displays `login checked at run` for a Copilot container account. It refuses links along the profile path and overlaps with the host checkout, worktree, Git directories, protected home data or other accounts. The account folder is the sole host mount. Sign-in, the dispatch quota check and the member use the tool's account folder variable to find that mount. Concurrent runs on separate targets use separate containers but share that folder and can reach the public network.
 
 #### Prepare the image and inspect the container
 
 At first sign-in or dispatch, Legion builds the selected tool's Dockerfile over the default or approved base, then its fixed Dockerfile. The tool layer installs the detected host tool's Linux release, or latest if absent on the host. Codex uses the official bundle with command helpers. HTTP 404 falls back to the standalone CLI. Other archive or download errors stop the build.
+
+Copilot container members need CLI 1.0.125 or later. To resume a member, the session folder must still exist in the account mount. See the [Copilot member design](../DESIGN.md#copilot-members).
 
 Legion reuses default bases and verified final images with matching labels and a Legion tag for their exact image ID. After a successful build, it asks Docker to remove older verified final images for the same tool and base family if they have only their Legion tag and no repository digests. Docker can retain images that a running or stopped container still uses.
 
@@ -666,7 +675,7 @@ If your Dockerfile needs a host variable during the build, grant it by name with
 
 - **Runtime grants.** Repeat `--runtime-secret NAME` at lock time. Only names are needed then. Every lock replaces both grant lists. Include every grant you intend to keep. Omitting a flag clears its list.
 - **Reserved names.** Legion refuses granted names already in image `ENV`. Both lists reserve `PROGRAMFILES` in any letter case because Docker receives the host variable on Windows for Buildx discovery.
-- **Dispatch values.** Set each approved runtime variable in the dispatcher's environment. MCP must inherit them. Explicitly empty values are valid. The encoded map must fit in 64 KiB. Legion checks values before reservation and delivers them in memory at member start. Collection after startup needs no values.
+- **Dispatch values.** Set each approved runtime variable in the dispatcher's environment. MCP must inherit them. Explicitly empty values are valid. The encoded map must fit in 64 KiB. Legion checks values before reservation and delivers them in memory at member start. Copilot's member environment drops names beginning with `COPILOT_`, `GH_` or `GITHUB_`. Collection after startup needs no values.
 - **Exposure.** Build code can copy grants into files or logs. Members can read, copy or transmit runtime values. The base supplies binaries and environment variables. Legion checks keys against granted names and warns about potentially sensitive names.
 
 ##### Inspect approval and diagnose a refusal
@@ -717,9 +726,11 @@ Codex uses device authorization and stores its login in the worker profile. Legi
 
 ### Update or retry
 
-Settle open and uncollected runs first. For an abandoned run, delete its folder under `~/.legion/run/remote` on the worker once nothing runs there. Run `legion remote deploy build-box` and approve its plan once. It refreshes Legion and the account plugins and reruns the installers for the tools used by this machine's accounts on the worker. Before it previews, deploy compares this machine's accounts with the worker's own list and stops, naming the account IDs that differ, so add or remove those first. The comparison runs only on a worker already prepared with this Legion protocol and covers only the accounts the worker lists as ready, so a first upgrade from an older protocol and accounts in a mismatched state are not compared. The result shows version changes, a plugin refresh even when the version number is unchanged, and each installer that ran with the version it returned, or reports that the worker is current; when an installer ran, the result names what was refreshed instead. Legion on the main track is compared by version only. Use the same command to prepare a worker ahead of time. The default track is release. Pass `--ref main` for the main track or add `--tool claude` or `--tool codex` to include a tool explicitly. Deploy pauses new dispatches on this machine while it applies.
+Settle open and uncollected runs first. For an abandoned run, delete its folder under `~/.legion/run/remote` on the worker once nothing runs there. Run `legion remote deploy build-box` and approve its plan once. It refreshes Legion and the account plugins and reruns the installers for the tools used by this machine's accounts on the worker. Before it previews, deploy compares this machine's accounts with the worker's own list and stops, naming the account IDs that differ, so add or remove those first. The comparison runs only on a worker already prepared with this Legion protocol and covers only the accounts the worker lists as ready, so a first upgrade from an older protocol and accounts in a mismatched state are not compared. The result shows version changes, a plugin refresh even when the version number is unchanged, and each installer that ran with the version it returned, or reports that the worker is current; when an installer ran, the result names what was refreshed instead. Legion on the main track is compared by version only. Use the same command to prepare a worker ahead of time. The default track is release. Pass `--ref main` for the main track. Add `--tool claude`, `--tool codex` or `--tool copilot` to include an installer explicitly, in any combination and order. Deploy pauses new dispatches on this machine while it applies.
 
-For a worker that reports an older Legion protocol, the approved preparation checks the worker identity before writing to the worker. If the worker reports a newer protocol, update Legion on this machine first.
+For Copilot CLI on Linux or macOS, the worker login needs Node.js 22 or later and npm on its SSH PATH. The global npm install folder must be writable and its `bin` folder must be on PATH. To use Legion's standard `~/.local/bin` location, the owner can run `npm config set prefix "$HOME/.local"` on the worker. If prerequisites are missing, deploy shows the setup hint before enrolling the worker or downloading anything there. On Windows, Legion uses the official MSI to install Copilot CLI under the worker login's local app data without administrator rights. Approve the deploy plan to install the CLI. Legion refuses Copilot account add and dispatch over SSH on Linux, macOS and Windows until it verifies that Copilot saves the login in the account folder and can reopen the exact session across fresh connections.
+
+Normal SSH operations require Legion exchange protocol 5 on both machines. For a worker that reports an older Legion protocol, the approved preparation checks the worker identity before writing to the worker. If the worker reports a newer protocol, update Legion on this machine first.
 
 If SSH reports a connection timeout, check network reachability, the firewall and the SSH service on the worker. For other connection failures, check the `Host` entry in your SSH config and make sure `ssh <alias>` connects without a prompt. If a worker step does not answer in time, run the same command again. If preparation timed out or was interrupted, the worker may still be finishing. Wait a few minutes, then run the same command to get a fresh plan and approve it again. A repeat of an add with no account ID looks for the account already registered on the worker. If its ID is available on this machine, the plan offers to finish the account or record it locally if it is ready. If only sign-in was interrupted, repeat `legion account signin <id>`. If the first task is still awaiting collection, use `legion collect <id>` with the run ID.
 
@@ -734,7 +745,7 @@ A first plugin install on the worker can take several minutes, so adding an acco
 
 #### Remove an account or replace enrollment
 
-When you remove a remote account, settle its runs first, then run `legion account remove <id>`. Its folder stays on the worker. If the worker refuses removal, Legion keeps the host record. If the connection fails or the host key is not trusted, Legion keeps the host record so a repeat can finish the removal once the worker answers. If the worker was never fully prepared (for example after an interrupted deploy), removal asks you to run `legion remote deploy <alias>` first. For a worker that is lost for good, reinstalled, or otherwise refusing, `legion account remove <id> --forget` drops the host record and leaves the account set up on the worker; it still refuses while the account has unsettled runs. To rename a remote account, remove it and add it with the desired ID.
+When you remove a remote account, settle its runs first, then run `legion account remove <id>`. Its folder stays on the worker. Legion clears a saved Copilot identity pin before contacting the worker and stops if the pin cannot be removed. If the worker refuses removal, Legion keeps the host record. If the connection fails or the host key is not trusted, Legion keeps the host record so a repeat can finish the removal once the worker answers. If removal fails during the worker step and Legion keeps the account, its Copilot login check reports `no pin` until you sign in again. If the worker was never fully prepared (for example after an interrupted deploy), removal asks you to run `legion remote deploy <alias>` first. For a worker that is lost for good, reinstalled, or otherwise refusing, `legion account remove <id> --forget` drops the host record and leaves the account set up on the worker; it still refuses while the account has unsettled runs. If the enrollment record is missing, Legion leaves any pin whose binding it cannot determine. To rename a remote account, remove it and add it with the desired ID.
 
 After removing the accounts, run `legion remote remove build-box` to forget the enrollment on this machine. This leaves the worker files and identity in place. Before adding that login again, even from this machine with the same alias, delete `~/.legion/run/remote/identity` on the worker once no Legion host or alias is using it. If an alias reaches a different machine or login, settle its runs and replace the enrollment. Host setup and update skip remote accounts.
 

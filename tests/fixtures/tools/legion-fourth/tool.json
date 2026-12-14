@@ -3,6 +3,8 @@
   "id": "fourth",
   "command": "fourth-cli",
   "configEnv": "FOURTH_HOME",
+  "signinArgs": [],
+  "loginFiles": {},
   "foundry": {
     "deploymentPrefix": "model[1]",
     "aliases": [

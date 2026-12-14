@@ -1,5 +1,6 @@
 import json
 import os
+import re
 import shlex
 import shutil
 import sqlite3
@@ -13,6 +14,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from uuid import UUID
 
 import psutil
 import pytest
@@ -228,6 +230,10 @@ def dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.Fi
         "import hashlib, json, os, stat, subprocess, sys, time\n"
         "from pathlib import Path\n"
         "tool, *args = sys.argv[1:]\n"
+        'if tool == "copilot" and "--version" in args:\n'
+        f"    version_file = Path({str(tmp_path / 'version')!r})\n"
+        '    print(version_file.read_text(encoding="utf-8") if version_file.is_file() else "GitHub Copilot CLI 1.0.125.")\n'
+        "    raise SystemExit(0)\n"
         'if "app-server" in args or "--stdio" in args:\n'
         '    probe = Path(__file__).parent / "probe"\n'
         '    with (probe / "calls").open("a", encoding="utf-8") as log:\n'
@@ -252,6 +258,8 @@ def dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.Fi
         'if (temp / "history").exists():\n'
         '    record["history"] = subprocess.run(["git", "rev-list", "--count", "HEAD"], capture_output=True, text=True).stdout.strip()\n'
         '    record["legion_folder"] = Path(".legion").exists()\n'
+        'if (temp / "read-launch").exists():\n'
+        '    record["launch_plan"] = json.loads((Path.cwd().parent / "launch.json").read_text(encoding="utf-8"))\n'
         'with (temp / "starts").open("a", encoding="utf-8") as starts:\n'
         '    starts.write(json.dumps(record) + "\\n")\n'
         f"sessions = Path({str(tmp_path / 'sessions')!r}) / hashlib.sha256(os.getcwd().encode()).hexdigest()\n"
@@ -259,6 +267,10 @@ def dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.Fi
         "    raise SystemExit(4)\n"
         "sessions.mkdir(parents=True, exist_ok=True)\n"
         f"(sessions / {SESSION!r}).touch()\n"
+        'if tool == "copilot":\n'
+        "    for argument in args:\n"
+        '        if argument.startswith("--session-id="):\n'
+        '            (Path(os.environ["COPILOT_HOME"]) / "session-state" / argument.split("=", 1)[1]).mkdir(parents=True)\n'
         "output = json.dumps(record)\n"
         f'print(json.dumps(dict(type="result", result=output, session_id={SESSION!r})) if tool == "claude" else output, flush=True)\n'
         f'print("session id: {SESSION}", file=sys.stderr, flush=True)\n'
@@ -339,6 +351,36 @@ def send_dispatch(connection: Connection, arguments: dict[str, Any], request: in
     if thread is not None:
         params["_meta"] = {"threadId": thread}
     connection.send("tools/call", params, request)
+
+
+@pytest.mark.parametrize(
+    ("banner", "reason"),
+    [
+        ("unexpected output", "cannot read the Copilot CLI version on local; check the installation and dispatch again"),
+        ("GitHub Copilot CLI 1.0.124.", "Copilot CLI 1.0.124 is older than 1.0.125; update it and dispatch again"),
+    ],
+)
+def test_local_copilot_refuses_before_reservation(dispatch: DispatchBench, tmp_path: Path, banner: str, reason: str) -> None:
+    (tmp_path / "version").write_text(banner, encoding="utf-8")
+    with pytest.raises(DispatchError, match=re.escape(reason)):
+        dispatch.admit("copilot-version", tool="copilot")
+    assert _journal.get(dispatch.home, "copilot-version") is None
+    assert not dispatch.private.exists()
+
+
+def test_local_copilot_missing_stock_cli_keeps_install_hint(dispatch: DispatchBench, monkeypatch: pytest.MonkeyPatch) -> None:
+    settings_path = _home.settings_path(dispatch.home)
+    settings = json.loads(settings_path.read_text(encoding="utf-8"))
+    copilot = next(agent for agent in settings["agents"] if agent["tool"] == "copilot")
+    Path(copilot.pop("command")).unlink()
+    settings_path.write_text(json.dumps(settings), encoding="utf-8")
+    which = shutil.which
+    monkeypatch.setattr(shutil, "which", lambda command, *args, **kwargs: None if command == "copilot" else which(command, *args, **kwargs))
+
+    with pytest.raises(DispatchError, match=r"^copilot is not installed; run legion tool install --tool copilot$"):
+        dispatch.admit("copilot-missing", tool="copilot")
+    assert _journal.get(dispatch.home, "copilot-missing") is None
+    assert not dispatch.private.exists()
 
 
 def close_dispatch(connection: Connection, id: str, request: int, *, thread: str | None = SESSION) -> dict[str, Any]:
@@ -585,6 +627,9 @@ def test_mcp_cancelled_admission_can_be_retried_with_the_same_id(dispatch: Dispa
 
 @pytest.mark.parametrize("tool", ["claude", "codex", "copilot"])
 def test_dispatch_runs_each_tool_and_persists_evidence(dispatch: DispatchBench, tool: str) -> None:
+    member_triggers(dispatch, "read-launch")
+    if tool == "copilot":
+        member_triggers(dispatch, "commit")
     receipt = dispatch.start("first", expected_minutes=15, model="fixture-model", tool=tool)
     assert receipt["id"] == "first"
     assert receipt["tool"] == tool
@@ -592,8 +637,18 @@ def test_dispatch_runs_each_tool_and_persists_evidence(dispatch: DispatchBench, 
     assert receipt["guest_check_pending"]
     result = dispatch.wait("first")
     assert result.returncode == 0, result.stdout
-    assert f"session: {SESSION}" in result.stdout
     record = json.loads((dispatch.temp / "starts").read_text(encoding="utf-8"))
+    launch_plan = record["launch_plan"]
+    keys = {"args", "stdin", "mode", "author"}
+    if tool == "copilot":
+        assert launch_plan.keys() == keys | {"session"}
+        session = launch_plan["session"]
+        assert UUID(session).version == 4
+        assert (dispatch.worktree / "result.txt").read_text(encoding="utf-8") == "member result"
+    else:
+        assert launch_plan.keys() == keys
+        session = SESSION
+    assert f"session: {session}" in result.stdout
     assert Path(record["cwd"]) == dispatch.private / "repo"
     assert record["role"] == "member"
     assert Path(record["task"]) == dispatch.private / "brief.md"
@@ -619,7 +674,17 @@ def test_dispatch_runs_each_tool_and_persists_evidence(dispatch: DispatchBench, 
                 str(dispatch.private / "out" / "report.md.last.md"),
                 "-",
             ],
-            "copilot": ["--model", "fixture-model", "-p", f"Read and follow the task in {dispatch.private / 'brief.md'}.", "-s", "--allow-all-tools", "--deny-tool=shell(git push)"],
+            "copilot": [
+                f"--session-id={session}",
+                "--model",
+                "fixture-model",
+                "-p",
+                f"Read and follow the task in {dispatch.private / 'brief.md'}. If a read is refused, name the refused path in the report at {dispatch.private / 'out' / 'report.md'}.",
+                "-s",
+                "--allow-all-tools",
+                "--deny-tool=shell(git push)",
+                f"--add-dir={dispatch.private}",
+            ],
         }[tool]
     )
     printed = json.loads(Path(receipt["log"] + ".member-stdout").read_text(encoding="utf-8").splitlines()[0])
@@ -651,6 +716,7 @@ def test_dispatch_runs_each_tool_and_persists_evidence(dispatch: DispatchBench, 
             "streams": _exchange.stream_destinations(receipt["log"], stdout_fallback=receipt["stdout"] if receipt["fallback"] == receipt["stdout"] else None),
         }
         assert json.loads(launch)["launch_id"] == dispatch.launch
+        assert json.loads(launch).get("session") == (session if tool == "copilot" else None)
         assert runner
         assert started
 
@@ -666,13 +732,36 @@ def test_planner_receives_only_the_explicit_environment_and_utf8(dispatch: Dispa
         'if "FIXTURE_PARENT_ONLY" in os.environ: raise SystemExit("planner inherited the caller environment")\n'
         'if not Path(".legion/temp/brief-é.md").is_file(): raise SystemExit("planner ran outside the host worktree")\n'
         'if Path(request["worktree"]).name != "repo" or Path(request["brief"]).name != "brief.md": raise SystemExit("planner did not receive the member paths")\n'
-        'sys.stdout.buffer.write(json.dumps(dict(args=["modèle"], stdin="none", fallback=request["report"]), ensure_ascii=False).encode("utf-8"))\n',
+        'if Path(request["run"]) != Path(request["brief"]).parent: raise SystemExit("planner did not receive the run folder")\n'
+        f'sys.stdout.buffer.write(json.dumps(dict(args=["modèle"], stdin="none", fallback=request["report"], session={SESSION!r}), ensure_ascii=False).encode("utf-8"))\n',
         encoding="utf-8",
     )
     monkeypatch.setenv("FIXTURE_PARENT_ONLY", "private")
     dispatch.start("isolation", tool="copilot", server=dispatch.fake_server("planner", str(plan)))
     assert dispatch.wait("isolation").returncode == 0
     assert json.loads((dispatch.temp / "starts").read_text(encoding="utf-8"))["args"] == ["modèle"]
+
+
+@pytest.mark.parametrize(
+    ("tool", "fields"),
+    [
+        ("copilot", {}),
+        ("copilot", {"session": "../../outside"}),
+        ("copilot", {"session": 13}),
+        ("claude", {"session": SESSION}),
+        ("codex", {"session": None}),
+    ],
+)
+def test_admission_validates_the_plan_session(dispatch: DispatchBench, tmp_path: Path, tool: str, fields: dict[str, object]) -> None:
+    plan = tmp_path / "session-plan.py"
+    plan.write_text(
+        f'import json, sys\nprint(json.dumps(dict(args=[], stdin="none", fallback=json.load(sys.stdin)["report"], **{fields!r})))\n',
+        encoding="utf-8",
+    )
+    result = dispatch.call("session-plan", tool=tool, server=dispatch.fake_server("planner", str(plan)))
+    assert result["isError"]
+    assert f"{tool} plan failed: invalid plan" in result["content"][0]["text"]
+    assert _journal.get(dispatch.home, "session-plan") is None
 
 
 def test_concurrent_repeat_and_changed_inputs(dispatch: DispatchBench) -> None:
@@ -1621,7 +1710,14 @@ def remote_dispatch(dispatch: DispatchBench, tmp_path: Path, monkeypatch: pytest
 @pytest.mark.parametrize(("os_name", "root", "sep"), [("windows", r"C:\worker folder\remote", "\\"), ("linux", "/worker folder/remote", "/"), ("macos", "/worker folder/remote", "/")])
 def test_remote_admission_records_the_plan_and_repeats_without_ssh(dispatch: DispatchBench, remote_dispatch: Workers, os_name: str, root: str, sep: str) -> None:
     write_workers(dispatch.home, "a" * 32, os_name)
-    hello = {"protocol": EXCHANGE_PROTOCOL, "os": os_name, "root": root, "identity": "a" * 32, "version": plugin_version(PLUGIN_ROOT), "programs": {"claude": False, "codex": True, "git": True}}
+    hello = {
+        "protocol": EXCHANGE_PROTOCOL,
+        "os": os_name,
+        "root": root,
+        "identity": "a" * 32,
+        "version": plugin_version(PLUGIN_ROOT),
+        "programs": {"claude": False, "codex": True, "copilot": False, "git": True},
+    }
     account = {"state": "ok", "tool": "codex"}
     remote_dispatch.add("build-box", legion=f"import json, sys\nprint(json.dumps({hello!r} if sys.argv[2] == 'hello' else {account!r}))\n")
     request = Request.model_validate(dispatch.arguments("remote", account="codex-one"))
@@ -1703,7 +1799,7 @@ def test_remote_admission_refusals_leave_no_reservation(dispatch: DispatchBench,
         "root": "/worker/remote",
         "identity": "a" * 32,
         "version": plugin_version(PLUGIN_ROOT),
-        "programs": {"claude": False, "codex": True, "git": True},
+        "programs": {"claude": False, "codex": True, "copilot": False, "git": True},
     }
     account = {"state": "ok", "tool": "codex"}
     refusal = {
@@ -1853,26 +1949,30 @@ def test_local_admission_refuses_an_existing_run_or_linked_base(dispatch: Dispat
     assert list(sentinel.iterdir()) == []
 
 
-def test_a_dirty_target_is_refused_at_admission_and_import_naming_the_paths(dispatch: DispatchBench) -> None:
+@pytest.mark.parametrize("tool", ["claude", "copilot"])
+def test_a_dirty_target_is_refused_at_admission_and_import_naming_the_paths(dispatch: DispatchBench, tool: str) -> None:
     (dispatch.worktree / "draft.txt").write_text("owner edit", encoding="utf-8")
     dispatch.refuse("first", "draft.txt")
     assert not _home.dispatch_journal(dispatch.home).exists()
     (dispatch.worktree / "draft.txt").unlink()
     admitted = head(dispatch)
     member_triggers(dispatch, "commit", "hold")
-    dispatch.start("first")
+    dispatch.start("first", tool=tool)
     dispatch.wait_for_start()
     (dispatch.worktree / "late.txt").write_text("owner edit while the member works", encoding="utf-8")
     (dispatch.temp / "hold").unlink()
     result = dispatch.wait("first")
     assert result.returncode == 4
     assert "late.txt" in result.stdout
+    assert "session:" not in result.stdout
     assert head(dispatch) == admitted
     assert (dispatch.worktree / "late.txt").read_text(encoding="utf-8") == "owner edit while the member works"
     (dispatch.worktree / "late.txt").unlink()
     assert collect_when_sealed(dispatch, "first").startswith("collected: dispatch first")
     assert git(dispatch.worktree, "rev-parse", "HEAD^") == admitted
-    assert dispatch.wait("first").returncode == 0
+    late = dispatch.wait("first")
+    assert late.returncode == 0
+    assert "session:" not in late.stdout
 
 
 def test_resume_reopens_the_session_in_a_fresh_checkout(dispatch: DispatchBench) -> None:
@@ -1885,6 +1985,34 @@ def test_resume_reopens_the_session_in_a_fresh_checkout(dispatch: DispatchBench)
     first, second = dispatch.member_records()
     assert second["args"][-2:] == ["--resume", SESSION]
     assert first["cwd"] == second["cwd"]
+
+
+def test_copilot_resume_requires_the_exact_session_folder(dispatch: DispatchBench, tmp_path: Path) -> None:
+    dispatch.start("first", tool="copilot")
+    first_result = dispatch.wait("first")
+    assert first_result.returncode == 0
+    (first,) = dispatch.member_records()
+    session = first["args"][0].removeprefix("--session-id=")
+    assert f"session: {session}" in first_result.stdout
+
+    dispatch.start("reopen", tool="copilot", resume="first")
+    reopened = dispatch.wait("reopen")
+    assert reopened.returncode == 0
+    assert f"session: {session}" in reopened.stdout
+    _, second = dispatch.member_records()
+    assert second["args"][0] == f"--resume={session}"
+
+    folder = dispatch.home / "copilot" / "session-state" / session
+    folder.rename(folder.with_name("other-session"))
+    folder.touch()  # A file with the right name is insufficient.
+    probes = tmp_path / "probe" / "calls"
+    previous_probes = probes.read_bytes()
+    dispatch.start("missing", tool="copilot", resume="first")
+    missing = dispatch.wait("missing")
+    assert missing.returncode == 1
+    assert f"Copilot session {session} is missing from account copilot-a; start a fresh dispatch" in missing.stdout
+    assert probes.read_bytes() == previous_probes
+    assert dispatch.member_records() == [first, second]
 
 
 @pytest.mark.parametrize("code", [0, 3])

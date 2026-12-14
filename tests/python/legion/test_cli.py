@@ -1,3 +1,4 @@
+import itertools
 import json
 import os
 import shutil
@@ -45,6 +46,27 @@ def test_version_reads_plugin_manifest(plugin_manifest: Path, capsys: pytest.Cap
 def test_unknown_command_exit_2(capsys: pytest.CaptureFixture[str]) -> None:
     assert run(["unknown"]) == 2
     assert "unknown" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("tools", list(itertools.permutations(("claude", "codex", "copilot"))))
+def test_remote_deploy_previews_tools_in_sorted_order(tools: tuple[str, ...], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def ssh(command: list[str], **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        if "-G" in command:
+            return subprocess.CompletedProcess(command, 0, b"", b"")
+        if command[-1].startswith("printf 'legion-os"):
+            return subprocess.CompletedProcess(command, 0, b"legion-os Linux\ngit version 2.43.0\n", b"")
+        assert command[-3:-1] == ["_remote", "hello"]
+        return subprocess.CompletedProcess(command, 127, b"", b"legion not found")
+
+    monkeypatch.setattr(shutil, "which", lambda *_args, **_kwargs: "fake-ssh")
+    monkeypatch.setattr(subprocess, "run", ssh)
+    flags = [word for tool in tools for word in ("--tool", tool)]
+    assert run(["--home", str(tmp_path), "remote", "deploy", "build-box", *flags]) == 0
+    output = capsys.readouterr().out
+    assert "Node.js 22 or later" in output
+    assert "npm install -g @github/copilot" in output
+    assert "remote deploy build-box --tool claude --tool codex --tool copilot --approval " in output
+    assert not (tmp_path / ".legion").exists()
 
 
 @pytest.mark.parametrize(
@@ -208,7 +230,6 @@ def test_add_refuses_both_placements_before_creating_settings(tmp_path: Path, ca
         (["codex", "review-a", "--container", "con"], "Use a lowercase container name starting with a letter."),
         (["codex", "--remote", "ssh:build-box"], "Use a lowercase SSH alias starting with a letter."),
         (["codex", "--remote", "Bad_Name"], "Use a lowercase SSH alias starting with a letter."),
-        (["copilot", "--container", "default"], "Copilot runs on this machine only for now."),
     ],
 )
 def test_add_rejects_invalid_placement_before_reading_settings(words: list[str], message: str, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:

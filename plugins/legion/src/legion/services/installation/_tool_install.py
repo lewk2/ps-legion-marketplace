@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import zipfile
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Union
@@ -26,7 +28,7 @@ from legion.core._http import (
 )
 from legion.core._home import full_path, is_under, owner_path_safe
 from legion.core._plugin import PLUGIN_ROOT
-from legion.core._run import display_command, run_command
+from legion.core._run import copilot_environment, display_command, run_command
 from legion.core._settings_models import (
     BinaryDownload,
     HelpersCatalog,
@@ -38,7 +40,7 @@ from legion.core._settings_models import (
 from legion.core._validate import load_descriptors
 
 HELPERS_PATH = PLUGIN_ROOT / "helpers.json"
-CHOICE_MESSAGE = "choose --method msi (official installer, needs admin) or --method zip (user folder, no admin)"
+CHOICE_MESSAGE = "choose --method msi (official installer, may need admin) or --method zip (user folder, no admin)"
 # An installer that asks for a restart still installed.
 INSTALLER_SUCCESS_CODES = (0, 3010)
 PACKAGE_MANAGER_PAGES = {"winget": "https://learn.microsoft.com/windows/package-manager/winget/", "brew": "https://brew.sh/"}
@@ -85,7 +87,12 @@ def installed_version(recipe: InstallRecipe) -> Optional[str]:
         if found is None:
             return None
     try:
-        result = run_command(found, arguments, timeout=60)
+        with ExitStack() as scope:
+            environment = None
+            if name == "copilot":
+                scratch = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix="legion-copilot-")))
+                environment = copilot_environment(os.environ, scratch) | {"COPILOT_HOME": str(scratch)}
+            result = run_command(found, arguments, timeout=60, env=environment)
     except OSError:
         return None
     if result.exit_code != 0:
@@ -336,7 +343,7 @@ class ToolInstaller:
             self.say(f"skip: {tool} already installed (portable) (already done)")
             return 0
         npm = windows.npm_when_available
-        if npm is not None and command_available(npm.check):
+        if not self.unattended and npm is not None and command_available(npm.check):
             self.say(f"{tool}: {display_command(npm.command)}")
             if self.yes:
                 self.run_checked(tool, npm.command)
@@ -373,6 +380,8 @@ class ToolInstaller:
         self.say(f"{tool}: missing")
         for need in platform.needs:
             if installed_version(find_recipe(need)) is None:
+                if self.unattended:
+                    raise ToolInstallError(f"{tool} needs {need}; install it for this login, then run this again")
                 self.install(need)
                 if self.yes and installed_version(find_recipe(need)) is None:
                     raise ToolInstallError(f"{tool} needs {need}; install {need} using the instructions above, then run this again")

@@ -16,7 +16,7 @@ from legion.services.dispatch._security import SecurityError
 from legion.services.runs._entry import RunLayout, run_layout
 
 GUEST_ACCOUNT = "/member/account"
-GUEST_TOOLS = {"claude": "/usr/local/bin/claude", "codex": "/usr/local/bin/codex"}
+GUEST_TOOLS = {"claude": "/usr/local/bin/claude", "codex": "/usr/local/bin/codex", "copilot": "/usr/local/bin/copilot"}
 OWNER_LABEL = "org.legion.dispatch"
 UP_RESULT = "up.json"
 UP_SECONDS = 60

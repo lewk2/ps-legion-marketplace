@@ -1,6 +1,7 @@
 ARG BASE_IMAGE
 FROM ${BASE_IMAGE}
 
+ARG LEGION_GUEST_GH_CONFIG_DIR
 USER root
 WORKDIR /
 SHELL ["/usr/bin/env", "-i", "HOME=/root", "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin", "/bin/sh", "-ec"]
@@ -10,6 +11,10 @@ RUN rm -rf /opt/legion /work /usr/local/bin/uv /usr/local/bin/python3 \
     && chmod 0755 /opt/legion /work /work/runs \
     && test ! -e /home/member \
     && useradd --create-home --home-dir /home/member --shell /bin/sh --uid 1000 member
+
+# Docker creates this empty directory as root before the member starts.
+WORKDIR ${LEGION_GUEST_GH_CONFIG_DIR}
+WORKDIR /
 
 COPY --from=ghcr.io/astral-sh/uv:0.12.2 /uv /usr/local/bin/uv
 RUN export UV_PYTHON_INSTALL_DIR=/opt/legion/python; \

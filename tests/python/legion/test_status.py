@@ -101,18 +101,18 @@ def test_status_shows_remote_accounts_with_their_worker(parity_home: tuple[Path,
     args = ["--home", str(home), "status"]
     assert run([*args, "--json"]) == 0
     rows = {row["id"]: row for row in json.loads(capsys.readouterr().out)["accounts"]}
-    assert sorted(rows) == ["claude-a", "claude-remote", "codex-a"]
+    assert sorted(rows) == ["claude-a", "claude-remote", "codex-a", "copilot-box"]
     remote = rows["claude-remote"]
     assert (remote["tool"], remote["worker"], remote.get("config_dir"), remote.get("legion_version")) == ("claude", "build-box", None, None)
     assert run(args) == 0
     assert "  claude-remote  claude  SSH worker build-box" in capsys.readouterr().out.splitlines()
 
 
-@pytest.mark.parametrize("ready", [False, True])
+@pytest.mark.parametrize(("tool", "ready"), [("claude", False), ("claude", True), ("copilot", None)])
 @pytest.mark.parametrize("selector", ["container", "container:analysis"])
-def test_status_reports_container_login_without_inspecting_host_plugins_or_channel_tokens(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ready: bool, selector: str) -> None:
+def test_status_reports_container_login_without_inspecting_host_plugins_or_channel_tokens(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str, ready: bool | None, selector: str) -> None:
     home = tmp_path / "home"
-    folder = home / ".legion/agents/claude-box"
+    folder = home / ".legion/agents" / f"{tool}-box"
     folder.mkdir(parents=True)
     if ready:
         (folder / ".credentials.json").touch()
@@ -123,7 +123,7 @@ def test_status_reports_container_login_without_inspecting_host_plugins_or_chann
     write(folder / state.folder / state.token_file, "fixture")
     write(
         home / ".legion/configuration/personalisation.json",
-        json.dumps({"schemaVersion": 1, "agents": [{"id": "claude-box", "tool": "claude", "worker": selector, "configDir": str(folder)}], "channels": []}),
+        json.dumps({"schemaVersion": 1, "agents": [{"id": f"{tool}-box", "tool": tool, "worker": selector, "configDir": str(folder)}], "channels": []}),
     )
     monkeypatch.setenv("PATH", str(tmp_path))
     report = status(tmp_path, home)
@@ -132,8 +132,8 @@ def test_status_reports_container_login_without_inspecting_host_plugins_or_chann
     assert account.login_file_present is ready
     assert account.legion_version is None
     assert report.warnings == []
-    account_line = "login file present" if ready else "sign-in needed"
-    assert f"  claude-box  claude  container  {account_line}" in _status.status_lines(report)
+    account_line = {True: "login file present", False: "sign-in needed", None: "login checked at run"}[ready]
+    assert f"  {tool}-box  {tool}  container  {account_line}" in _status.status_lines(report)
 
 
 @pytest.mark.integration
@@ -317,6 +317,7 @@ def test_status_report_matches_status_lines(parity_home: tuple[Path, Path]) -> N
         "accounts",
         "  claude-a  claude  local  ~/.claude  legion missing",
         "  codex-a  codex  local  ~/.codex  legion missing",
+        "  copilot-box  copilot  container  login checked at run",
         *(["outlanders", *(f"  {row.tool}  {row.config_dir}  legion missing" for row in report.outlanders)] if report.outlanders else []),
         "channels main (telegram) -> keeper",
         "guardians: none",

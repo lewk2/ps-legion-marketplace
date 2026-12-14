@@ -8,6 +8,7 @@ import tempfile
 import tomllib
 from collections import deque
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -16,7 +17,12 @@ from legion.services.lifecycle import _targets
 from legion.services.lifecycle._targets import LEGION_MARKETPLACE, LEGION_PLUGIN
 from legion.core._home import resolve_directory, same_path
 from legion.core._apply import Say
-from legion.core._run import CommandTimeoutError, display_command, run_command
+from legion.core._run import (
+    CommandTimeoutError,
+    copilot_environment,
+    display_command,
+    run_command,
+)
 from legion.core._settings_models import (
     CatalogTool,
     Plugin,
@@ -70,7 +76,11 @@ def _execute(entry: CatalogTool, arguments: list[str], folder: Path, listing: bo
         env.update(entry.plugin.listing_env or {})
     command = entry.command if Path(entry.command).is_absolute() else shutil.which(entry.command) or entry.command
     program, prefix = command_prefix(Path(command))
-    result = run_command(str(program), [*prefix, *arguments], env=env, cwd=Path(tempfile.gettempdir()), progress=progress)
+    with ExitStack() as scope:
+        if entry.id == "copilot":
+            scratch = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix="legion-copilot-")))
+            env = copilot_environment(env, scratch) | {entry.config_env: str(folder)}
+        result = run_command(str(program), [*prefix, *arguments], env=env, cwd=Path(tempfile.gettempdir()), progress=progress)
     if result.exit_code:
         detail = result.error.strip() or result.output.strip()
         if quiet:

@@ -167,7 +167,7 @@ def test_fourth_tool_projects_literal_arguments(generator: ModuleType, plugin: P
     assert tool.hooks.hint == ""
     projected = tool.plugin.model_dump(by_alias=True)
     assert all(projected[field] == arguments for field in PLUGIN_ARGUMENTS)
-    assert all(key not in content for key in ("foundry", "overseerArgs", "SkillRoot", "legacyHookTrust"))
+    assert all(key not in content for key in ("foundry", "overseerArgs", "overseerNameArgs", "SkillRoot", "legacyHookTrust"))
 
 
 @pytest.mark.parametrize(("field", "value"), [("install", 42), ("marketplaceRemove", ["valid", None])])
@@ -191,6 +191,7 @@ def test_rejects_tool_argument_type(generator: ModuleType, plugin: Path, field: 
         ("plugin.listing.collectionField", "", "collectionField"),
         ("install.windows.portableCommand", "../outside.exe", "portableCommand"),
         ("overseerArgs", ["--flag", 42], "overseerArgs"),
+        ("overseerNameArgs", {"arguments": ["--name", 42]}, "overseerNameArgs.arguments"),
         ("hooks.hint", ["status"], "hooks.hint"),
     ],
 )

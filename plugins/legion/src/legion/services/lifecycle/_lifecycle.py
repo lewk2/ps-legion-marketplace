@@ -46,6 +46,7 @@ from legion.core._settings_models import (
     PluginPin,
     ToolDescriptor,
     ToolsCatalog,
+    CONTAINER_TOOLS,
     REMOTE_TOOLS,
     NAME_PATTERN,
     container_name,
@@ -502,7 +503,7 @@ def add_account(home: Path, tool_id: str, account: str | None, worker: str, *, y
         return value if re.fullmatch(NAME_PATTERN, value) else _generated.owner_shell_literal(value)
 
     destination, alias = parse_worker(worker)
-    if destination != "local" and tool_id not in REMOTE_TOOLS:
+    if (destination == "container" and tool_id not in CONTAINER_TOOLS) or (destination == "ssh" and tool_id not in REMOTE_TOOLS):
         click.echo(f"{' '.join(tool_id.split()).capitalize()} runs on this machine only for now.", err=True)
         return 1
     placement_flag = ""

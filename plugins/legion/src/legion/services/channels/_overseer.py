@@ -229,6 +229,7 @@ def _launch(
     resume: bool,
     home: Path,
     *,
+    repo: Path,
     guardian: str,
     pairing: tuple[str, str] | None = None,
 ) -> Launch:
@@ -247,6 +248,10 @@ def _launch(
         launch.arguments.extend(_resume_arguments(agent.tool, session))
     elif agent.tool == "claude" and session:
         launch.arguments.extend(["--session-id", session])
+    name_args = tool.overseer_name_args
+    if name_args is not None and (not resume or name_args.on_resume):
+        name = f"{guardian} · {repo.name}" if guardian else repo.name
+        launch.arguments.extend(argument.replace("{name}", name) for argument in name_args.arguments)
     launch.arguments.extend([*arguments, *tool.overseer_args, "continue as the overseer"])
     return launch
 
@@ -1033,7 +1038,7 @@ def run(
         eligible = settings.model_copy(update={"agents": pairing_agents})
         selected = _select(eligible, account, "claude", (), None, guardian)
         session, _ = _session("", selected, home)
-        launch = _launch(settings, selected, (), arguments, session, False, home, guardian=guardian, pairing=(pairing_kind, pair))
+        launch = _launch(settings, selected, (), arguments, session, False, home, repo=repo, guardian=guardian, pairing=(pairing_kind, pair))
         launch.assign, launch.profile = assign, profile
         return _start_pairing(repo, home, launch, needs_setup=needs_setup, pairing_command=pairing_command)
     if needs_setup and not interactive():
@@ -1087,7 +1092,7 @@ def _select_launch(
             click.echo(f"channel {last.channels[0]} is no longer available to {guardian}; starting console only", err=True)
         channels = tuple(dict.fromkeys(channels))
     session, resume = _session(saved_session, selected, home)
-    launch = _launch(settings, selected, channels, arguments, session, resume, home, guardian=guardian)
+    launch = _launch(settings, selected, channels, arguments, session, resume, home, repo=repo, guardian=guardian)
     launch.saved = LastLaunch(
         account=selected.id,
         guardian=guardian,

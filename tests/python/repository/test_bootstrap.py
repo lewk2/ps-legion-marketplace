@@ -201,7 +201,7 @@ def test_windows_worker_identity_and_handoff(runtime: str, scratch: Scratch, int
     assert identity.read_bytes() == f"{WORKER_ID}\n".encode("ascii")
     assert Path(result.value("uvUsed")) == scratch.root / ".local/bin/uv.exe"
     assert result.value("downloads").endswith(f"{REPO_URL}/main.zip")
-    assert uv_words(result)[5:13] == ["legion", "--home", str(scratch.root), "_worker-apply", "claude", "codex", "--ref", "main"]
+    assert uv_words(result)[5:14] == ["legion", "--home", str(scratch.root), "_worker-apply", "claude", "codex", "copilot", "--ref", "main"]
 
 
 @WINDOWS_ONLY
@@ -717,6 +717,35 @@ def test_posix_worker_identity_and_handoff(shell: Shell, intent: str, contents: 
     assert not Path(custom).exists()
     assert shell.curl_urls()[-1] == f"{REPO_URL}/main.tar.gz"
     assert shell.uv_log()[5:13] == ["legion", "--home", str(shell.home), "_worker-apply", "claude", "codex", "--ref", "main"]
+
+
+@pytest.mark.parametrize("prerequisite", ["no-node", "old-node", "no-npm", "bad-prefix", "ready"])
+@POSIX_ONLY
+def test_posix_worker_checks_copilot_prerequisites_before_enrollment(shell: Shell, prerequisite: str) -> None:
+    if prerequisite != "no-node":
+        version = "v21.9.0" if prerequisite == "old-node" else "v22.0.0"
+        shell.write_tool(shell.bin / "node", f'#!/bin/sh\n[ "$1" = --version ] && echo {version}\n')
+    if prerequisite != "no-npm":
+        if prerequisite == "bad-prefix":
+            (shell.home / ".local").mkdir()
+            (shell.home / ".local/bin").touch()
+        shell.write_tool(shell.bin / "npm", '#!/bin/sh\n[ "$*" = "prefix -g" ] && echo "$HOME/.local"\n')
+
+    code, output = shell.run("--identity", WORKER_ID, "--intent", "enroll", "--tool", "copilot", "--tool", "codex", piped=True)
+
+    if prerequisite == "ready":
+        assert code == 0, output
+        assert "legion-deploy done" in output
+        assert shell.uv_log()[8:11] == ["_worker-apply", "copilot", "codex"]
+    else:
+        assert code != 0
+        assert "legion-step copilot-prerequisites missing" in output
+        assert "Node.js 22 or later and npm on PATH" in output
+        assert "writable npm global install folder" in output
+        assert not shell.curl_log.exists()
+        assert not shell.log.exists()
+        assert not shell.installed_uv.exists()
+        assert not (shell.home / ".legion").exists()
 
 
 @pytest.mark.parametrize("fault", ["root", "git", "runs", "intent", "uv", "python", "archive", "apply"])

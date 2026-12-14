@@ -64,7 +64,7 @@ function Initialize-InstallWorker {
             throw 'Worker setup was refused.'
         }
         foreach ($name in $Parameters.Tool) {
-            if ($name -cnotin @('claude', 'codex')) { throw 'Unknown worker tool.' }
+            if ($name -cnotin @('claude', 'codex', 'copilot')) { throw 'Unknown worker tool.' }
         }
         $remote = Get-InstallLegionPath 'run/remote'
         $identityFile = Join-Path $remote 'identity'

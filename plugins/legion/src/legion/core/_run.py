@@ -14,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from ctypes import wintypes
-from pathlib import Path
+from pathlib import Path, PurePath, PurePosixPath
 from threading import Event, Thread, Timer
 from typing import IO, Iterator, Optional
 
@@ -24,6 +24,8 @@ from legion.core._home import resolve_directory, same_path
 
 # After a timeout kill, how long to wait for the pipes to close; a process that left the tree can hold them.
 DRAIN_SECONDS = 5
+COPILOT_LOGIN_PREFIXES = ("COPILOT_", "GH_", "GITHUB_")
+GUEST_GH_CONFIG_DIR = PurePosixPath("/opt/legion/gh-none")
 
 
 class CommandTimeoutError(Exception):
@@ -59,6 +61,12 @@ def launch_environment() -> dict[str, str]:
     if sys.prefix != sys.base_prefix and "PATH" in environment:
         scripts = resolve_directory(Path(sysconfig.get_path("scripts")))
         environment["PATH"] = os.pathsep.join(entry for entry in environment["PATH"].split(os.pathsep) if not entry or not same_path(resolve_directory(Path(entry)), scripts))
+    return environment
+
+
+def copilot_environment(inherited: Mapping[str, str], gh_config_dir: PurePath) -> dict[str, str]:
+    environment = {name: value for name, value in inherited.items() if not name.upper().startswith(COPILOT_LOGIN_PREFIXES)}
+    environment["GH_CONFIG_DIR"] = str(gh_config_dir)
     return environment
 
 

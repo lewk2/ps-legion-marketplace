@@ -1,5 +1,6 @@
 import json
 import os
+import runpy
 import shutil
 import stat
 import subprocess
@@ -29,6 +30,7 @@ from legion.services.dispatch.container_environments import (
     save_lock,
     verify_lock,
 )
+from legion.services.runs._named_run import Launch
 from test_contained import link
 
 NAME = "analysis"
@@ -39,6 +41,33 @@ RELOCK = "Review analysis and run legion container lock analysis again."
 UNSAFE = "Cannot safely read the build context for analysis; check its files and links."
 PRIVATE = "The container approval folder must be private and outside exposed folders."
 OwnerLock = tuple[Path, Path, Containers, Callable[..., tuple[int, str, str]]]
+
+
+@pytest.mark.parametrize(
+    ("tool", "variable", "override"),
+    [("claude", "CLAUDE_CONFIG_DIR", False), ("codex", "CODEX_HOME", False), ("copilot", "COPILOT_HOME", False), ("codex", "FIXTURE_CODEX_HOME", True)],
+)
+def test_guest_member_uses_tool_descriptor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str, variable: str, override: bool) -> None:
+    plugin = _plugin.PLUGIN_ROOT
+    descriptor = Path("skills") / f"legion-{tool}" / "tool.json"
+    data = json.loads((plugin / descriptor).read_bytes())
+    if override:
+        data["configEnv"] = variable
+    target = tmp_path / descriptor
+    target.parent.mkdir(parents=True)
+    target.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setattr(_plugin, "PLUGIN_ROOT", tmp_path)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    member = runpy.run_path(str(plugin / "containment" / "guest.py"))["member"]
+    launch = Launch(args=[], stdin=False, mode="review", author=("Member", "member@example.invalid"))
+    grants = {"GH_TOKEN": "synthetic", "COPILOT_PROVIDERS_CONFIG": "synthetic", "FIXTURE_GRANT": "kept"} if tool == "copilot" else {}
+    command = member(tmp_path, tool, launch, grants=grants)
+    assert {key: value for key, value in command.env.items() if value == "/member/account"} == {variable: "/member/account"}
+    if tool == "copilot":
+        assert "GH_TOKEN" not in command.env
+        assert "COPILOT_PROVIDERS_CONFIG" not in command.env
+        assert command.env["FIXTURE_GRANT"] == "kept"
+        assert command.env["GH_CONFIG_DIR"] == "/opt/legion/gh-none"
 
 
 @pytest.mark.parametrize(("platform", "forwarded"), [("win32", True), ("linux", False), ("darwin", False)])

@@ -2,12 +2,14 @@ import hashlib
 import io
 import json
 import os
+import re
 import shutil
 import sqlite3
 import stat
 import subprocess
 import sys
 import tarfile
+import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -31,9 +33,10 @@ from test_dispatch import (
 from test_dispatch import dispatch as dispatch_fixture
 from test_lifecycle import Lifecycle
 from test_lifecycle import lifecycle as lifecycle_fixture
+from test_limits import copilot_quota, copilot_replies
 
 from legion.cli import main
-from legion.core import _home, _stop_event
+from legion.core import _home, _settings_io, _stop_event
 from legion.core._exchange_archive import EXCHANGE_PROTOCOL, INPUT_LAUNCH, INPUT_PACK
 from legion.core._pack import build_member_pack
 from legion.core._run import hidden_creation_flags
@@ -41,7 +44,7 @@ from legion.core._plugin import PLUGIN_ROOT
 from legion.services.accounts._launch import run_account_result
 from legion.services.accounts._launchers import LauncherError
 from legion.services.installation._uv_tool import plugin_version
-from legion.core._settings_models import Agent
+from legion.core._settings_models import Agent, resolve_worker
 from settings_fakes import settings_for
 from legion.services.dispatch import (
     DispatchError,
@@ -58,10 +61,12 @@ from legion.services.dispatch import (
 )
 from legion.services.dispatch._security import SecurityError
 from legion.services.dispatch._container_base import BaseEngine
+from legion.services.dispatch._contained_run import ContainedRun
 from legion.services.dispatch._exchange import CollectError
 from legion.services.dispatch import container_environments
 from legion.services.installation import _uv_tool
 from legion.services.limits import limit_reached_line
+from legion.services.limits._pool import enroll_identity
 from legion.services.workers import _container
 from waiting import eventually
 
@@ -387,11 +392,74 @@ def test_packaged_base_digest_is_not_a_placeholder() -> None:
     assert "sha256:" + "0" * 64 not in (_contained.DEFINITION / "Dockerfile.base").read_text(encoding="utf-8")
 
 
-@pytest.mark.parametrize("tool", ["claude", "codex"])
+@pytest.mark.parametrize("tool", ["claude", "codex", "copilot"])
 def test_tool_recipe_overrides_the_base_label_before_creating_intermediate_images(tool: str) -> None:
     recipe = _contained.tool_dockerfile(tool).read_text(encoding="utf-8")
     first_instruction = recipe.split("\nFROM base\n", 1)[1].splitlines()[0]
     assert first_instruction == "LABEL io.legion.container.kind=tool"
+
+
+def test_copilot_recipe_checks_the_tarball_against_the_release_checksums_without_node() -> None:
+    recipe = _contained.tool_dockerfile("copilot").read_text(encoding="utf-8")
+    assert "SHA256SUMS.txt" in recipe
+    assert "sha256sum -c" in recipe
+    assert not {"node", "npm"} & set(re.findall(r"[a-z]+", recipe.lower()))
+
+
+def test_copilot_image_carries_the_built_version(tmp_path: Path, containers: Containers) -> None:
+    image = _contained.preflight(home=tmp_path / "home", tool="copilot")
+    labels = json.loads(fake_image_path(containers, image.image).read_bytes())["Config"]["Labels"]
+    assert labels["io.legion.container.version"] == "1.2.3"
+    assert labels["io.legion.container.tool"] == "copilot"
+
+
+def test_copilot_image_older_than_the_supported_version_is_refused(tmp_path: Path, containers: Containers) -> None:
+    home = tmp_path / "home"
+    probe = tmp_path / "version.py"
+    probe.write_text('print("GitHub Copilot CLI 1.0.124.")\n', encoding="utf-8")
+    _script(containers.bin, "copilot", probe, containers.state)
+    refusal = r"Copilot CLI 1\.0\.124 is older than 1\.0\.125; update it and dispatch again"
+    with pytest.raises(SecurityError, match=refusal):
+        _contained.preflight(home=home, tool="copilot")
+    builds = len(containers.builds())
+    with pytest.raises(SecurityError, match=refusal):
+        _contained.preflight(home=home, tool="copilot")
+    assert len(containers.builds()) == builds
+
+
+def test_refused_copilot_build_keeps_the_usable_cached_image(tmp_path: Path, containers: Containers) -> None:
+    home = tmp_path / "home"
+    probe = tmp_path / "version.py"
+    probe.write_text('from pathlib import Path\nimport os\nprint("GitHub Copilot CLI " + (Path(os.environ["FAKE_STATE"]) / "host-version").read_text() + ".")\n', encoding="utf-8")
+    _script(containers.bin, "copilot", probe, containers.state)
+    version_file = containers.state / "host-version"
+    version_file.write_text("1.0.130", encoding="utf-8")
+    cached = _contained.preflight(home=home, tool="copilot")
+    version_file.write_text("1.0.124", encoding="utf-8")
+    with pytest.raises(SecurityError, match=r"older than 1\.0\.125"):
+        _contained.preflight(home=home, tool="copilot")
+    assert fake_image_path(containers, cached.image).is_file()
+    version_file.write_text("1.0.130", encoding="utf-8")
+    assert _contained.preflight(home=home, tool="copilot").image == cached.image
+
+
+def test_unreadable_copilot_banner_in_the_image_is_the_unreadable_version_refusal(tmp_path: Path, containers: Containers) -> None:
+    (containers.state / "version-mismatch").write_text("garbage", encoding="utf-8")
+    with pytest.raises(SecurityError, match=r"^cannot read the Copilot CLI version on container; check the installation and dispatch again$"):
+        _contained.preflight(home=tmp_path / "home", tool="copilot")
+
+
+def test_cached_copilot_image_without_its_version_label_is_rebuilt(tmp_path: Path, containers: Containers) -> None:
+    home = tmp_path / "home"
+    first = _contained.preflight(home=home, tool="copilot")
+    path = fake_image_path(containers, first.image)
+    metadata = json.loads(path.read_bytes())
+    del metadata["Config"]["Labels"]["io.legion.container.version"]
+    path.write_text(json.dumps(metadata), encoding="utf-8")
+    builds = len(containers.builds())
+    second = _contained.preflight(home=home, tool="copilot")
+    assert second.image != first.image
+    assert len(containers.builds()) > builds
 
 
 def test_image_carries_the_hooks_and_the_code_they_import() -> None:
@@ -777,6 +845,7 @@ def test_dispatch_reuses_signin_image_across_processes(dispatch: DispatchBench, 
         signin_dir.chdir(dispatch.repo.anchor)
         assert _container.container_signin(dispatch.home, first.id) == 0
     (signin,) = [call for call in containers.calls() if "--tty" in call]
+    assert "CODEX_HOME=/member/account" in signin
     image = next(word for word in signin if word.startswith("sha256:"))
     retired_source = dispatch.repo / "Dockerfile.legion"
     retired_source.write_text("unapproved", encoding="utf-8")
@@ -839,7 +908,7 @@ def test_one_repository_admits_local_container_and_qualified_ssh_accounts(dispat
         "root": "/worker/run",
         "identity": identity,
         "version": plugin_version(PLUGIN_ROOT),
-        "programs": {"claude": False, "codex": True, "git": True},
+        "programs": {"claude": False, "codex": True, "copilot": False, "git": True},
     }
     account = {"state": "ok", "tool": "codex"}
     # Admission succeeds. Refuse the later stage so this case needs no second worker-process fixture.
@@ -907,6 +976,26 @@ def test_contained_checks_the_verified_guest_before_its_member_command(dispatch:
     dispatch.start("again", account=agent.id, model=model)
     assert line in dispatch.wait("again", CONTAINED_WAIT).stdout
     assert sum("probe" in call for call in containers.calls()) == probes + 1
+
+
+@pytest.mark.parametrize(("pinned", "reason"), [(None, "has no verified Copilot sign-in"), ("other-user", "as a different identity")])
+def test_contained_copilot_refuses_an_unverified_identity_before_quota_or_staging(dispatch: DispatchBench, containers: Containers, pinned: str | None, reason: str) -> None:
+    agent = configure_guest(dispatch, tool="copilot")
+    if pinned:
+        binding = resolve_worker(_settings_io.load(dispatch.home), agent.worker)
+        assert enroll_identity(dispatch.home, agent, binding, ("github.com", pinned))
+    (containers.state / "probe.json").write_text(json.dumps(copilot_replies([])), encoding="utf-8")
+
+    dispatch.start("boxed", account=agent.id)
+    result = dispatch.wait("boxed", CONTAINED_WAIT)
+
+    assert result.returncode == 1
+    assert reason in result.stdout
+    assert f"legion account signin {agent.id}" in result.stdout
+    requests = (containers.state / "copilot.requests.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["method"] for line in requests] == ["auth.getStatus"]
+    assert not any("stage-inputs" in call for call in containers.calls())
+    assert not list(containers.state.glob("*.container"))
 
 
 def test_explicit_guest_limits_are_unavailable_with_or_without_a_container_run(dispatch: DispatchBench, containers: Containers, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1106,9 +1195,10 @@ def test_contained_attachment_transfer_failure_is_sanitized_and_discards_the_arc
     assert not snapshot.exists()
 
 
-def guest_input(*members: tuple[tarfile.TarInfo, bytes], objects: bytes = b"pack") -> bytes:
+def guest_input(*members: tuple[tarfile.TarInfo, bytes], objects: bytes = b"pack", launch: bytes | None = None) -> bytes:
     output = io.BytesIO()
-    launch = b'{"args":[],"stdin":false,"mode":"review","author":["Member","member@example.invalid"]}'
+    if launch is None:
+        launch = b'{"args":[],"stdin":false,"mode":"review","author":["Member","member@example.invalid"]}'
     with tarfile.open(fileobj=output, mode="w") as archive:
         for entry, data in ((tarfile.TarInfo("brief.md"), b"brief"), (tarfile.TarInfo(INPUT_PACK), objects), (tarfile.TarInfo(INPUT_LAUNCH), launch), *members):
             entry.size = len(data)
@@ -1126,7 +1216,7 @@ def run_stock_helper(
     uid: int = 1000,
 ) -> subprocess.CompletedProcess[bytes]:
     # Substitute the image's run base and the UID reported by Docker on this test host.
-    driver = """import os, runpy, subprocess, sys
+    driver = """import json, os, runpy, subprocess, sys
 from pathlib import Path
 
 helper, base, uid, action, *args = sys.argv[1:]
@@ -1141,10 +1231,17 @@ if action == "start":
     subprocess.Popen = capture_supervisor
 elif action == "supervise":
     popen = subprocess.Popen
+    if args[1] == "copilot":
+        main.__globals__["_ACCOUNT"] = str(base / "account")
     def run_fixture(words, **kwargs):
-        assert words == ["/usr/local/bin/codex"]
-        assert kwargs["env"]["CODEX_HOME"] == "/member/account"
-        kwargs["env"] = os.environ.copy() | {"CODEX_HOME": str(base / "account")}
+        if args[1] == "copilot":
+            launch = json.loads((base / args[0] / "launch.json").read_text())
+            assert words == ["/usr/local/bin/copilot", f"--resume={launch['session']}"]
+            assert kwargs["env"]["COPILOT_HOME"] == str(base / "account")
+        else:
+            assert words == ["/usr/local/bin/codex"]
+            assert kwargs["env"]["CODEX_HOME"] == "/member/account"
+        kwargs["env"] = os.environ.copy()
         script = "from pathlib import Path; Path('../out/report.md').write_text('fixture report', encoding='utf-8')"
         return popen([sys.executable, "-I", "-B", "-c", script], **kwargs)
     subprocess.Popen = run_fixture
@@ -1279,7 +1376,7 @@ def test_packaged_guest_stages_checks_out_and_starts_once(packaged_guest: Path, 
     assert (root / "repo/tracked.txt").read_text() == "code\n"
     assert (root / "out").is_dir()
     for action in ("start", "supervise"):
-        result = run_stock_helper(packaged_guest, action, root, "copilot")
+        result = run_stock_helper(packaged_guest, action, root, "gemini")
         assert result.returncode != 0
         assert b"unsupported Contained tool" in result.stderr
         assert not (root / "started").exists()
@@ -1293,6 +1390,30 @@ def test_packaged_guest_stages_checks_out_and_starts_once(packaged_guest: Path, 
     assert supervised.returncode == 0, supervised.stderr
     assert (root / "result/report.md").read_bytes() == b"fixture report"
     assert (root / "result/result.json").is_file()
+
+
+@pytest.mark.parametrize("present", [False, True])
+def test_packaged_copilot_guest_requires_the_exact_session_folder(packaged_guest: Path, tmp_path: Path, present: bool) -> None:
+    commit, objects = pack_guest_commit(tmp_path)
+    root = tmp_path / GUEST_TOKEN
+    account = tmp_path / "account"
+    account.mkdir()
+    if present:
+        (account / "session-state" / SESSION).mkdir(parents=True)
+    launch = json.dumps({"args": [f"--resume={SESSION}"], "stdin": False, "mode": "review", "author": ["Member", "member@example.invalid"], "session": SESSION})
+    assert run_stock_helper(packaged_guest, "stage-inputs", root, archive=guest_input(objects=objects, launch=launch.encode()), uid=0).returncode == 0
+    assert run_stock_helper(packaged_guest, "checkout", root, commit).returncode == 0
+
+    result = run_stock_helper(packaged_guest, "supervise", root, "copilot")
+
+    assert result.returncode == 0, result.stderr
+    sealed = json.loads((root / "result/result.json").read_text(encoding="utf-8"))
+    if present:
+        assert (root / "result/report.md").read_bytes() == b"fixture report"
+        assert sealed["session"] == SESSION
+    else:
+        assert sealed["exit"] == 1
+        assert (root / "result" / _exchange.RESULT_STDERR).read_text(encoding="utf-8").strip() == (f"Copilot session {SESSION} is missing from account container-profile; start a fresh dispatch")
 
 
 @pytest.mark.parametrize(
@@ -2223,7 +2344,7 @@ def packaged_guest(tmp_path_factory: pytest.TempPathFactory) -> Path:
             path = image / name
         elif name.startswith("legion/"):
             path = image / "plugin/src" / name
-        elif name.startswith("skills/") and name.endswith("/limits.py"):
+        elif name.startswith("skills/") and name.endswith(("/limits.py", "/tool.json")):
             path = image / "plugin" / name
         else:
             continue
@@ -2232,8 +2353,37 @@ def packaged_guest(tmp_path_factory: pytest.TempPathFactory) -> Path:
     return image / "guest.py"
 
 
-@pytest.mark.parametrize("tool", ["claude", "codex"])
-def test_contained_guest_runs_its_packaged_reader(packaged_guest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str) -> None:
+def test_contained_copilot_probe_reads_login_and_quota(tmp_path: Path, containers: Containers) -> None:
+    home = tmp_path / "home"
+    checked = _contained.preflight(home=home, tool="copilot")
+    container = "a" * 64
+    agent = Agent.model_validate({"id": "copilot-g", "tool": "copilot", "configDir": str(tmp_path / "account")})
+    launch: dict[str, object] = {
+        "container_owner": GUEST_TOKEN,
+        "run_token": GUEST_TOKEN,
+        "docker": str(checked.docker),
+        "endpoint": checked.endpoint,
+        "engine": checked.engine,
+    }
+    assert reserve(home, "boxed", account=agent.id, tool=agent.tool, launch=launch)
+    assert _journal.claim(home, "boxed", os.getpid(), psutil.Process().create_time())
+    assert _journal.record_container(home, "boxed", container)
+    quota = copilot_quota("weekly", budgetMetadata={"entitlement": 40, "remainingPercentage": 75})
+    (containers.state / "probe.json").write_text(json.dumps(copilot_replies([quota])), encoding="utf-8")
+
+    reading = ContainedRun(home, "boxed").probe(agent, tmp_path, time.monotonic() + 10)
+
+    assert reading.identity == ["github.com", "sample-user"]
+    assert [(row.window, row.used) for row in reading.rows] == [("weekly", "25%"), ("paid", "unknown")]
+    (call,) = [call for call in containers.calls() if "probe" in call]
+    assert "COPILOT_HOME=/member/account" in call
+    assert "CODEX_HOME=/member/account" not in call
+    requests = (containers.state / "copilot.requests.jsonl").read_text(encoding="utf-8").splitlines()
+    assert [json.loads(line)["method"] for line in requests] == ["auth.getStatus", "session.create", "session.quota.refresh", "session.delete"]
+
+
+@pytest.mark.parametrize(("tool", "seconds"), [("claude", 8), ("codex", 8), ("copilot", 8), ("copilot", -1)])
+def test_contained_guest_runs_its_packaged_reader(packaged_guest: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str, seconds: int) -> None:
     account = tmp_path / "account"
     account.mkdir()
     (account / ".credentials.json").write_text('{"claudeAiOauth":{"accessToken":"guest-fixture","expiresAt":1}}', encoding="utf-8")
@@ -2287,15 +2437,20 @@ os.execv = exec_probe
 os.getuid = lambda: 1000
 clock.monotonic = lambda: 10.0
 
-sys.argv = [sys.argv[1], "probe", "a" * 32, str(time() + 8), "/usr/local/bin/" + sys.argv[2]]
+sys.argv = [sys.argv[1], "probe", "a" * 32, str(time() + int(sys.argv[3])), "/usr/local/bin/" + sys.argv[2]]
 runpy.run_path(sys.argv[0], run_name="__main__")
 """
-    result = subprocess.run([sys.executable, "-I", "-B", "-c", driver, str(packaged_guest), tool], capture_output=True, timeout=10, creationflags=hidden_creation_flags(), check=False)
+    result = subprocess.run([sys.executable, "-I", "-B", "-c", driver, str(packaged_guest), tool, str(seconds)], capture_output=True, timeout=10, creationflags=hidden_creation_flags(), check=False)
+    if seconds < 0:
+        assert (result.returncode, result.stdout, result.stderr) == (124, b"", b"")
+        return
     assert result.returncode == 0, result.stderr
     reply = json.loads(result.stdout)
     if tool == "claude":
         assert reply == {"error": "account login expired"}
         assert (account / "renewal-attempted").is_file()
-    else:
+    elif tool == "codex":
         assert reply == ["/usr/local/bin/codex", "app-server", "--listen", "stdio://"]
+    else:
+        assert reply == ["/usr/local/bin/copilot", "--headless", "--no-auto-update", "--stdio"]
     assert result.stderr == b""

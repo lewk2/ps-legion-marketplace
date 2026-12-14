@@ -46,7 +46,7 @@ When you add an account, you also choose where its member runs. The overseer wor
 - **In a container:** once Docker and your worker account are set up, you can get started in Legion's ready-to-use environment. Each task runs as an unprivileged user in a fresh container with its own checkout. The worker's dedicated account folder stays available across tasks, and the container can reach the network.
 - **On another machine:** a Windows, Linux or macOS box you reach over SSH, which keeps the work off your desk and spreads it across hardware. One guided setup prepares a [Windows PC](docs/remote-windows.md) or a [Linux PC](docs/remote-linux.md).
 
-Containers and other machines work with Claude Code and Codex members today.
+Containers work with Claude Code, Codex and Copilot members. SSH workers support Claude Code and Codex members.
 
 If your project needs its own tools, you can approve a base environment for its container workers to share. Legion checks that the project's definition still matches your approval and that the approved base is available in Docker before starting a task. You approve changes to the base, and Legion can still update the coding tool it adds. [Container environments](docs/reference.md#named-container-base)
 

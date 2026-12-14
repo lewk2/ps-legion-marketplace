@@ -34,7 +34,7 @@ def _account_lines(agent: AccountStatus) -> list[str]:
     if agent.placement == "ssh":
         return [f"  {agent.id}  {agent.tool}  SSH worker {agent.worker}"]
     if agent.placement == "container":
-        login = "login file present" if agent.login_file_present else "sign-in needed"
+        login = {True: "login file present", False: "sign-in needed", None: "login checked at run"}[agent.login_file_present]
         return [f"  {agent.id}  {agent.tool}  container  {login}"]
     return [f"  {agent.id}  {agent.tool}  local  {agent.config_dir}  legion {agent.legion_version or 'missing'}"]
 

@@ -300,6 +300,15 @@ def _guardian_status(home: Path, guardians: list[str]) -> tuple[list[GuardianSta
     return rows, active_channels
 
 
+def _container_login_file(home: Path, agent: Agent, settings: PersonalisationSettings, tool: ToolDescriptor | None) -> bool | None:
+    if tool is None or (filename := tool.login_files.get("ready")) is None:
+        return None
+    try:
+        return login_file_present(container_folder(home, agent, settings), filename)
+    except (SecurityError, OSError):
+        return False
+
+
 def status(repo: Path, home: Optional[Path] = None) -> StatusReport:
     home = legion_home(home)
     settings_state, settings = read_settings_state(home)
@@ -317,16 +326,12 @@ def status(repo: Path, home: Optional[Path] = None) -> StatusReport:
             if destination == "ssh":
                 accounts.append(AccountStatus(id=agent.id, tool=agent.tool, placement=destination, worker=alias))
                 continue
-            if destination == "container":
-                try:
-                    folder = container_folder(home, agent, settings)
-                    ready = login_file_present(folder, agent)
-                except (SecurityError, OSError):
-                    ready = False
-                accounts.append(AccountStatus(id=agent.id, tool=agent.tool, placement=destination, config_dir=agent.config_dir, login_file_present=ready))
-                continue
             matches = [tool for tool in tools if tool.id == agent.tool]
             tool = matches[0] if len(matches) == 1 else None
+            if destination == "container":
+                ready = _container_login_file(home, agent, settings, tool)
+                accounts.append(AccountStatus(id=agent.id, tool=agent.tool, placement=destination, config_dir=agent.config_dir, login_file_present=ready))
+                continue
             config = _targets.account_folder(home, agent)
             version = _targets.installed_version(config, tool) if tool else None
             if knowledge and (tool is None or (not _targets.is_default_folder(home, tool, config) and (pin is None or _targets.installed_version(config, tool, pin) is None))):

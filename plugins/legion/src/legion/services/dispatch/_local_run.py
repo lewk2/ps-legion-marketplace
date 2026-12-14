@@ -27,13 +27,14 @@ from legion.services.runs._entry import (
     run_entry,
     supervise,
 )
-from legion.services.runs._named_run import Launch, MemberCommand
+from legion.services.runs._named_run import Launch, MemberCommand, require_copilot_session
 
 
 @dataclass(frozen=True)
 class LocalRun:
     home: Path
     token: str
+    resume_session: str | None = None
 
     owes_cleanup_from_probe = False
     cleanup_label = "local cleanup"
@@ -52,7 +53,13 @@ class LocalRun:
         return reply.getvalue()
 
     def prepare(self, agent: Agent, repo: Path, worktree: Path) -> None:
-        pass
+        self._require_resume_session(agent)
+
+    def _require_resume_session(self, agent: Agent) -> None:
+        if self.resume_session is None:
+            return
+        account_home = _home.resolve_directory(_home.home_path(agent.config_dir, self.home))
+        require_copilot_session(account_home, agent.id, self.resume_session)
 
     def probe(self, agent: Agent, cwd: Path, deadline: float) -> Measurement:
         with tempfile.TemporaryDirectory(prefix="legion-limits-") as folder:
@@ -61,8 +68,9 @@ class LocalRun:
     def stage(self, home: Path, commit: str, archive: IO[bytes]) -> None:
         self._send("stage", commit, source=archive)
 
-    def start(self, account: str) -> None:
-        self._send("start", account)
+    def start(self, agent: Agent) -> None:
+        self._require_resume_session(agent)
+        self._send("start", agent.id)
 
     def state(self, *, deadline: float | None = None) -> str:
         return self._send("state").decode("ascii").removesuffix("\n")
@@ -103,12 +111,12 @@ def _member_scope(home: Path, directory: Path, account: str) -> Iterator[Callabl
     with ExitStack() as scope:
 
         def prepare(launch: Launch) -> MemberCommand:
+            inbox = directory / INBOX
             try:
                 command = account_command(agent, home, token_check=foundry_token)
+                environment = command.environment(member_environment(directory / _exchange_archive.INPUT_BRIEF, inbox if inbox.is_dir() and _home.owner_path_safe(inbox, directory) else None))
             except (LauncherError, FoundrySignInError) as error:
                 raise ValueError("could not prepare the member") from error
-            inbox = directory / INBOX
-            environment = command.environment(member_environment(directory / _exchange_archive.INPUT_BRIEF, inbox if inbox.is_dir() and _home.owner_path_safe(inbox, directory) else None))
             environment["LEGION_PRIVATE_CHECKOUT"] = "1"
             if command.provider_file:
                 path, content = command.provider_file

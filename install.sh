@@ -20,6 +20,26 @@ check_worker_identity() {
     fi
 }
 
+copilot_prerequisites() {
+    node_version=$(node --version 2>/dev/null) || return 1
+    node_major=${node_version#v}
+    node_major=${node_major%%.*}
+    case "$node_major" in ''|*[!0-9]*) return 1 ;; esac
+    [ "$node_major" -ge 22 ] || return 1
+    prefix=$(npm prefix -g 2>/dev/null) || return 1
+    case "$prefix" in /*) ;; *) return 1 ;; esac
+    # The bootstrap pins uv to ~/.local/bin and prepends that folder before worker apply.
+    case ":$HOME/.local/bin:$PATH:" in *":$prefix/bin:"*) ;; *) return 1 ;; esac
+    for folder in "$prefix/bin" "$prefix/lib/node_modules"; do
+        # npm may create either folder on its first install.
+        while [ ! -e "$folder" ] && [ ! -L "$folder" ]; do
+            folder=${folder%/*}
+            [ -n "$folder" ] || folder=/
+        done
+        [ -d "$folder" ] && [ -w "$folder" ] && [ -x "$folder" ] || return 1
+    done
+}
+
 prepare_worker() {
     case "$identity" in *[!0123456789abcdef]*) step guard refused; return 1 ;; esac
     [ "${#identity}" -eq 32 ] || { step guard refused; return 1; }
@@ -43,6 +63,13 @@ prepare_worker() {
         return 1
     done
     command -v curl >/dev/null 2>&1 || { step curl missing; fail 'curl is required.'; }
+    case " $tools " in
+        *' copilot '*)
+            if ! copilot_prerequisites; then
+                step copilot-prerequisites missing
+                fail 'Copilot CLI requires Node.js 22 or later and npm on PATH, with a writable npm global install folder and its bin folder on PATH. Set these up for the worker login, for example with npm config set prefix "$HOME/.local", then run deploy again.'
+            fi ;;
+    esac
     if [ "$intent" = enroll ] && [ ! -e "$identity_file" ]; then
         if ! (umask 077; mkdir -p "$remote" && set -C && printf '%s\n' "$identity" > "$identity_file") 2>/dev/null; then
             matching_identity || { step identity refused; return 1; }
@@ -153,7 +180,7 @@ main() {
             --intent) intent=${1-}; [ "$#" = 0 ] || shift ;;
             --tool)
                 case "${1-}" in
-                    claude|codex) tools="$tools $1"; shift ;;
+                    claude|codex|copilot) tools="$tools $1"; shift ;;
                     *) step guard refused; return 1 ;;
                 esac ;;
             --uninstall) cleanup=1 ;;

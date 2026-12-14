@@ -46,6 +46,46 @@ FORWARDINGS = ("localforward", "remoteforward", "dynamicforward")
 BOOLEAN_NAMES = ("controlmaster", "updatehostkeys", "requesttty")
 OMITTED_WHEN_NONE = ("controlpath", "remotecommand")
 ECHO_LEGION = "import json, sys\nprint(json.dumps(sys.argv[1:]))\n"
+COPILOT = """
+import json, os, sys
+from pathlib import Path
+
+assert not any(name in os.environ for name in ("GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN"))
+folder = Path(os.environ["COPILOT_HOME"])
+assert folder.is_dir()
+assert not list(Path(os.environ["GH_CONFIG_DIR"]).iterdir())
+args = sys.argv[2:]
+login = folder / "fixture-login"
+if args == ["--no-auto-update", "--version"]:
+    version = Path(__file__).with_name("copilot-version")
+    if version.is_file():
+        print(f"GitHub Copilot CLI {version.read_text(encoding='ascii')}.")
+elif args == ["login", "--device-code"]:
+    if not (folder / "decline").exists():
+        login.write_text("sample-user", encoding="ascii")
+elif args == ["--headless", "--no-auto-update", "--stdio"]:
+    source = sys.stdin.buffer
+    while line := source.readline():
+        size = int(line.split(b":")[1])
+        assert source.readline() == b"\\r\\n"
+        request = json.loads(source.read(size))
+        method = request["method"]
+        with (folder / "rpc-methods").open("a", encoding="ascii") as log:
+            log.write(method + "\\n")
+        reply = {"jsonrpc": "2.0", "id": request["id"]}
+        if method != "auth.getStatus" or (folder / "probe-error").exists():
+            reply["error"] = {"code": -32603, "message": "fixture error"}
+        elif login.exists():
+            reply["result"] = {"isAuthenticated": True, "authType": "oauth", "login": login.read_text(encoding="ascii")}
+        else:
+            reply["result"] = {"isAuthenticated": False}
+        body = json.dumps(reply).encode()
+        sys.stdout.buffer.write(f"Content-Length: {len(body)}\\r\\n\\r\\n".encode() + body)
+        sys.stdout.buffer.flush()
+else:
+    (folder / "member-started").touch()
+    sys.exit(1)
+"""
 REJECTED = 2
 FAILURE_LOG = "failure.txt"
 
