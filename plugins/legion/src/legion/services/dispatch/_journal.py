@@ -461,22 +461,23 @@ def finish_late(
     *,
     succeeded: bool,
     exit_code: int | None,
-    quota: str | None = None,
+    reason: str = "",
     checkout: str | None = None,
 ) -> bool:
     if previous not in ("lost", "stopped"):
         raise ValueError(f"cannot collect a dispatch in state {previous}")
     state = "stopped" if previous == "stopped" else ("done" if succeeded else "failed")
-    note = ". ".join(part for part in ("collected later" if previous == "lost" else None, quota) if part)
+    recovered_lost_run = previous == "lost"
+    note = ". ".join(part for part in ("collected later" if recovered_lost_run else None, reason) if part)
     with _transaction(home, create=False) as connection:
         if connection is None:
             return False
         recorded = connection.execute(
             "UPDATE dispatches SET state = ?, exit_code = ?, session_id = NULL, checkout = ?, "
-            "reason = CASE WHEN ? = '' THEN reason ELSE COALESCE(reason || '. ', '') || ? END, "
+            "reason = CASE WHEN ? THEN ? WHEN ? = '' THEN reason ELSE COALESCE(reason || '. ', '') || ? END, "
             "launch = json_set(launch, '$.remote', 'cleanup', '$.remote_outcome', 'collected') "
             "WHERE id = ? AND state = ? AND json_extract(launch, '$.remote') = 'pending'",
-            (state, exit_code, checkout, note, note, id, previous),
+            (state, exit_code, checkout, recovered_lost_run, note, note, note, id, previous),
         )
     return recorded.rowcount == 1
 

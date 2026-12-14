@@ -13,7 +13,7 @@ import tempfile
 import time
 from collections.abc import Callable, Iterator, Mapping
 from contextlib import contextmanager, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime
 from functools import partial
 from pathlib import Path
@@ -61,6 +61,11 @@ RESULT_WIRE_LIMIT = sum(RESULT_LIMITS.values()) + tarfile.BLOCKSIZE * (2 * len(R
 _PROGRESS_TEXT_LIMIT = 3 * PROGRESS_BYTES
 _DIAGNOSTIC_BYTES = 4096
 PROGRESS_WIRE_LIMIT = _PROGRESS_TEXT_LIMIT + len(b"skipped 18446744073709551615 bytes\n")
+_MEMBER_ERROR_BYTES = 64 * 1024
+_UNAVAILABLE_MODEL = {
+    "codex": re.compile(rb"^ERROR: .*The '[^'\r\n]+' model is not supported when using Codex with a ChatGPT account\."),
+    "copilot": re.compile(rb'^Execution failed: Model "[^"\r\n]+" is not available\b', re.MULTILINE),
+}
 
 
 def read_state(reply: bytes, location: str) -> str:
@@ -426,6 +431,7 @@ class Outcome:
     session: str | None
     hit: bool
     reset_at: datetime | None
+    failure_reason: str | None = None
 
     @property
     def succeeded(self) -> bool:
@@ -459,6 +465,32 @@ def _read_outcome(result: Result) -> Outcome:
     return Outcome(code, stopped, session if session and valid_session_id(session) else None, hit is not None, reset)
 
 
+def _failure_reason(result: Result, *, tool: str, model: str | None, account: str, log: str, streams: Mapping[str, str]) -> str | None:
+    stderr = result.folder / RESULT_STDERR
+    has_stderr = stderr.is_file()
+    pattern = _UNAVAILABLE_MODEL.get(tool)
+    if has_stderr and pattern is not None:
+        with stderr.open("rb") as stream:
+            size = stream.seek(0, os.SEEK_END)
+            stream.seek(max(0, size - _MEMBER_ERROR_BYTES))
+            tail = stream.read(_MEMBER_ERROR_BYTES)
+        if size > _MEMBER_ERROR_BYTES:
+            tail = tail.partition(b"\n")[2]
+        if tool == "codex":
+            # Codex can quote earlier diagnostics in its transcript.
+            tail = tail.rstrip().rsplit(b"\n", 1)[-1]
+        if pattern.search(tail):
+            label = f"model {model}" if model and model.isprintable() else "the selected model"
+            return f"{label} is not available for {account}; pick another model"
+    if (result.folder / RESULT_REPORTS[0]).is_file():
+        return None
+    if has_stderr:
+        for path, artifact in streams.items():
+            if artifact == RESULT_STDERR:
+                return f"member error output: {path}"
+    return f"member error output was not saved; dispatch log: {log}"
+
+
 @contextmanager
 def settlement_lock(home: Path, id: str) -> Iterator[Path]:
     directory = _home.run_folder(home)
@@ -477,11 +509,14 @@ def settlement_lock(home: Path, id: str) -> Iterator[Path]:
         lock.release()
 
 
-def settlement_status(id: str, row: _journal.Row) -> str:
+def settlement_status(id: str, row: _journal.Row, *, collected_now: bool = False) -> str:
     launch = json.loads(row["launch"])
     outcome = launch.get("remote_outcome", row["state"])
     label = f"already {outcome}" if outcome in ("collected", "abandoned") else outcome
-    return f"skip: dispatch {id} ({label})"
+    status = f"collected: dispatch {id}" if collected_now else f"skip: dispatch {id} ({label})"
+    if outcome == "collected" and row["state"] == "failed" and row["reason"]:
+        return f"{status}: {row['reason']}"
+    return status
 
 
 def settle(
@@ -520,15 +555,19 @@ def settle(
                         stopped = tip is None
                     if stopped or not outcome.succeeded:
                         publish_file(bundle, _journal.unimported_bundle(Path(request["report"]), id), root=worktree, id=id)
+                if outcome.exit_code and not (stopped or outcome.stopped):
+                    reason = _failure_reason(result, tool=request["tool"], model=request.get("model"), account=request["account"], log=request["log"], streams=streams)
+                    outcome = replace(outcome, failure_reason=reason)
                 if not record(outcome, stopped):
                     raise DispatchError(f"dispatch {id} changed during collection")
         recorded = _journal.get(home, id)
         if recorded is None or json.loads(recorded["launch"]).get("remote") != "cleanup":
             raise DispatchError(f"dispatch {id} has no recorded outcome for cleanup")
+        row = recorded
     elif phase != "cleanup":
         raise DispatchError(f"dispatch {id} has an invalid remote phase")
     # The outcome is durable before discard. Only clear cleanup after the transport confirms it.
     discard()
     if not _journal.clear_cleanup(home, id):
         raise DispatchError(f"dispatch {id} changed during cleanup")
-    return settlement_status(id, row) if phase == "cleanup" else f"collected: dispatch {id}"
+    return settlement_status(id, row, collected_now=phase == "pending")

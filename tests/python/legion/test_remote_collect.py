@@ -185,17 +185,19 @@ def test_collect_legacy_row_without_a_recorded_system(bench: Bench, worker: str,
 def test_late_collection_settles_a_sealed_result(bench: Bench, previous: str, code: int, expected: str) -> None:
     bench.claim(previous)
     bench.seal(exit=code)
-    assert bench.collect() == f"collected: dispatch {ID}"
+    collected = bench.collect()
     row = bench.row()
     assert (row["state"], row["exit_code"], row["session_id"]) == (expected, code, None)
-    assert ("collected later" in row["reason"]) == (previous == "lost")
+    assert row["reason"] == ("collected later" if previous == "lost" else "the member may still run")
     assert _journal.unsettled(bench.home) == []
     assert _journal.worktree_conflict(bench.home, "wt") is None
     assert (bench.output / "report.md").read_bytes() == b"sealed report"
     assert (bench.output / "report.md.last.md").read_bytes() == b"fallback"
     assert (bench.output / "report.md.log.member-stdout").read_bytes() == b"out"
     assert (bench.output / "report.md.log.member-stderr").read_bytes() == b"err"
-    assert bench.collect() == f"skip: dispatch {ID} (already collected)"
+    reason = f": {row['reason']}" if expected == "failed" else ""
+    assert collected == f"collected: dispatch {ID}{reason}"
+    assert bench.collect() == f"skip: dispatch {ID} (already collected){reason}"
     assert bench.verbs() == ["state", "result", "discard"]
 
 
@@ -351,9 +353,11 @@ def test_a_late_quota_hit_is_a_run_event_and_saves_no_limits(bench: Bench) -> No
     bench.claim("lost")
     reset = datetime.now(UTC) + timedelta(hours=1)
     bench.seal(hit=reset.isoformat())
-    assert bench.collect() == f"collected: dispatch {ID}"
+    reason = f"collected later. limit reached on claude-a, resets {reset.isoformat(sep=' ')}"
+    assert bench.collect() == f"collected: dispatch {ID}: {reason}"
     assert bench.row()["state"] == "failed"
-    assert f"limit reached on claude-a, resets {reset.isoformat(sep=' ')}" in bench.row()["reason"]
+    assert bench.row()["reason"] == reason
+    assert bench.collect() == f"skip: dispatch {ID} (already collected): {reason}"
     assert not (bench.home / ".legion/temp/limits").exists()
 
 

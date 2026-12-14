@@ -305,6 +305,7 @@ def _settle(
 
     def record(outcome: _exchange.Outcome, stopped: bool) -> bool:
         quota = limit_reached_line(account, outcome.reset_at) if outcome.hit else None
+        details = ". ".join(part for part in (quota, outcome.failure_reason) if part)
         checkout = _review_checkout(Path(request["worktree"]), launch["commit"]) if row["mode"] == "review" else None
         if runner_pid is None:
             return _journal.finish_late(
@@ -313,12 +314,12 @@ def _settle(
                 row["state"],
                 succeeded=outcome.succeeded,
                 exit_code=outcome.exit_code,
-                quota=quota,
+                reason=details,
                 checkout=checkout,
             )
         state = "stopped" if stopped or outcome.stopped else ("done" if outcome.succeeded else "failed")
         cause = UPDATE_STOP if stopped else ("stop requested" if state == "stopped" else None)
-        reason = ". ".join(part for part in (cause, quota) if part) or None
+        reason = ". ".join(part for part in (cause, details) if part) or None
         return _journal.finish(
             home,
             id,
