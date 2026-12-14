@@ -40,6 +40,7 @@ from legion.services.dispatch._security import SecurityError
 from legion.services.limits import check_account, limit_reached_line
 from legion.services.limits.limit_probes import Measurement
 from legion.services.repository import _lease
+from legion.services.runs._named_run import RunRefusalError
 from legion.services.workers._setup import enrolled_worker
 from legion.services.workers._ssh import WorkerError, require_system
 
@@ -61,7 +62,7 @@ class Placement(Protocol):
     def prepare(self, agent: Agent, repo: Path, worktree: Path) -> None: ...
     def probe(self, agent: Agent, cwd: Path, deadline: float) -> Measurement: ...
     def stage(self, home: Path, commit: str, archive: IO[bytes]) -> None: ...
-    def start(self, account: str) -> None: ...
+    def start(self, agent: Agent, /) -> None: ...
     def state(self, *, deadline: float | None = None) -> str: ...
     def stop(self) -> Literal["sealed", "unknown"]: ...
     def result(self, archive: IO[bytes]) -> None: ...
@@ -94,7 +95,8 @@ def _placement(home: Path, id: str, launch: Mapping[str, str], *, recover: bool 
         selector = "container" if "engine" in launch else "local"
     if parse_worker(selector)[0] == "container":
         return _contained_run.ContainedRun(home, id)
-    return _local_run.LocalRun(home, token) if selector == "local" else None
+    resume_session = launch.get("session") if launch.get("resume") else None
+    return _local_run.LocalRun(home, token, resume_session=resume_session) if selector == "local" else None
 
 
 def run_dispatch(home: Path, id: str, *, monotonic: Callable[[], float] = time.monotonic) -> int:
@@ -120,9 +122,12 @@ def _review_checkout(worktree: Path, commit: str) -> str:
         return "changed"
 
 
-def _probe_member(home: Path, request: Mapping[str, str], placement: Placement, agent: Agent) -> datetime | None:
+def _probe_member(home: Path, request: Mapping[str, str], placement: Placement, agent: Agent, stop_requested: Callable[[], bool]) -> datetime | None:
     worktree = Path(request["worktree"])
     placement.prepare(agent, Path(request["repo"]), worktree)
+    if agent.tool == "copilot" and isinstance(placement, (_remote_run.RemoteRun, _contained_run.ContainedRun)):
+        print(f"Checking Copilot sign-in for {agent.id} on {placement.location}...", file=sys.stderr, flush=True)
+        placement.require_copilot_login(home, agent, stop_requested)
     if agent.provider is not None:
         # A detached supervisor cannot ask the owner to sign in.
         _local_run.foundry_token()
@@ -168,9 +173,9 @@ def _run_exchange(home: Path, id: str, pid: int, request: Mapping[str, str], lau
         return non_start("stopped", UPDATE_STOP)
     with _stop_event.registered(home, account=(agent.tool, account, "member")), _stop_event.watching(home, stop.set, wait_for_stop=True):
         try:
-            reset = _probe_member(home, request, placement, agent)
-            current_account()
-        except (DetachError, SecurityError, DispatchError, SettingsError, StopIteration, OSError, ValueError, _local_run.FoundrySignInError) as error:
+            reset = _probe_member(home, request, placement, agent, stop.is_set)
+            agent = current_account()
+        except (DetachError, SecurityError, DispatchError, SettingsError, StopIteration, OSError, ValueError, RunRefusalError, _local_run.FoundrySignInError) as error:
             return refused(error, changed)
         if reset:
             return non_start("failed", limit_reached_line(account, reset))
@@ -178,7 +183,7 @@ def _run_exchange(home: Path, id: str, pid: int, request: Mapping[str, str], lau
             return non_start("stopped", UPDATE_STOP)
         if error := _stage(home, request, launch, placement, stopped, current_account):
             return refused(error, f"{placement.location}: the member did not start", staged=True)
-        return _wait_exchange(home, id, pid, account, placement, stop, monotonic)
+        return _wait_exchange(home, id, pid, agent, placement, stop, monotonic)
 
 
 # A stop that arrives while staging ends the run as stopped, with the staged inputs owed cleanup.
@@ -219,7 +224,7 @@ def _collect_exchange(home: Path, id: str, pid: int, placement: Placement, stop_
     return (row["exit_code"] or int(row["state"] == "failed")) if row is not None else 1
 
 
-def _wait_exchange(home: Path, id: str, pid: int, account: str, placement: Placement, stop: Event, monotonic: Callable[[], float]) -> int:
+def _wait_exchange(home: Path, id: str, pid: int, agent: Agent, placement: Placement, stop: Event, monotonic: Callable[[], float]) -> int:
     def stop_requested() -> bool:
         return stop.is_set() or _stop_event.stop_raised(home, pid=pid)
 
@@ -229,8 +234,8 @@ def _wait_exchange(home: Path, id: str, pid: int, account: str, placement: Place
         print(f"Starting member on {placement.location}...", file=sys.stderr, flush=True)
         # An interrupted reply cannot tell us whether the worker started. Only state is safe to retry.
         try:
-            placement.start(account)
-        except _contained_run.RuntimeGrantStartError as error:
+            placement.start(agent)
+        except (_contained_run.RuntimeGrantStartError, RunRefusalError) as error:
             state, reason = ("stopped", UPDATE_STOP) if stop_requested() else ("failed", str(error))
             code = _finish_exchange(home, id, pid, state, reason, settlement_cleanup=True)
             _collect_exchange(home, id, pid, placement, stop_requested)
@@ -320,13 +325,16 @@ def _settle(
         state = "stopped" if stopped or outcome.stopped else ("done" if outcome.succeeded else "failed")
         cause = UPDATE_STOP if stopped else ("stop requested" if state == "stopped" else None)
         reason = ". ".join(part for part in (cause, details) if part) or None
+        session = outcome.session
+        if request["tool"] == "copilot" and (state != "done" or stop_requested()):
+            session = None
         return _journal.finish(
             home,
             id,
             runner_pid,
             state,
             exit_code=outcome.exit_code,
-            session_id=outcome.session,
+            session_id=session,
             reason=reason,
             checkout=checkout,
             settlement_cleanup=True,

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import pytest
 from click.testing import CliRunner, Result
-from launcher_fakes import only_on_path
+from launcher_fakes import only_on_path, write_executable
 from ssh_fake import (
     SYSTEM,
     Workers,
@@ -82,7 +82,7 @@ def test_hello_is_read_only_and_reports_the_worker_identity(worker_home: Path, m
         "os": {"win32": "windows", "darwin": "macos", "linux": "linux"}[sys.platform],
         "root": str(worker_home / ".legion/run/remote"),
         "version": json.loads((_plugin.PLUGIN_ROOT / "plugin.json").read_text(encoding="utf-8"))["version"],
-        "programs": {"claude": False, "codex": False, "git": False},
+        "programs": {"claude": False, "codex": False, "copilot": False, "git": False},
     }
     assert not (worker_home / ".legion").exists()
     identity = seed_worker_identity(worker_home)
@@ -106,19 +106,47 @@ def test_fresh_worker_hello_finds_tools_on_worker_path(worker_home: Path, monkey
     if sys.platform == "win32":
         monkeypatch.setattr(sys, "argv", [str(binaries / "legion.exe")])
         (binaries / "claude.exe").touch()
-        for name in ("codex", "git"):
+        for name in ("codex", "copilot", "git"):
             (vendor / f"{name}.exe").touch()
         monkeypatch.setenv("LEGION_TEST_USER_PATH_FILE", str(worker_home / "user-path"))
         (worker_home / "user-path").write_text(str(vendor), encoding="utf-8")
     else:
         monkeypatch.setattr(sys, "argv", [str(binaries / "legion")])
-        for name in ("claude", "codex", "git"):
+        for name in ("claude", "codex", "copilot", "git"):
             (binaries / name).touch(mode=0o700)
     result = remote(worker_home, "hello")
     assert result.exit_code == 0, result.output
     hello = json.loads(result.stdout)
-    assert hello["programs"] == {"claude": True, "codex": True, "git": True}
+    assert hello["programs"] == {"claude": True, "codex": True, "copilot": True, "git": True}
     assert "versions" not in hello
+
+
+def test_copilot_versions_and_account_inventory_are_read_only(worker_home: Path, identity: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    binaries = worker_home / "bin"
+    binaries.mkdir()
+    only_on_path(monkeypatch, binaries)
+    write_executable(binaries, "copilot", {})
+    settings = _home.settings_path(worker_home)
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    agent = {"id": ACCOUNT, "tool": "copilot", "configDir": f"~/.legion/agents/{ACCOUNT}"}
+    configured = json.dumps({"schemaVersion": 1, "agents": [agent], "channels": []})
+    settings.write_text(configured, encoding="utf-8")
+
+    versions = remote(worker_home, "versions", identity)
+    assert versions.exit_code == 0, versions.output
+    assert json.loads(versions.stdout) == {"copilot": "1.0.125"}
+    accounts = remote(worker_home, "accounts", identity, "copilot")
+    assert accounts.exit_code == 0, accounts.output
+    assert json.loads(accounts.stdout) == {"accounts": [ACCOUNT]}
+
+    added = remote(worker_home, "account-add", identity, ACCOUNT, "copilot")
+    reason = f"Copilot sign-in storage has not been verified on SSH workers running {SYSTEM}."
+    assert (added.exit_code, added.stdout.strip()) == (2, reason)
+    for verb in ("account", "account-remove", "signin", "probe"):
+        refused = remote(worker_home, verb, identity, ACCOUNT)
+        assert (refused.exit_code, refused.stdout.strip()) == (2, reason)
+    assert settings.read_text(encoding="utf-8") == configured
+    assert not (worker_home / ".legion/agents" / ACCOUNT).exists()
 
 
 @pytest.mark.parametrize("verb", OPERANDS)
@@ -136,8 +164,8 @@ def test_every_verb_checks_operands_and_protocol(worker_home: Path, identity: st
 
 
 def test_new_protocol_takes_precedence_over_a_changed_operand_count(worker_home: Path) -> None:
-    result = remote(worker_home, "stage", "b" * 32, TOKEN, protocol="1")
-    assert (result.exit_code, result.stdout.strip()) == (2, f"exchange protocol 1 expected, worker speaks {PROTOCOL}; update Legion on the side that is older.")
+    result = remote(worker_home, "stage", "b" * 32, TOKEN, protocol="4")
+    assert (result.exit_code, result.stdout.strip()) == (2, "exchange protocol 4 expected, worker speaks 5; update Legion on the side that is older.")
     assert not (worker_home / ".legion").exists()
 
 
@@ -417,14 +445,22 @@ def test_shell_pipe_runs_the_real_entry_and_the_stock_account_tool(worker_home: 
 
 
 @pytest.mark.parametrize("stopped", [False, True])
-def test_start_and_supervisor_recheck_the_stock_account(worker_home: Path, identity: str, monkeypatch: pytest.MonkeyPatch, stopped: bool) -> None:
+@pytest.mark.parametrize("copilot", [False, True])
+def test_start_and_supervisor_recheck_the_stock_account(worker_home: Path, identity: str, monkeypatch: pytest.MonkeyPatch, stopped: bool, copilot: bool) -> None:
+    reason = "account is not a stock worker account in its own folder"
+    if copilot:
+        settings = _home.settings_path(worker_home)
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        agent = {"id": ACCOUNT, "tool": "copilot", "configDir": f"~/.legion/agents/{ACCOUNT}"}
+        settings.write_text(json.dumps({"schemaVersion": 1, "agents": [agent], "channels": []}), encoding="utf-8")
+        reason = f"Copilot sign-in storage has not been verified on SSH workers running {SYSTEM}."
     root = worker_home / ".legion/run/remote" / TOKEN
     (root / "repo").mkdir(parents=True)
     (root / "brief.md").write_bytes(b"task")
     (root / "launch.json").write_text('{"args":[],"stdin":false,"mode":"review","author":["Member","member@example.invalid"]}', encoding="utf-8")
     (root / "staged").write_text("b" * 40, encoding="ascii")
     refused = remote(worker_home, "start", identity, TOKEN, ACCOUNT)
-    assert (refused.exit_code, refused.stdout.strip()) == (2, "account is not a stock worker account in its own folder")
+    assert (refused.exit_code, refused.stdout.strip()) == (2, reason)
     assert not (root / "started").exists()
 
     if stopped:
@@ -436,4 +472,4 @@ def test_start_and_supervisor_recheck_the_stock_account(worker_home: Path, ident
     if stopped:
         assert not (root / "result/stderr.tail").exists()
     else:
-        assert (root / "result/stderr.tail").read_bytes() == b"account is not a stock worker account in its own folder\n"
+        assert (root / "result/stderr.tail").read_bytes() == (reason + "\n").encode()

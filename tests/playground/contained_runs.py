@@ -155,6 +155,15 @@ def test_real_linux_default_tool_isolation(qualification_home: Path) -> None:
     assert len(bases) == 1
 
 
+def test_real_linux_copilot_image(qualification_home: Path) -> None:
+    image = _contained.preflight(home=qualification_home, tool="copilot")
+    inspected = BaseEngine().inspect(image.image)
+    assert inspected is not None
+    version = inspected["Config"]["Labels"]["io.legion.container.version"]
+    output = docker("run", "--rm", "--pull=never", "--network=none", "--entrypoint", "/bin/sh", image.image, "-ec", 'if command -v node; then exit 1; fi; test "$(id -u)" = 1000; copilot --version')
+    assert f"GitHub Copilot CLI {version}." in output
+
+
 @pytest.fixture
 def qualification_dispatch(qualification_home: Path, monkeypatch: pytest.MonkeyPatch) -> DispatchBench:
     home = qualification_home

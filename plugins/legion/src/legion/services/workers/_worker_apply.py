@@ -48,7 +48,10 @@ def _version_step(name: str, before: str | None, after: str) -> None:
 
 
 def _vendor(installer: _tool_install.ToolInstaller, name: str, before: str | None) -> None:
-    code = installer.install(name, "zip" if name == "git" else None, reinstall=name != "git")
+    method = "zip" if name == "git" else None
+    if name == "copilot" and installer.platform == "windows":
+        method = "msi"
+    code = installer.install(name, method, reinstall=name != "git")
     # Windows installers register new folders on the saved PATH.
     with _lifecycle.saved_path():
         after = _tool_install.installed_version(_tool_install.find_recipe(name))

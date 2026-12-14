@@ -21,13 +21,17 @@ from legion.services.dispatch import (
 )
 
 
-def test_folder_selection_accepts_a_container_that_has_not_signed_in(tmp_path: Path) -> None:
+@pytest.mark.parametrize("tool", ["claude", "copilot"])
+def test_folder_selection_accepts_a_container_that_has_not_signed_in(tmp_path: Path, tool: str) -> None:
     folder = tmp_path / "profile"
     folder.mkdir()
-    agent = Agent.model_validate({"id": "claude-box", "tool": "claude", "worker": "container", "configDir": str(folder)})
+    agent = Agent.model_validate({"id": f"{tool}-box", "tool": tool, "worker": "container", "configDir": str(folder)})
     assert _security.container_folder(tmp_path, agent, settings_for(agent)) == folder.resolve()
-    with pytest.raises(_security.SecurityError, match="file-backed login"):
-        _security.guest_folder(tmp_path, agent, settings_for(agent))
+    if tool == "copilot":
+        assert _security.guest_folder(tmp_path, agent, settings_for(agent)) == folder.resolve()
+    else:
+        with pytest.raises(_security.SecurityError, match="file-backed login"):
+            _security.guest_folder(tmp_path, agent, settings_for(agent))
 
 
 @pytest.mark.parametrize("worker", ["local", "container"])

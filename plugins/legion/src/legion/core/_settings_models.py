@@ -142,7 +142,21 @@ class Worker(SettingsModel):
 _HOST_WORKERS = ["local", "container"]
 _REMOTE_REFUSED = ["config_dir", "provider", "command"]
 _CONTAINER_REFUSED = ["provider", "command"]
-REMOTE_TOOLS = ["claude", "codex"]
+CONTAINER_TOOLS = ["claude", "codex", "copilot"]
+REMOTE_TOOLS = list(CONTAINER_TOOLS)
+COPILOT_PROVEN_SSH_SYSTEMS: tuple[WorkerSystem, ...] = ()
+
+
+def copilot_ssh_refusal(tool: str, system: WorkerSystem | None) -> str | None:
+    if tool != "copilot" or system in COPILOT_PROVEN_SSH_SYSTEMS:
+        return None
+    if system is None:
+        if COPILOT_PROVEN_SSH_SYSTEMS:
+            return None  # The worker's system will be checked when it is known.
+        return "Copilot sign-in storage has not been verified on SSH workers."
+    return f"Copilot sign-in storage has not been verified on SSH workers running {system}."
+
+
 Placement = Literal["local", "container", "ssh"]
 _CONTAINER_PATTERN = rf"^container(:{NAME_PATTERN})?$"
 # Windows device names that fit NAME_PATTERN. Reject them on every host.
@@ -193,7 +207,7 @@ def _agent_schema(schema: JsonSchemaValue, model: type[SettingsModel]) -> None:
     schema["else"] = {
         "required": ["configDir"],
         "if": {"required": ["worker"], "properties": {"worker": {"pattern": _CONTAINER_PATTERN}}},
-        "then": {"properties": {"tool": {"enum": list(REMOTE_TOOLS)}, **dict.fromkeys(_CONTAINER_REFUSED, False)}},
+        "then": {"properties": {"tool": {"enum": list(CONTAINER_TOOLS)}, **dict.fromkeys(_CONTAINER_REFUSED, False)}},
     }
 
 
@@ -266,7 +280,7 @@ class Agent(SettingsModel):
         if extra:
             location = "a worker" if destination == "ssh" else "a container"
             raise ValueError(f"an account on {location} does not allow {', '.join(extra)}")
-        if destination == "container" and self.tool not in REMOTE_TOOLS:
+        if destination == "container" and self.tool not in CONTAINER_TOOLS:
             raise ValueError(f"tool '{self.tool}' does not run in a container")
         return self
 
@@ -550,13 +564,21 @@ class Install(InstallRecipe):
     hint: str
 
 
+class OverseerNameArgs(ToolModel):
+    arguments: Annotated[list[str], Field(min_length=1, description="Overseer session naming arguments. Replace {name} in each argument with the display name.")]
+    on_resume: bool = False
+
+
 class ToolDescriptor(ToolModel):
     schema_version: SchemaVersion
     id: Name
     command: Text
     config_env: EnvironmentName
+    signin_args: list[str]
+    login_files: dict[Literal["ready", "link"], Annotated[str, Field(pattern=r"^\.?[A-Za-z0-9][A-Za-z0-9_.-]*$")]]
     foundry: Optional[Foundry]
     overseer_args: list[str]
+    overseer_name_args: Optional[OverseerNameArgs] = None
     allow_rules: Optional[UniqueItems[list[Text]]] = None
     account_settings: Optional[dict[str, dict[str, str]]] = None
     plugin: Plugin

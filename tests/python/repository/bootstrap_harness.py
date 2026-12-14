@@ -123,7 +123,7 @@ switch ($Mode) {
         $script:fakeUvPath = Join-Path $Scratch '.local/bin/uv.exe'
         $parameters.Identity = '0123456789abcdef0123456789abcdef'
         $parameters.Intent = $Mode.Substring('worker-'.Length)
-        $parameters.Tool = @('claude', 'codex')
+        $parameters.Tool = @('claude', 'codex', 'copilot')
         $parameters.Ref = 'main'
         if ($env:FAKE_WORKER_FAULT -in @('python', 'apply')) { $env:FAKE_UV_EXIT = '3' }
         Invoke-InstallBootstrap -Parameters $parameters -CheckoutRoot (Join-Path $Scratch 'checkout')

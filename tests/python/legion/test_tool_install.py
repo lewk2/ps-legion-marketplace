@@ -29,7 +29,7 @@ if os.name == "nt":
 REPO = Path(__file__).resolve().parents[3]
 SOURCES: dict[str, Any] = json.loads((REPO / "tests/fixtures/install/sources.json").read_text(encoding="utf-8"))
 FOURTH: dict[str, Any] = json.loads((REPO / "tests/fixtures/tools/legion-fourth/tool.json").read_text(encoding="utf-8"))["install"]
-CHOICE = "choose --method msi (official installer, needs admin) or --method zip (user folder, no admin)"
+CHOICE = "choose --method msi (official installer, may need admin) or --method zip (user folder, no admin)"
 HASH = "1" * 64
 VENDOR_PREFIX = "exec </dev/null; set -o pipefail; "
 WINGET_FLAGS = " --source winget --accept-source-agreements --accept-package-agreements"
@@ -82,8 +82,8 @@ class Bench:
     def installed_version(self, item: InstallRecipe) -> Optional[str]:
         return "1.2.3" if item.check[0] in self.installed else None
 
-    def installer(self, platform: str = "windows", yes: bool = False) -> ToolInstaller:
-        installer = ToolInstaller(self.home, platform, yes, self.lines.append)
+    def installer(self, platform: str = "windows", yes: bool = False, *, unattended: bool = False) -> ToolInstaller:
+        installer = ToolInstaller(self.home, platform, yes, self.lines.append, unattended=unattended)
         installer.execute = self.execute
         installer.fetch_text = self.fetch_text
         installer.download_file = self.download_file
@@ -839,6 +839,17 @@ def test_a_download_that_is_not_https_is_a_tool_install_error(tmp_path: Path) ->
 
 
 # --- the vendor recipes on macOS and Linux ---
+
+
+def test_unattended_copilot_install_refuses_missing_node_before_running_package_managers(bench: Bench) -> None:
+    bench.available = {"brew", "npm"}
+    installer = bench.installer("macos", yes=True, unattended=True)
+
+    with pytest.raises(ToolInstallError, match=r"copilot needs node; install it for this login, then run this again"):
+        installer.install("copilot")
+
+    assert bench.commands == []
+    assert bench.requests == []
 
 
 @pytest.mark.parametrize("tool", ["claude", "codex"])

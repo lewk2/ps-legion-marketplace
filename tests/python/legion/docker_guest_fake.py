@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
+from limits_fake_cli import metadata
 from legion.core._exchange_archive import INPUT_LAUNCH, INPUT_PACK, unpack_input
 from legion.core._run import hidden_creation_flags
 from legion.core._runtime_grants import (
@@ -188,6 +189,15 @@ def unpack_stage(root: Path) -> None:
 def named(id: str, token: str) -> NamedRun:
     root = guest_paths(id, token)
     return NamedRun(root, within=state)
+
+
+def probe() -> int:
+    fixture = state / "probe.json"
+    if not fixture.is_file():
+        return 1
+    tool = args[-1].removeprefix("/usr/local/bin/")
+    os.environ["LEGION_FAKE_LOG"] = str(state)
+    return metadata(tool, str(fixture))
 
 
 def helper() -> None:

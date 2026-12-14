@@ -1,5 +1,6 @@
 import json
 import os
+import runpy
 import shlex
 import shutil
 import subprocess
@@ -20,15 +21,22 @@ from fake_cli import (
     MARKETPLACE,
     PLUGIN,
     plugin_root,
+    write_shim,
 )
 from lease_fakes import write_lease
 from mcp_protocol_fake import Connection
-from ssh_fake import SYSTEM, Workers, windows_executable
+from ssh_fake import (
+    COPILOT,
+    SYSTEM,
+    Workers,
+    windows_executable,
+)
 
 from legion.cli import main
 from legion.core import _home, _plugin, _stop_event
 from legion.core._launch_record import LAUNCH_ID
 from legion.core._pack import build_member_pack
+from legion.core import _settings_models
 from legion.services.dispatch import (
     DispatchError,
     Request,
@@ -45,6 +53,8 @@ from legion.services.dispatch import (
     wait,
 )
 from legion.core._lifetime import administrator
+from legion.services.limits import _pool
+from legion.services.workers import _remote
 from waiting import WaitTimeoutError, eventually
 
 ID = "task-1"
@@ -114,6 +124,9 @@ from pathlib import Path
 sys.path.pop(0)
 os.environ['LEGION_TEST_USER_PATH_FILE'] = str(Path('empty-user-path').resolve())
 from legion.core._skill_limits import load_limits
+from legion.core import _settings_models
+if Path("prove-copilot").is_file():
+    _settings_models.COPILOT_PROVEN_SSH_SYSTEMS = ({"win32": "windows", "linux": "linux", "darwin": "macos"}[sys.platform],)
 reader = load_limits("claude")
 reader.ARGUMENTS = ("-I", str(Path("reader.py").resolve()), reader.__file__)
 from legion.cli import main
@@ -210,7 +223,7 @@ class Bench:
     def verbs(self) -> list[str]:
         return [call[call.index("--") + 4] for call in self.workers.remote_calls()]
 
-    def reserve(self, *args: str, model: str | None = None) -> None:
+    def reserve(self, *args: str, model: str | None = None, tool: str = "claude") -> None:
         worktree = self.home / "wt"
         target = _target_git.capture(worktree)
         attachment = self.home / "attachment.txt"
@@ -218,6 +231,7 @@ class Bench:
         with _attachments.stage(self.home, self.home / "repo", worktree, [attachment]) as snapshot:
             assert reserve(
                 self.home,
+                tool=tool,
                 model=model,
                 launch_id=HOST_LAUNCH,
                 streams=_exchange.stream_destinations(str(worktree / ".legion/temp/report.md.log")),
@@ -226,7 +240,7 @@ class Bench:
                     "identity": IDENTITY,
                     "run_token": TOKEN,
                     "remote": "pending",
-                    "fingerprint": ["claude", None, f"worker:{IDENTITY}:{ACCOUNT}"],
+                    "fingerprint": [tool, None, f"worker:{IDENTITY}:{ACCOUNT}"],
                     "launch_id": HOST_LAUNCH,
                     "commit": target.commit,
                     "ref": target.ref,
@@ -489,7 +503,16 @@ def test_limits_of_a_replaced_worker_is_unknown(bench: Bench, blocked: bool) -> 
 
 
 @pytest.mark.integration
-def test_remote_dispatch_wait_collect_and_close(bench: Bench) -> None:
+def test_remote_dispatch_wait_collect_and_close(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    plan_requests: list[dict[str, str]] = []
+    real_run = subprocess.run
+
+    def record_plan_request(command: list[str], **kwargs: Any) -> subprocess.CompletedProcess[Any]:
+        if str(command[-1]).endswith("plan.py"):
+            plan_requests.append(json.loads(kwargs["input"]))
+        return real_run(command, **kwargs)
+
+    monkeypatch.setattr(subprocess, "run", record_plan_request)
     worktree = bench.home / "wt"
     output = worktree / ".legion/temp"
     attachment = bench.home / "attachment.txt"
@@ -507,6 +530,9 @@ def test_remote_dispatch_wait_collect_and_close(bench: Bench) -> None:
         attachments=[attachment],
     )
     receipt = start(bench.home, request, codex_thread=SESSION)
+    (plan_request,) = plan_requests
+    assert Path(plan_request["run"]).parent == bench.run.parent
+    assert Path(plan_request["run"]) == Path(plan_request["brief"]).parent
     assert receipt.guest_check_pending
     waited = bench.cli("wait", ID, "--timeout", "45")
     assert waited.exit_code == 0, waited.output
@@ -629,6 +655,98 @@ def test_limit_probe_blocks_before_staging(bench: Bench, model: str | None) -> N
     assert "limit reached on claude-a" in bench.row()["reason"]
     assert bench.row()["state"] == "failed"
     assert _journal.unsettled(bench.home) == []
+
+
+@pytest.mark.integration
+def test_copilot_admission_refuses_an_unproven_worker(bench: Bench) -> None:
+    settings = _home.settings_path(bench.home)
+    settings.write_text(settings.read_text(encoding="utf-8").replace('"tool": "claude"', '"tool": "copilot"'), encoding="utf-8")
+    worktree = bench.home / "wt"
+    output = worktree / ".legion/temp"
+    request = Request(id=ID, account=ACCOUNT, mode="build", brief=output / "brief.md", report=output / "report.md", repo=bench.home / "repo", worktree=worktree, intent=INTENT)
+    with pytest.raises(DispatchError, match="Copilot sign-in storage has not been verified on SSH workers"):
+        start(bench.home, request, codex_thread=SESSION)
+    assert _journal.get(bench.home, ID) is None
+    assert bench.verbs() == []
+
+
+@pytest.fixture
+def copilot_worker(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> Path:
+    monkeypatch.setattr(_settings_models, "COPILOT_PROVEN_SSH_SYSTEMS", (SYSTEM,))
+    for home in (bench.home, bench.worker_home):
+        settings = _home.settings_path(home)
+        settings.write_text(settings.read_text(encoding="utf-8").replace('"tool": "claude"', '"tool": "copilot"'), encoding="utf-8")
+    script = bench.worker_home.parent / "copilot.py"
+    script.write_text(COPILOT, encoding="utf-8")
+    write_shim(bench.worker_home.parent / "bin", "copilot", script)
+    (bench.worker_home / "prove-copilot").touch()
+    return bench.worker_home / ".legion/agents" / ACCOUNT
+
+
+@pytest.mark.integration
+@pytest.mark.usefixtures("copilot_worker")
+@pytest.mark.parametrize(
+    ("version", "reason"),
+    [
+        ("1.0.124", "Copilot CLI 1.0.124 is older than 1.0.125; update it and dispatch again"),
+        (None, f"cannot read the Copilot CLI version on worker {WORKER}; check the installation and dispatch again"),
+    ],
+)
+def test_copilot_admission_refuses_old_or_missing_worker_version(bench: Bench, version: str | None, reason: str) -> None:
+    if version is not None:
+        (bench.worker_home.parent / "copilot-version").write_text(version, encoding="ascii")
+    worktree = bench.home / "wt"
+    output = worktree / ".legion/temp"
+    request = Request(id=ID, account=ACCOUNT, mode="build", brief=output / "brief.md", report=output / "report.md", repo=bench.home / "repo", worktree=worktree, intent=INTENT)
+    with pytest.raises(DispatchError) as refused:
+        start(bench.home, request, codex_thread=SESSION)
+    assert str(refused.value) == reason
+    assert _journal.get(bench.home, ID) is None
+    assert bench.verbs() == ["hello", "versions"]
+    assert not bench.run.exists()
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("login", "pinned", "probe_error", "reason"),
+    [
+        ("sample-user", None, False, "has no verified Copilot sign-in"),
+        (None, "sample-user", False, "is signed out of Copilot"),
+        ("other-user", "sample-user", False, "is signed in to Copilot as a different identity"),
+        ("sample-user", "sample-user", True, "could not verify Copilot sign-in"),
+    ],
+)
+def test_copilot_login_refusals_precede_quota_and_staging(bench: Bench, copilot_worker: Path, login: str | None, pinned: str | None, probe_error: bool, reason: str) -> None:
+    if login:
+        (copilot_worker / "fixture-login").write_text(login, encoding="ascii")
+    if probe_error:
+        (copilot_worker / "probe-error").touch()
+    if pinned:
+        selected = _runner.account_and_worker(bench.home, ACCOUNT)
+        assert selected is not None
+        assert _pool.enroll_identity(bench.home, *selected, ("github.com", pinned))
+    bench.reserve(tool="copilot")
+    assert run_dispatch(bench.home, ID) == 1
+    assert reason in bench.row()["reason"]
+    assert f"legion account signin {ACCOUNT}" in bench.row()["reason"]
+    assert bench.verbs() == ["probe"]
+    assert (copilot_worker / "rpc-methods").read_text(encoding="ascii").splitlines() == ["auth.getStatus"]
+    assert not bench.run.exists()
+
+
+@pytest.mark.integration
+def test_copilot_reopen_refuses_a_missing_worker_session(bench: Bench, copilot_worker: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    (bench.run / "repo").mkdir(parents=True)
+    (bench.run / "brief.md").write_text("reopen the session", encoding="utf-8")
+    (bench.run / "staged").write_text("b" * 40, encoding="ascii")
+    launch = {"args": [f"--resume={SESSION}"], "stdin": False, "mode": "review", "author": ["Member", "member@example.invalid"], "session": SESSION}
+    (bench.run / "launch.json").write_text(json.dumps(launch), encoding="utf-8")
+    monkeypatch.setenv("PATH", str(bench.worker_home.parent / "bin"))
+    monkeypatch.setattr(sys, "argv", ["_remote.py", str(bench.worker_home), TOKEN, ACCOUNT])
+    runpy.run_path(str(Path(_remote.__file__)), run_name="__main__")
+    stderr = bench.run / "result/stderr.tail"
+    assert f"Copilot session {SESSION} is missing from account {ACCOUNT}; start a fresh dispatch" in stderr.read_text(encoding="utf-8")
+    assert not (copilot_worker / "member-started").exists()
 
 
 @pytest.mark.integration

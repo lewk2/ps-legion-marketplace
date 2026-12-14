@@ -327,7 +327,14 @@ def test_remote_account_must_name_a_known_worker_and_a_supported_tool() -> None:
     remote = {"id": "claude-remote", "tool": "claude", "worker": "build-box"}
     assert worker_issues([remote]) == []
     assert worker_issues([remote | {"worker": "other-box"}]) == ["agents: account 'claude-remote' names unknown worker 'other-box'"]
-    assert worker_issues([remote | {"tool": "copilot"}]) == ["agents: account 'claude-remote' cannot run on a worker; tool 'copilot' runs on this machine only"]
+
+
+@pytest.mark.parametrize("system", ["linux", "windows", "macos"])
+def test_copilot_worker_settings_refuse_an_unproven_system(system: str) -> None:
+    remote = {"id": "copilot-a", "tool": "copilot", "worker": "build-box"}
+    assert worker_issues([remote], workers=[WORKER_SETTINGS["workers"][0] | {"os": system}]) == [
+        f"agents: account 'copilot-a': Copilot sign-in storage has not been verified on SSH workers running {system}."
+    ]
 
 
 def test_worker_ids_are_unique() -> None:

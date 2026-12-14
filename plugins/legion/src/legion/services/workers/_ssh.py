@@ -12,6 +12,7 @@ from dataclasses import dataclass
 from io import BytesIO
 from typing import Literal
 
+from legion.core._exchange_archive import EXCHANGE_TOOLS
 from legion.core._run import TransferLimitError, hidden_creation_flags, receive_bytes
 from legion.core._settings_models import NAME_PATTERN, WorkerSystem
 
@@ -78,7 +79,7 @@ _LOADER = r"""
 $ErrorActionPreference = 'Stop'
 [Console]::InputEncoding = [Text.Encoding]::UTF8
 $header = [Console]::ReadLine()
-if ($header -cnotmatch '\A([0-9a-f]{32}) (enroll|verify) (-|claude|codex|claude,codex) (release|main)\z') { exit 1 }
+if ($header -cnotmatch '\A([0-9a-f]{32}) (enroll|verify) (-|claude(?:,codex)?(?:,copilot)?|codex(?:,copilot)?|copilot) (release|main)\z') { exit 1 }
 $parameters = @{Identity=$Matches[1]; Intent=$Matches[2]; Ref=$Matches[4]}
 if ($Matches[3] -ne '-') { $parameters.Tool = $Matches[3].Split(',') }
 $script = [Text.StringBuilder]::new()
@@ -282,7 +283,7 @@ def _reply(code: int, out: bytes, stderr: bytes, system: WorkerSystem | None = N
 
 
 def send_bootstrap(worker: str, system: WorkerSystem, script: str, identity: str, intent: str, tools: list[str], ref: str, *, progress: Callable[[bytes], None] | None = None) -> Reply:
-    if not re.fullmatch(r"[0-9a-f]{32}", identity) or intent not in ("enroll", "verify") or ref not in ("release", "main") or set(tools) - {"claude", "codex"}:
+    if not re.fullmatch(r"[0-9a-f]{32}", identity) or intent not in ("enroll", "verify") or ref not in ("release", "main") or set(tools).difference(EXCHANGE_TOOLS):
         raise WorkerError(f"worker {worker}: refused to send an operand that is not a plain word.")
     check_config(worker)
     tools = sorted(set(tools))

@@ -296,6 +296,27 @@
       ],
       "type": "object"
     },
+    "OverseerNameArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "arguments": {
+          "description": "Overseer session naming arguments. Replace {name} in each argument with the display name.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "onResume": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "arguments"
+      ],
+      "type": "object"
+    },
     "Platform": {
       "additionalProperties": false,
       "properties": {
@@ -524,6 +545,25 @@
       "pattern": "^[A-Z_][A-Z0-9_]*$",
       "type": "string"
     },
+    "signinArgs": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "loginFiles": {
+      "additionalProperties": {
+        "pattern": "^\\.?[A-Za-z0-9][A-Za-z0-9_.-]*$",
+        "type": "string"
+      },
+      "propertyNames": {
+        "enum": [
+          "ready",
+          "link"
+        ]
+      },
+      "type": "object"
+    },
     "foundry": {
       "anyOf": [
         {
@@ -539,6 +579,9 @@
         "type": "string"
       },
       "type": "array"
+    },
+    "overseerNameArgs": {
+      "$ref": "#/$defs/OverseerNameArgs"
     },
     "allowRules": {
       "items": {
@@ -572,6 +615,8 @@
     "id",
     "command",
     "configEnv",
+    "signinArgs",
+    "loginFiles",
     "foundry",
     "overseerArgs",
     "plugin",

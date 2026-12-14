@@ -1,5 +1,6 @@
 import json
 import os
+import shutil
 import subprocess
 import sys
 import time
@@ -9,18 +10,29 @@ from types import SimpleNamespace
 
 import pytest
 from ssh_fake import (
+    COPILOT,
     ECHO_LEGION,
     NATIVE_PROGRAM,
     PROGRAMS,
     SYSTEM,
     Workers,
+    seed_worker_identity,
     windows_executable,
 )
 
-from fake_cli import write_shim
+from fake_cli import plugin_root, write_shim
 
+from legion.core import (
+    _home,
+    _plugin,
+    _settings_io,
+    _settings_models,
+)
+from legion.core._lifetime import administrator
+from legion.services.limits import _pool
 from legion.services.workers import (
     WorkerError,
+    _setup,
     _ssh,
     check_config,
     connect,
@@ -51,6 +63,60 @@ OVERRIDDEN = [
     f"remotecommand echo {MARKER}",
     "updatehostkeys yes",
 ]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("declined", [False, True])
+def test_copilot_signin_enrolls_only_a_saved_login(ssh_fake: Workers, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, declined: bool) -> None:
+    if administrator():
+        pytest.skip("worker success requires an unelevated login")
+    monkeypatch.setattr(_settings_models, "COPILOT_PROVEN_SSH_SYSTEMS", (SYSTEM,))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    worker = ssh_fake.add(
+        "build-box",
+        legion=(
+            "import os, sys\n"
+            "from pathlib import Path\n"
+            "from legion.core import _settings_models\n"
+            "from legion.services.workers._remote import main\n"
+            f"_settings_models.COPILOT_PROVEN_SSH_SYSTEMS = ({SYSTEM!r},)\n"
+            "for name in ('GH_TOKEN', 'GITHUB_TOKEN', 'COPILOT_GITHUB_TOKEN'):\n"
+            "    os.environ[name] = 'fixture-ambient'\n"
+            "sys.exit(main(sys.argv[2:], home=Path.cwd()))\n"
+        ),
+    )
+    identity = seed_worker_identity(worker)
+    host = tmp_path / "host"
+    account = "copilot-a"
+    folder = worker / ".legion/agents" / account
+    cache = plugin_root("copilot", folder)
+    cache.mkdir(parents=True)
+    shutil.copyfile(_plugin.PLUGIN_ROOT / "plugin.json", cache / "plugin.json")
+    if declined:
+        (folder / "decline").touch()
+    script = worker.parent / "copilot.py"
+    script.write_text(COPILOT, encoding="utf-8")
+    write_shim(worker.parent / "bin", "copilot", script)
+    for root, placement in [(host, {"worker": "build-box"}), (worker, {"configDir": f"~/.legion/agents/{account}"})]:
+        settings = _home.settings_path(root)
+        settings.parent.mkdir(parents=True, exist_ok=True)
+        row = {"schemaVersion": 1, "channels": [], "agents": [{"id": account, "tool": "copilot", **placement}]}
+        if root == host:
+            row["workers"] = [{"id": "build-box", "os": SYSTEM, "identity": identity}]
+        settings.write_text(json.dumps(row), encoding="utf-8")
+    if declined:
+        with pytest.raises(WorkerError, match=f"account {account} is signed out of Copilot"):
+            _setup.signin(host, account)
+    else:
+        assert _setup.signin(host, account) == 0
+    calls = ssh_fake.remote_calls()
+    assert [call[call.index("--") + 4] for call in calls] == ["account", "signin", "probe"]
+    assert [call[0] for call in calls] == ["-T", "-t", "-T"]
+    assert (folder / "rpc-methods").read_text(encoding="ascii").splitlines() == ["auth.getStatus"]
+    settings = _settings_io.load(host)
+    [agent] = settings.agents
+    binding = _settings_models.resolve_worker(settings, agent.worker)
+    assert _pool.pinned_identity_matches(host, agent, binding, ("github.com", "sample-user")) is (None if declined else True)
 
 
 @pytest.fixture

@@ -105,6 +105,7 @@ class Launch(TypedDict):
     commit: str
     ref: str | None
     fingerprint: list[str | None]
+    session: NotRequired[str]
     attachment_directory: NotRequired[str]
     review_git_dir: NotRequired[str]
 
@@ -186,7 +187,10 @@ def input_archive(home: Path, request: Mapping[str, str], launch: Launch) -> Ite
         )
         staged_brief.write_bytes((build_member_pack(request["tool"]) + "\n---\n\n").encode() + header.encode() + brief.read_bytes())
         spec = directory / "launch.json"
-        spec.write_text(json.dumps({"args": launch["args"], "stdin": launch["stdin"], "mode": request["mode"], "author": _target_git.author(target)}), encoding="utf-8")
+        spec_data = {"args": launch["args"], "stdin": launch["stdin"], "mode": request["mode"], "author": _target_git.author(target)}
+        if "session" in launch:
+            spec_data["session"] = launch["session"]
+        spec.write_text(json.dumps(spec_data), encoding="utf-8")
         objects = directory / INPUT_PACK
         pack_objects(target, objects)
         inbox = _attachments.inbox_path(home, launch.get("attachment_directory"))
@@ -555,6 +559,8 @@ def settle(
                         stopped = tip is None
                     if stopped or not outcome.succeeded:
                         publish_file(bundle, _journal.unimported_bundle(Path(request["report"]), id), root=worktree, id=id)
+                if request["tool"] == "copilot" and outcome.session != launch.get("session"):
+                    outcome = replace(outcome, session=None)
                 if outcome.exit_code and not (stopped or outcome.stopped):
                     reason = _failure_reason(result, tool=request["tool"], model=request.get("model"), account=request["account"], log=request["log"], streams=streams)
                     outcome = replace(outcome, failure_reason=reason)

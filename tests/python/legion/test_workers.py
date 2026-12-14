@@ -24,10 +24,16 @@ from legion.core import _home, _settings_io
 from legion.core._plugin import PLUGIN_ROOT
 from legion.core._run import TransferLimitError, receive_bytes
 from legion.core._settings_models import WorkerSystem
-from legion.core._settings_models import Agent, PersonalisationSettings, ssh_selector
+from legion.core._settings_models import (
+    Agent,
+    PersonalisationSettings,
+    resolve_worker,
+    ssh_selector,
+)
 from legion.services.accounts import _accounts, _remove
 from legion.services.dispatch import _admit
 from legion.services.installation._uv_tool import plugin_version
+from legion.services.limits import _pool
 from legion.services.workers import (
     Failure,
     Reply,
@@ -41,7 +47,7 @@ from legion.services.workers import _ssh
 IDENTITY = "5b1e" * 8
 OTHER = "9c2d" * 8
 MARKER = "synthetic-secret-value"
-PROTOCOL_LINE = "exchange protocol 4 expected, worker speaks 2; update Legion on the side that is older."
+PROTOCOL_LINE = "exchange protocol 5 expected, worker speaks 4; update Legion on the side that is older."
 ADMIN = "Legion does not run as an administrator on a worker; use a dedicated login."
 FREE_LOGIN = "When no Legion host or alias uses this login, delete ~/.legion/run/remote/identity on the worker."
 CLAUDE_MISSING = Reply(2, b"the claude program is not installed on this worker", None)
@@ -49,8 +55,8 @@ INCOMPLETE = "preparation stopped before it finished; the worker may still be fi
 LEGION_VERSION = plugin_version(PLUGIN_ROOT)
 
 
-def hello(identity: str | None, os: str = "linux", protocol: object = 4, version: str = LEGION_VERSION, claude: str = "2.1.38") -> Reply:
-    programs = {"claude": True, "codex": False, "git": True}
+def hello(identity: str | None, os: str = "linux", protocol: object = 5, version: str = LEGION_VERSION, claude: str = "2.1.38", *, copilot: bool = False) -> Reply:
+    programs = {"claude": True, "codex": False, "copilot": copilot, "git": True}
     reply = {"protocol": protocol, "os": os, "root": "/run/remote", "identity": identity, "version": version, "programs": programs, "versions": {"claude": claude}}
     return Reply(0, json.dumps(reply).encode(), None)
 
@@ -203,7 +209,11 @@ def test_deploy_refuses_a_held_dispatch_lock(home: Path, transport: Transport, m
         (hello(OTHER), True, _setup.DIFFERENT_MACHINE),
         (hello(OTHER), False, _setup.OTHER_HOST),
         (Reply(2, ADMIN.encode(), None), False, _setup.ADMIN),
-        (hello(IDENTITY, protocol=5), True, "worker {w} speaks exchange protocol 5; update Legion on this machine first, then run this again."),
+        (
+            Reply(2, b"exchange protocol 5 expected, worker speaks 6; update Legion on the side that is older.", None),
+            True,
+            "worker {w} speaks exchange protocol 6; update Legion on this machine first, then run this again.",
+        ),
     ],
 )
 def test_deploy_refuses_before_changing_the_record(home: Path, transport: Transport, hello_reply: Reply, recorded: bool, message: str) -> None:
@@ -243,6 +253,28 @@ def test_remove_with_a_shared_identity_gives_conditional_cleanup_advice(home: Pa
     save_settings(home, settings)
     assert _setup.remove(home, "build-box") == [f"removed: worker build-box (nothing was changed on the worker). {FREE_LOGIN}"]
     assert [entry.id for entry in stored(home).workers or []] == ["other-box"]
+
+
+def test_host_reads_copilot_in_worker_inventory(transport: Transport) -> None:
+    transport.reply(hello=hello(IDENTITY, copilot=True), versions=Reply(0, b'{"copilot":"1.0.125","unknown":"1.0.0"}', None))
+    inventory = _setup.deploy_hello("build-box", "linux", recorded=True)
+    assert inventory.programs == {"claude": True, "codex": False, "copilot": True, "git": True}
+    assert _setup.with_versions("build-box", "linux", inventory).versions == {"copilot": "1.0.125"}
+
+
+def test_host_refuses_a_protocol_four_worker(transport: Transport) -> None:
+    transport.reply(hello=Reply(2, PROTOCOL_LINE.encode(), None))
+    with pytest.raises(WorkerError, match="exchange protocol 5 expected, worker speaks 4"):
+        _setup.ask("build-box", "linux", "hello")
+    assert transport.calls == [("hello", "5")]
+
+
+def test_host_refuses_a_protocol_five_inventory_missing_copilot(transport: Transport) -> None:
+    response = json.loads(hello(IDENTITY).out)
+    del response["programs"]["copilot"]
+    transport.reply(hello=Reply(0, json.dumps(response).encode(), None))
+    with pytest.raises(WorkerError, match="the worker gave an answer this Legion does not understand"):
+        _setup.deploy_hello("build-box", "linux", recorded=True)
 
 
 def test_deploy_refuses_a_current_protocol_worker_missing_versions(home: Path, transport: Transport) -> None:
@@ -300,6 +332,8 @@ def test_posix_bootstrap_uses_fixed_command_and_plain_text(monkeypatch: pytest.M
             "claude",
             "--tool",
             "codex",
+            "--tool",
+            "copilot",
             "--main",
         ]
         assert kwargs["stdin"] == b"printf 'fixture\\n'\n"
@@ -309,12 +343,47 @@ def test_posix_bootstrap_uses_fixed_command_and_plain_text(monkeypatch: pytest.M
     monkeypatch.setattr(_ssh.shutil, "which", lambda *_args, **_kwargs: "fake-ssh")
     monkeypatch.setattr(_ssh, "check_config", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(_ssh, "receive_bytes", ssh)
-    result = _ssh.send_bootstrap("build-box", "linux", "printf 'fixture\\n'\n", IDENTITY, "verify", ["codex", "claude"], "main")
+    result = _ssh.send_bootstrap("build-box", "linux", "printf 'fixture\\n'\n", IDENTITY, "verify", ["copilot", "codex", "claude"], "main")
     assert result.out == b"legion-deploy done\n"
 
 
 def deploy(home: Path, *flags: str) -> Result:
     return CliRunner().invoke(main, ["--home", str(home), "remote", "deploy", "build-box", *flags])
+
+
+@pytest.mark.parametrize("ready", [False, True])
+def test_approved_deploy_reports_copilot_progress_or_prerequisite(home: Path, transport: Transport, monkeypatch: pytest.MonkeyPatch, ready: bool) -> None:
+    transport.reply(hello=Reply(127, b"", "legion not found"))
+
+    def ssh(command: list[str], _environment: dict[str, str], output: IO[bytes], *, progress: Callable[[bytes], None], **_kwargs: object) -> tuple[int, bytes]:
+        [pending] = stored(home).workers or []
+        assert command[command.index("--intent") :] == ["--intent", "enroll", "--tool", "copilot"]
+        if ready:
+            transport.reply(hello=hello(pending.identity, copilot=True), versions=Reply(0, b'{"copilot":"1.0.125"}', None))
+            out = b"legion-step guard ready\nlegion-step copilot installed 1.0.125\nlegion-deploy done\n"
+        else:
+            out = b"legion-step copilot-prerequisites missing\n"
+        for line in out.splitlines(keepends=True):
+            progress(line)
+        output.write(out)
+        return int(not ready), b""
+
+    monkeypatch.setattr(_ssh, "receive_bytes", ssh)
+    preview = deploy(home, "--tool", "copilot")
+    assert preview.exit_code == 0, preview.output
+    assert not (home / ".legion").exists()
+    result = CliRunner().invoke(main, applied(preview))
+    assert result.exit_code == int(not ready), result.output
+    settings = stored(home)
+    assert settings.agents == []
+    if ready:
+        assert "build-box: Copilot CLI 1.0.125 installed" in result.stdout
+        assert "Copilot CLI unavailable → 1.0.125" in result.stdout
+        assert [worker.os for worker in settings.workers or []] == ["linux"]
+    else:
+        assert "Node.js 22 or later and npm on PATH" in result.stderr
+        assert "writable npm global install folder" in result.stderr
+        assert not settings.workers
 
 
 def applied(preview: Result) -> list[str]:
@@ -461,18 +530,18 @@ def test_deploy_reports_the_plugin_change_result_and_the_vendor_refresh(home: Pa
 @pytest.mark.parametrize(
     ("reply", "protocol", "message"),
     [
-        (Reply(0, b"legion-step uv installed\n", None), 4, INCOMPLETE),
+        (Reply(0, b"legion-step uv installed\n", None), 5, INCOMPLETE),
         (
             Reply(255, MARKER.encode(), "cannot connect"),
-            4,
+            5,
             (
                 "cannot connect over ssh; check Host build-box in your SSH config and that ssh build-box connects without a prompt. "
                 "The worker may still be finishing. Wait a few minutes, then run the same command again."
             ),
         ),
-        (Reply(0, b"legion-deploy done\n", None), 5, INCOMPLETE),
-        (Reply(0, b"x" * (1024**2) + b"\nlegion-deploy done\n", None), 4, INCOMPLETE),
-        (Reply(2, b"legion-step codex failed\n", None), 4, "preparing Codex failed; run this again, and check HTTPS access from there if it repeats."),
+        (Reply(0, b"legion-deploy done\n", None), 4, INCOMPLETE),
+        (Reply(0, b"x" * (1024**2) + b"\nlegion-deploy done\n", None), 5, INCOMPLETE),
+        (Reply(2, b"legion-step codex failed\n", None), 5, "preparing Codex failed; run this again, and check HTTPS access from there if it repeats."),
     ],
 )
 def test_deploy_keeps_worker_unavailable_after_interruption(home: Path, transport: Transport, monkeypatch: pytest.MonkeyPatch, reply: Reply, protocol: int, message: str) -> None:
@@ -506,7 +575,7 @@ def test_deploy_keeps_worker_unavailable_after_interruption(home: Path, transpor
     assert IDENTITY not in preview.output
     retried = deploy(home, "--yes")
     assert retried.exit_code == 0, retried.output
-    assert retried.stdout.splitlines()[-1] == f"worker build-box updated: Legion {older_version} → {LEGION_VERSION} (protocol 4)."
+    assert retried.stdout.splitlines()[-1] == f"worker build-box updated: Legion {older_version} → {LEGION_VERSION} (protocol 5)."
     assert "enrolled: worker" not in retried.stdout
     assert calls == [IDENTITY, IDENTITY]
     assert [entry.os for entry in stored(home).workers or []] == ["linux"]
@@ -687,9 +756,9 @@ def test_windows_deploy_loader_checks_the_whole_frame(shell: str, home: Path, mo
     monkeypatch.setattr(_ssh, "check_config", lambda *_args, **_kwargs: None)
     monkeypatch.setattr(_ssh, "receive_bytes", ssh)
     script = 'param($Identity, $Intent, [string[]]$Tool, $Ref)\nWrite-Output "$Identity $Intent $($Tool -join ",") $Ref"\n'
-    full = _ssh.send_bootstrap("build-box", "windows", script, IDENTITY, "verify", ["codex", "claude"], "main")
+    full = _ssh.send_bootstrap("build-box", "windows", script, IDENTITY, "verify", ["copilot", "codex", "claude"], "main")
     assert full.code == 0
-    assert full.out.strip() == f"{IDENTITY} verify claude,codex main".encode()
+    assert full.out.strip() == f"{IDENTITY} verify claude,codex,copilot main".encode()
     for _ in range(2):
         cut = _ssh.send_bootstrap("build-box", "windows", script, IDENTITY, "verify", ["codex"], "release")
         assert cut.code != 0
@@ -921,7 +990,7 @@ def test_setup_refuses_a_worker_that_is_now_another_machine(home: Path, transpor
     assert transport.verbs() == ["hello", "hello"]
 
 
-@pytest.mark.parametrize("protocol", [None, True, 4.0, "4"])
+@pytest.mark.parametrize("protocol", [None, True, 5.0, "5"])
 @pytest.mark.parametrize("recorded", [False, True])
 def test_setup_refuses_bad_hello_protocol(home: Path, transport: Transport, protocol: object, recorded: bool) -> None:
     if recorded:
@@ -1158,7 +1227,7 @@ def test_add_remote_adds_on_the_worker_only_with_yes(home: Path, transport: Tran
     result = ssh_add(home, "claude-remote", "--yes")
     assert result.exit_code == 0, result.output
     assert result.stdout.count("New dispatches on this machine pause during worker preparation.") == 1
-    assert ("account-add", "4", IDENTITY, "claude-remote", "claude") in transport.calls
+    assert ("account-add", "5", IDENTITY, "claude-remote", "claude") in transport.calls
     assert [agent.id for agent in stored(home).agents] == ["claude-remote"]
     assert [worker.os for worker in stored(home).workers or []] == ["linux"]
 
@@ -1212,7 +1281,7 @@ def test_add_remote_refusals_call_nothing(home: Path, transport: Transport) -> N
     save_settings(home, stored(home).model_copy(update={"agents": [Agent.model_validate({"id": "claude-a", "tool": "claude", "configDir": str(home / "a")})]}))
     unsupported = ssh_add(home, "copilot-remote", "--yes", tool="copilot")
     assert unsupported.exit_code == 1
-    assert "Copilot runs on this machine only for now." in unsupported.output
+    assert "Copilot sign-in storage has not been verified on SSH workers running linux." in unsupported.output
     conflict = ssh_add(home, "claude-a", "--yes")
     assert conflict.exit_code == 1
     assert "account 'claude-a' already exists" in conflict.output
@@ -1446,6 +1515,70 @@ def test_removing_a_remote_account_asks_the_worker_then_forgets_it(home: Path, t
     assert transport.verbs() == ["account-remove"]
     assert _remove.remove(home, "claude-remote") == ["skip: account remove claude-remote (already done)"]
     assert transport.verbs() == ["account-remove"]
+
+
+@pytest.fixture
+def remote_copilot_pin(home: Path) -> Path:
+    # Exercise removal of a recorded binding while Copilot placement is still gated.
+    settings_path = _home.settings_path(home)
+    settings_path.parent.mkdir(parents=True)
+    settings_path.write_text(
+        json.dumps(
+            {
+                "schemaVersion": 1,
+                "agents": [{"id": "copilot-remote", "tool": "copilot", "worker": "build-box"}],
+                "workers": [{"id": "build-box", "identity": IDENTITY, "os": "linux"}],
+                "channels": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    settings = _settings_io.load_unchecked(home)
+    [agent] = settings.agents
+    assert _pool.enroll_identity(home, agent, resolve_worker(settings, agent.worker), ("github.com", "sample-user"))
+    [pin] = (home / ".legion/temp/limits/identity").iterdir()
+    return pin
+
+
+def test_remote_copilot_removal_stops_before_ssh_if_pin_deletion_fails(home: Path, transport: Transport, remote_copilot_pin: Path) -> None:
+    transport.reply(account_remove=Reply(0, b"removed", None))
+    pin = remote_copilot_pin
+    record = pin.read_bytes()
+    pin.unlink()
+    pin.mkdir()
+    args = ["--home", str(home), "account", "remove", "copilot-remote"]
+
+    result = CliRunner().invoke(main, args)
+
+    assert result.exit_code == 1
+    assert transport.verbs() == []
+    assert "cannot remove the Copilot identity pin for account copilot-remote" in result.output
+    assert "run legion account remove copilot-remote again" in result.output
+    assert [agent.id for agent in _settings_io.load_unchecked(home).agents] == ["copilot-remote"]
+
+    pin.rmdir()
+    pin.write_bytes(record)
+    result = CliRunner().invoke(main, args)
+    assert result.exit_code == 0, result.output
+    assert transport.verbs() == ["account-remove"]
+    assert not pin.exists()
+    assert stored(home).agents == []
+
+
+@pytest.mark.parametrize("remove_only_worker_os", [True, False])
+def test_forgetting_remote_copilot_removes_only_a_pin_with_a_known_binding(home: Path, transport: Transport, remote_copilot_pin: Path, remove_only_worker_os: bool) -> None:
+    path = _home.settings_path(home)
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    if remove_only_worker_os:
+        del settings["workers"][0]["os"]
+    else:
+        del settings["workers"]
+    path.write_text(json.dumps(settings), encoding="utf-8")
+
+    assert _remove.remove(home, "copilot-remote", forget=True) == ["account copilot-remote is still set up on build-box; remove it there yourself if you no longer need it."]
+    assert stored(home).agents == []
+    assert transport.verbs() == []
+    assert remote_copilot_pin.exists() == (not remove_only_worker_os)
 
 
 @pytest.mark.parametrize(

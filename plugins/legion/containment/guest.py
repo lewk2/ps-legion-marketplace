@@ -12,6 +12,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parent / "plugin" / "src"))
 from legion.core._attachment_inbox import INBOX
 from legion.core._exchange_archive import INPUT_BRIEF
 from legion.core._home import owner_path_safe
+from legion.core._plugin import PLUGIN_ROOT
+from legion.core._run import GUEST_GH_CONFIG_DIR, copilot_environment
 from legion.core._runtime_grants import (
     RUNTIME_GRANT_LIMIT,
     START_GRANTS_REFUSED,
@@ -19,20 +21,25 @@ from legion.core._runtime_grants import (
     ContainerEnvironmentError,
     decode_runtime_grants,
 )
+from legion.core._settings_models import ToolDescriptor
 from legion.core._skill_limits import PROBE_SECONDS, load_limits
 from legion.services.runs._entry import RunContext, RunRefusalError, run_entry, run_layout, supervise
-from legion.services.runs._named_run import Launch, MemberCommand, NamedRun
+from legion.services.runs._named_run import Launch, MemberCommand, NamedRun, require_copilot_launch
 
-_TOOLS = {"claude": "/usr/local/bin/claude", "codex": "/usr/local/bin/codex"}
+_TOOLS = {"claude": "/usr/local/bin/claude", "codex": "/usr/local/bin/codex", "copilot": "/usr/local/bin/copilot"}
 _MEMBER_UID = 1000
+_ACCOUNT = "/member/account"
 
 
 def member(root: Path, tool: str, launch: Launch, *, grants: dict[str, str]) -> MemberCommand:
+    descriptor_path = PLUGIN_ROOT / "skills" / f"legion-{tool}" / "tool.json"
+    descriptor = ToolDescriptor.model_validate_json(descriptor_path.read_bytes())
+    if tool == "copilot":
+        require_copilot_launch(Path(_ACCOUNT), "container-profile", launch, descriptor.login_files.get("link"))
     home = root / "home"
     temporary = root / "tmp"
     home.mkdir(mode=0o700)
     temporary.mkdir(mode=0o700)
-    account_variable = "CLAUDE_CONFIG_DIR" if tool == "claude" else "CODEX_HOME"
     env = {
         "PATH": "/usr/local/bin:/usr/bin:/bin",
         "HOME": str(home),
@@ -45,13 +52,16 @@ def member(root: Path, tool: str, launch: Launch, *, grants: dict[str, str]) -> 
         "LEGION_HOME": str(home),
         "UV_PROJECT_ENVIRONMENT": str(home / ".legion-venv"),
         "TZ": "UTC",
-        account_variable: "/member/account",
         "DISABLE_AUTOUPDATER": "1",
         "DISABLE_TELEMETRY": "1",
     }
     if (root / INBOX).is_dir():
         env["LEGION_INBOX"] = str(root / INBOX)
-    return MemberCommand(tool, [_TOOLS[tool], *launch.args], env | grants)
+    env |= grants
+    if tool == "copilot":
+        env = copilot_environment(env, GUEST_GH_CONFIG_DIR)
+    env[descriptor.config_env] = _ACCOUNT
+    return MemberCommand(tool, [_TOOLS[tool], *launch.args], env)
 
 
 def probe(deadline: str, program: str) -> None:

@@ -8,12 +8,12 @@ from legion.core._settings_models import (
     Agent,
     PersonalisationSettings,
     ProjectSettings,
+    ToolDescriptor,
     resolve_worker,
 )
+from legion.services.accounts._accounts import get_tool
 from legion.services.repository._repository import PROJECT_FILE
 
-# The login file each supported tool keeps in its account folder. A login in the system keychain does not travel into a container.
-LOGIN_FILES = {"claude": ".credentials.json", "codex": "auth.json"}
 HOST_TOOL_FOLDERS = (".claude", ".codex", ".copilot")
 # Folders of the owner's home that hold credentials; no account folder may be or sit in one.
 OWNER_SECRETS = (".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker")
@@ -94,13 +94,21 @@ def container_folder(home: Path, agent: Agent, settings: PersonalisationSettings
     return folder
 
 
-def login_file_present(folder: Path, agent: Agent) -> bool:
-    login = folder / LOGIN_FILES[agent.tool]
+def login_file_present(folder: Path, filename: str) -> bool:
+    login = folder / filename
     return not _home.is_reparse(login) and login.is_file()
+
+
+def require_unlinked_login_config(folder: Path, tool: ToolDescriptor) -> None:
+    for filename in tool.login_files.values():
+        if _home.is_reparse(folder / filename):
+            raise SecurityError("The login file is linked; move the link out of the account folder")
 
 
 def guest_folder(home: Path, agent: Agent, settings: PersonalisationSettings, protected: Sequence[Path] = ()) -> Path:
     folder = container_folder(home, agent, settings, protected)
-    if not login_file_present(folder, agent):
+    tool = get_tool(agent.tool)
+    if (filename := tool.login_files.get("ready")) and not login_file_present(folder, filename):
         raise SecurityError(f"account '{agent.id}' has no file-backed login in {folder}; sign in once with the login stored in that folder")
+    require_unlinked_login_config(folder, tool)
     return folder

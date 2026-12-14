@@ -1,29 +1,21 @@
 from __future__ import annotations
 
 import math
+import os
 import re
 import time
+from collections.abc import Callable, Mapping, Sequence
 from contextlib import suppress
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
-from legion.services.limits._models import LimitRow
-from legion.services.limits.limit_probes._shared import (
-    Measurement,
-    amount_text,
-    budget_used_percent,
-    identified,
-    instant,
-    keep_block,
-    nonnegative_amount,
-    number,
-    object_fields,
-    paid_row,
-    percent,
-    row_for,
-    rpc,
-)
-from legion.services.limits.limit_probes._stdio import ProbeError, Stdio
+if TYPE_CHECKING:
+    from legion.services.accounts._account_command import AccountCommand
+    from legion.services.limits._models import LimitRow
+    from legion.services.limits.limit_probes._shared import Measurement
+    from legion.services.limits.limit_probes._stdio import Stdio
 
 CONFIG_ENV = "COPILOT_HOME"
 ARGUMENTS = ("--headless", "--no-auto-update", "--stdio")
@@ -31,12 +23,57 @@ FRAMED = True
 COPILOT_BUDGETS = {"chat", "completions", "premium_interactions", "session", "weekly"}
 
 
-def read_pipe(pipe: Stdio) -> Measurement:
+def probe_guest(program: str, seconds: float) -> None:
+    os.execv("/usr/bin/timeout", ["timeout", "--signal=KILL", f"{seconds:.6f}s", program, *ARGUMENTS])  # noqa: S606 - The guest selects the stock tool.
+
+
+# The guest carries native stdio. Only the host needs the login and quota readers.
+def _read_login(pipe: Stdio) -> tuple[str, str] | None:
+    from legion.services.limits.limit_probes._shared import identified, rpc  # noqa: PLC0415
+    from legion.services.limits.limit_probes._stdio import ProbeError  # noqa: PLC0415
+
     identity = rpc(pipe, 1, "auth.getStatus", {})
+    authenticated = identity.get("isAuthenticated")
+    if authenticated is False:
+        return None
     login, host = identity.get("login"), identity.get("host", "github.com")
-    if identity.get("isAuthenticated") is not True or identity.get("authType") not in ("oauth", "user") or not identified(login):
+    if authenticated is not True or identity.get("authType") not in ("oauth", "user") or not identified(login):
         raise ProbeError("account identity unavailable")
     hostname = host.strip().lower().removeprefix("https://").rstrip("/") if identified(host) else ""
+    return hostname, login.strip().lower()
+
+
+def check_login(command: AccountCommand, cwd: Path, deadline: float, *, stop_requested: Callable[[], bool] | None = None) -> tuple[str, str] | None:
+    from legion.services.limits.limit_probes._shared import probe_account_environment  # noqa: PLC0415
+
+    environment = probe_account_environment(command, CONFIG_ENV, cwd)
+    return check_login_stdio(command.words(ARGUMENTS), environment, cwd, deadline, stop_requested=stop_requested)
+
+
+def check_login_stdio(
+    words: Sequence[str],
+    environment: Mapping[str, str],
+    cwd: Path,
+    deadline: float,
+    *,
+    stop_requested: Callable[[], bool] | None = None,
+) -> tuple[str, str] | None:
+    from legion.services.limits.limit_probes._stdio import ProbeError, open_stdio  # noqa: PLC0415
+
+    with open_stdio(words, environment, cwd, deadline, framed=FRAMED, stop_requested=stop_requested) as pipe:
+        identity = _read_login(pipe)
+        if identity is not None and not identity[0]:
+            raise ProbeError("account identity unavailable")
+        return identity
+
+
+def read_pipe(pipe: Stdio) -> Measurement:
+    from legion.services.limits.limit_probes._shared import rpc  # noqa: PLC0415
+    from legion.services.limits.limit_probes._stdio import ProbeError  # noqa: PLC0415
+
+    identity = _read_login(pipe)
+    if identity is None:
+        raise ProbeError("account identity unavailable")
     session_id = str(uuid4())
     session: dict[str, object] = {"sessionId": session_id}
     created = rpc(
@@ -54,7 +91,7 @@ def read_pipe(pipe: Stdio) -> Measurement:
     try:
         requested_at = datetime.now(UTC).timestamp()
         data = rpc(pipe, 3, "session.quota.refresh", session)
-        return _copilot_measurement(data, requested_at, time.time(), [hostname, login.strip().lower()] if hostname else None)
+        return _copilot_measurement(data, requested_at, time.time(), list(identity) if identity[0] else None)
     finally:
         # An empty session is safe to discard on a best-effort basis.
         with suppress(ProbeError, OSError):
@@ -62,6 +99,8 @@ def read_pipe(pipe: Stdio) -> Measurement:
 
 
 def _copilot_measurement(data: dict[str, object], requested_at: float, checked_at: float, identity: list[str] | None) -> Measurement:
+    from legion.services.limits.limit_probes._shared import Measurement, amount_text, instant, keep_block, nonnegative_amount, object_fields, paid_row, row_for  # noqa: PLC0415
+
     rows = []
     paid_budgets = []
     blocks: dict[str | None, datetime] = {}
@@ -120,6 +159,9 @@ def _copilot_measurement(data: dict[str, object], requested_at: float, checked_a
 
 
 def _copilot_paid(unit: str, budget: dict[str, object], snapshot: dict[str, object]) -> LimitRow:
+    from legion.services.limits._models import LimitRow  # noqa: PLC0415
+    from legion.services.limits.limit_probes._shared import budget_used_percent, nonnegative_amount, paid_row  # noqa: PLC0415
+
     allowed = budget.get("overageAllowedWhenExhausted") if budget else snapshot.get("overageAllowedWithExhaustedQuota")
     if allowed is False:
         return LimitRow(window="paid", used="-", status="paid usage off")
@@ -135,6 +177,8 @@ def _copilot_paid(unit: str, budget: dict[str, object], snapshot: dict[str, obje
 
 
 def _copilot_budget(name: str, budget: dict[str, object], snapshot: dict[str, object]) -> tuple[LimitRow, bool]:
+    from legion.services.limits.limit_probes._shared import number, percent, row_for  # noqa: PLC0415
+
     # In Copilot 1.0.121, session.quota.refresh returns SessionQuotaProjection. Its schema and native serializer
     # expose ProviderQuotaState.budgetMetadata and keyed SessionQuotaSnapshot entries with different entitlement fields.
     # The caller supplies a matching snapshot only after confirming the provider observation belongs to this refresh.

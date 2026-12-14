@@ -1,6 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "codex", "command": "codex", "configEnv": "CODEX_HOME",
+  "signinArgs": ["login", "--device-auth"], "loginFiles": {"ready": "auth.json"},
   "foundry": {"deploymentPrefix": "gpt", "aliases": []},
   "overseerArgs": [],
   "plugin": {

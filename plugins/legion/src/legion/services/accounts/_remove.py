@@ -1,21 +1,39 @@
 from pathlib import Path
 
 from legion.core import _settings_io
-from legion.core._settings_models import UnknownWorkerError, WorkerSystem, resolve_worker
+from legion.core._settings_models import (
+    Agent,
+    ResolvedWorker,
+    UnknownWorkerError,
+    resolve_worker,
+)
 from legion.services.accounts._accounts import AccountError, _find
 from legion.services.dispatch import _journal
 from legion.services.limits import _pool
 from legion.services.workers import WorkerError, _setup
 
 
-def _remove_on_worker(home: Path, account: str, name: str, identity: str | None, system: WorkerSystem | None, forget: bool) -> str:
+def _forget_copilot_pin(home: Path, agent: Agent, worker: ResolvedWorker) -> None:
+    if agent.tool == "copilot":
+        try:
+            _pool.forget_identity(home, agent, worker)
+        except (OSError, ValueError) as error:
+            raise AccountError(f"cannot remove the Copilot identity pin for account {agent.id}: {error}. Fix the pin path and run legion account remove {agent.id} again.") from None
+
+
+def _remove_on_worker(home: Path, agent: Agent, name: str, worker: ResolvedWorker | None, forget: bool) -> str:
+    account = agent.id
     unsettled = _journal.unsettled(home, account=account)
     if unsettled:
         raise AccountError(f"account {account} has runs to settle on {name}: {', '.join(unsettled)}.")
     unreachable = f"account {account} is still set up on {name}; remove it there yourself if you no longer need it."
+    identity = worker.identity if worker is not None else None
+    system = worker.system if worker is not None else None
+    if (identity is None or system is None) and not forget:
+        raise AccountError(f"worker {name} is not prepared yet; run legion remote deploy {name} first, or add --forget to forget account {account} here (it stays set up on the worker).")
+    if worker is not None and identity is not None:
+        _forget_copilot_pin(home, agent, worker)
     if identity is None or system is None:
-        if not forget:
-            raise AccountError(f"worker {name} is not prepared yet; run legion remote deploy {name} first, or add --forget to forget account {account} here (it stays set up on the worker).")
         return unreachable
     try:
         _setup.ask(name, system, "account-remove", identity, account)
@@ -40,15 +58,16 @@ def remove(home: Path, account: str, *, forget: bool = False) -> list[str]:
         try:
             worker = resolve_worker(settings, agent.worker)
         except UnknownWorkerError as error:
-            # Removal can repair a record whose enrollment is missing.
-            line = _remove_on_worker(home, account, error.alias, None, None, True)
+            # Removal can repair a missing enrollment, whose alias alone cannot identify the pin.
+            line = _remove_on_worker(home, agent, error.alias, None, True)
             worker = None
         else:
             if worker.alias is not None:
-                line = _remove_on_worker(home, account, worker.alias, worker.identity, worker.system, forget)
+                line = _remove_on_worker(home, agent, worker.alias, worker, forget)
             else:
                 if worker.kind == "container" and (unsettled := _journal.unsettled(home, account=account)):
                     raise AccountError(f"account {account} has container runs to settle: {', '.join(unsettled)}.")
+                _forget_copilot_pin(home, agent, worker)
                 line = f"Config folder kept at {agent.config_dir}."
         settings.agents = [other for other in settings.agents if other.id != account]
         _settings_io.save_locked(home, settings)

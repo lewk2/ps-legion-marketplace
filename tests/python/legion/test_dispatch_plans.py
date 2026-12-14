@@ -11,6 +11,7 @@ from pathlib import (
     PureWindowsPath,
 )
 from typing import Any
+from uuid import UUID
 
 import pytest
 
@@ -20,6 +21,10 @@ pytestmark = pytest.mark.integration
 
 SKILLS = Path(__file__).resolve().parents[3] / "plugins" / "legion" / "skills"
 SENTINEL = "LEGION_PLAN_PARENT_SENTINEL"
+
+
+def refused_read(report: object) -> str:
+    return f" If a read is refused, name the refused path in the report at {report}."
 
 
 def run_plan(tool: str, request: object, raw: str | None = None) -> subprocess.CompletedProcess[str]:
@@ -41,6 +46,7 @@ def plan(tool: str, **overrides: str | None) -> dict[str, Any]:
         "brief": "/w/.legion/temp/brief.md",
         "report": "/w/.legion/temp/report.md",
         "worktree": "/w",
+        "run": "/w/.legion/temp",
         "model": None,
         "resume": None,
     }
@@ -107,14 +113,21 @@ def test_codex_model_and_resume():
 
 
 def test_copilot_new_run_and_resume():
-    words = "Read and follow the task in /w/.legion/temp/brief.md."
-    tail = ["-p", words, "-s", "--allow-all-tools", "--deny-tool=shell(git push)"]
-    assert plan("copilot") == {
-        "args": tail,
+    words = "Read and follow the task in /w/.legion/temp/brief.md." + refused_read("/w/.legion/temp/report.md")
+    tail = ["-p", words, "-s", "--allow-all-tools", "--deny-tool=shell(git push)", "--add-dir=/w/.legion/temp"]
+    fresh = plan("copilot")
+    session = fresh["session"]
+    assert UUID(session).version == 4
+    assert plan("copilot")["session"] != session
+    assert fresh == {
+        "args": [f"--session-id={session}", *tail],
         "stdin": "none",
         "fallback": "/w/.legion/temp/report.md.stdout.md",
+        "session": session,
     }
-    assert plan("copilot", model="m", resume="s-1")["args"] == ["--resume=s-1", "--model", "m", *tail]
+    reopened = plan("copilot", model="m", resume=session)
+    assert reopened["args"] == [f"--resume={session}", "--model", "m", *tail]
+    assert reopened["session"] == session
 
 
 @pytest.mark.parametrize("tool", ["claude", "codex", "copilot"])
@@ -136,6 +149,7 @@ def test_awkward_values_stay_one_argument(tool):
         brief=f"{folder}/brief file.md",
         report=f"{folder}/report file.md",
         worktree=folder,
+        run=folder,
         model=model,
         resume="s &1",
     )
@@ -143,7 +157,8 @@ def test_awkward_values_stay_one_argument(tool):
     assert result["fallback"].startswith(f"{folder}/report file.md.")
     assert SENTINEL not in json.dumps(result)
     if tool == "copilot":
-        assert f"Read and follow the task in {folder}/brief file.md." in result["args"]
+        assert f"Read and follow the task in {folder}/brief file.md." + refused_read(f"{folder}/report file.md") in result["args"]
+        assert f"--add-dir={folder}" in result["args"]
     if tool == "codex":
         assert "s &1" in result["args"]
 
@@ -155,11 +170,11 @@ def test_awkward_values_stay_one_argument(tool):
         "not json",
         "[]",
         "{}",
-        json.dumps({"brief": "/b", "report": "/r", "worktree": "/w", "model": 5, "resume": None}),
-        json.dumps({"brief": "/b", "report": "/r", "worktree": "/w", "model": "", "resume": None}),
-        json.dumps({"brief": "/b", "report": "/r", "worktree": "/w"}),
-        json.dumps({"brief": "/b", "report": "/r", "worktree": "/w", "model": None}),
-        json.dumps({"brief": "/b", "report": "/r", "worktree": "/w", "resume": None}),
+        json.dumps({"brief": "/b", "report": "/r", "worktree": "/w", "run": "/", "model": 5, "resume": None}),
+        json.dumps({"brief": "/b", "report": "/r", "worktree": "/w", "run": "/", "model": "", "resume": None}),
+        json.dumps({"brief": "/b", "report": "/r", "worktree": "/w", "run": "/"}),
+        json.dumps({"brief": "/b", "report": "/r", "worktree": "/w", "run": "/", "model": None}),
+        json.dumps({"brief": "/b", "report": "/r", "worktree": "/w", "run": "/", "resume": None}),
     ],
 )
 def test_bad_input_exits_with_one_stderr_line(tool, raw):
@@ -179,10 +194,19 @@ def test_plan_uses_destination_path_flavor_for_arguments_and_fallback(base: Pure
     token = "a" * 32
     root = base / token
     layout = run_layout(base, token)
-    paths = {"brief": str(layout.brief), "report": str(layout.report), "worktree": str(layout.repo)}
+    paths = {"brief": str(layout.brief), "report": str(layout.report), "worktree": str(layout.repo), "run": str(layout.directory)}
     codex = plan("codex", **paths)
     assert codex["args"][3] == str(root / "repo")
     assert codex["fallback"] == str(root / "out" / "report.md.last.md")
     copilot = plan("copilot", **paths)
-    assert f"Read and follow the task in {root / 'brief.md'}." in copilot["args"]
+    assert f"Read and follow the task in {root / 'brief.md'}." + refused_read(layout.report) in copilot["args"]
+    assert f"--add-dir={root}" in copilot["args"]
     assert copilot["fallback"] == str(root / "out" / "report.md.stdout.md")
+
+
+def test_copilot_needs_the_run_folder_and_other_plans_ignore_it() -> None:
+    request = {"brief": "/b", "report": "/r", "worktree": "/w", "model": None, "resume": None}
+    assert run_plan("copilot", request).returncode != 0
+    assert run_plan("claude", request).returncode == 0
+    assert run_plan("codex", request).returncode == 0
+    assert all("/run" not in " ".join(plan(tool, run="/run")["args"]) for tool in ("claude", "codex"))

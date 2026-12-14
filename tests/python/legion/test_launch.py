@@ -157,6 +157,32 @@ def test_account_command_stock_when_unset(tmp_path: Path, stock: Path) -> None:
     assert command.provider_file is None
 
 
+@pytest.mark.parametrize("tool", ["copilot", "claude", "codex"])
+def test_account_environment_uses_only_the_selected_copilot_login(tmp_path: Path, tool: str) -> None:
+    program = fake_cli(tmp_path / "bin", tool)
+    profile = tmp_path / "profile"
+    command = account_command(agent(f"{tool}-a", profile, tool, str(program)), tmp_path)
+    inherited = {
+        "GH_TOKEN": "fixture",
+        "GITHUB_TOKEN": "fixture",
+        "COPILOT_GITHUB_TOKEN": "fixture",
+        "copilot_home": "inherited",
+        "gitHUB_debug": "fixture",
+        "gh_config_dir": "inherited",
+        "KEEP": "yes",
+    }
+    environment = command.environment(inherited)
+    if tool != "copilot":
+        assert environment == inherited | command.set_env
+        return
+    assert environment["COPILOT_HOME"] == str(profile)
+    assert environment["KEEP"] == "yes"
+    assert inherited.keys().isdisjoint(environment.keys() - {"KEEP"})
+    gh_config = Path(environment["GH_CONFIG_DIR"])
+    assert gh_config.is_dir()
+    assert not list(gh_config.iterdir())
+
+
 def test_account_command_foundry_sets_provider_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     claude = fake_cli(tmp_path / "stock bin", "claude", "CLAUDE_CONFIG_DIR")
     only_on_path(monkeypatch, claude.parent)

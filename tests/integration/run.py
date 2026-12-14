@@ -1038,6 +1038,25 @@ asyncio.run(main())
                 output += "\n" + self.legion("account", "remove", "ci-foundry", owner=True)
         return output
 
+    def copilot_image(self, repeat: bool) -> str:
+        path = self.env.get("PATH")
+        docker, devcontainer = (shutil.which(name, path=path) for name in ("docker", "devcontainer"))
+        if docker is None or devcontainer is None:
+            return "not tested: needs Docker and the Dev Container CLI"
+        if self.run([docker, "version", "--format", "{{.Server.Os}}"], check=False) != "linux":
+            return "not tested: needs a Linux Docker engine"
+        build = "import sys; from pathlib import Path; from legion.services.dispatch import _contained; print(_contained.preflight(home=Path(sys.argv[1]), tool='copilot').image)"
+        env = self.env.copy()
+        env["UV_PROJECT_ENVIRONMENT"] = str(self.work / "python-env")
+        image = self.run([str(self.uv), "run", "--project", str(self.checkout / "plugins/legion"), "--frozen", "--quiet", "python", "-c", build, str(self.home)], env=env).splitlines()[-1]
+        if repeat:
+            require(image == self.state["copilot-image"], "the repeat built a second Copilot image")
+        self.state["copilot-image"] = image
+        probe = 'if command -v node; then exit 1; fi; test "$(id -u)" = 1000; copilot --version'
+        output = self.run([docker, "run", "--rm", "--pull=never", "--network=none", "--entrypoint", "/bin/sh", image, "-ec", probe])
+        contains(output, "GitHub Copilot CLI ")
+        return output
+
     @contextmanager
     def without_pwsh(self):
         # Hand-built, reason: an executable trap proves a child did not invoke pwsh.
@@ -1356,6 +1375,7 @@ asyncio.run(main())
             ("repo-shared", lambda repeat: self.repository("shared", repeat)),
             ("channel", self.channel),
             ("foundry-launch", self.foundry),
+            ("copilot-image", self.copilot_image),
             ("no-pwsh", self.no_pwsh),
             ("uninstall", self.uninstall),
             ("reinstall", self.reinstall),

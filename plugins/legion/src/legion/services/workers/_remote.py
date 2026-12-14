@@ -31,8 +31,11 @@ from legion.core._run import (
 )
 from legion.core._settings_models import (
     NAME_PATTERN,
+    REMOTE_TOOLS,
     Agent,
     PluginManifest,
+    WorkerSystem,
+    copilot_ssh_refusal,
     placement,
 )
 from legion.core._skill_limits import load_limits
@@ -51,18 +54,18 @@ from legion.services.runs._entry import (
     run_entry,
     supervise,
 )
-from legion.services.runs._named_run import Launch, MemberCommand
+from legion.services.runs._named_run import Launch, MemberCommand, require_copilot_launch
 from legion.services.workers import ADMIN_REFUSAL, UNENROLLED
 from legion.services.workers._worker_apply import installed_track
 
-_OS = {"win32": "windows", "linux": "linux", "darwin": "macos"}
+_OS: dict[str, WorkerSystem] = {"win32": "windows", "linux": "linux", "darwin": "macos"}
 _HEX_ID = r"[0-9a-f]{32}"
 _PROTOCOL = r"[0-9]{1,9}"
 _PATTERNS = {
     "identity": _HEX_ID,
     "token": _HEX_ID,
     "account": NAME_PATTERN,
-    "tool": r"claude|codex",
+    "tool": "|".join(_exchange_archive.EXCHANGE_TOOLS),
     "commit": r"[0-9a-f]{40}|[0-9a-f]{64}",
 }
 _ACCOUNT_VERBS = {"account", "account-remove", "signin", "probe"}
@@ -103,7 +106,7 @@ def _worker_agents(home: Path) -> list[Agent]:
 
 
 def _worker_account_state(home: Path, agent: Agent) -> Literal["incomplete", "ok", "mismatch"]:
-    if agent.tool not in ("claude", "codex") or placement(agent) != "local" or agent.provider or agent.command:
+    if agent.tool not in _exchange_archive.EXCHANGE_TOOLS or placement(agent) != "local" or agent.provider or agent.command:
         return "mismatch"
     wanted = home / ".legion" / "agents" / agent.id
     configured = _home.home_path(agent.config_dir, home)
@@ -116,10 +119,18 @@ def _worker_account_state(home: Path, agent: Agent) -> Literal["incomplete", "ok
 
 def worker_account(home: Path, account: str) -> tuple[Literal["absent", "incomplete", "ok", "mismatch"], Agent | None]:
     agent = next((entry for entry in _worker_agents(home) if entry.id == account), None)
-    return (_worker_account_state(home, agent), agent) if agent is not None else ("absent", None)
+    if agent is None:
+        return "absent", None
+    if reason := copilot_ssh_refusal(agent.tool, _OS[sys.platform]):
+        raise RunRefusalError(reason)
+    return _worker_account_state(home, agent), agent
 
 
 def _add_account(home: Path, account: str, tool: str) -> int:
+    if tool not in REMOTE_TOOLS:
+        raise RemoteRefusalError("this tool cannot run on an SSH worker")
+    if reason := copilot_ssh_refusal(tool, _OS[sys.platform]):
+        raise RemoteRefusalError(reason)
     source = _plugins.Source(DEFAULT_SOURCE, installed_track(home))
     state, agent = worker_account(home, account)
     if state == "absent":
@@ -172,14 +183,15 @@ def _account(home: Path, verb: str, account: str) -> int:
         target = _launchers.target(agent, tool, home)
         program, prefix = _launchers.command_prefix(target)
         folder = _home.resolve_directory(_home.home_path(agent.config_dir, home))
-        account_command = AccountCommand(program, prefix, {tool.config_env: str(folder)})
+        account_command = AccountCommand(program, prefix, {tool.config_env: str(folder)}, home=home)
+        if (filename := tool.login_files.get("link")) and _home.is_reparse(folder / filename):
+            raise SecurityError("The login file is linked; move the link out of the account folder")
         if verb == "signin":
             if tool.id == "codex":
-                if _home.is_reparse(folder / "auth.json"):
+                if (filename := tool.login_files.get("ready")) and _home.is_reparse(folder / filename):
                     raise SecurityError("The login file is linked; move the link out of the account folder")
                 ensure_file_store(folder)
-                prefix = [*prefix, "login", "--device-auth"]
-            code = subprocess.run(_native_command(str(program), prefix), env=account_command.environment(), check=False).returncode
+            code = subprocess.run(_native_command(str(program), [*prefix, *tool.signin_args]), env=account_command.environment(), check=False).returncode
             return 0 if code == 0 else 1
         return _probe_account(tool.id, tool.config_env, folder, account_command)
     return 0
@@ -229,12 +241,19 @@ def _prepare(home: Path, run: Path, agent: Agent, launch: Launch) -> MemberComma
         command = _native_command(str(program), [*prefix, *launch.args])
     except (_accounts.AccountError, _launchers.LauncherError) as error:
         raise ValueError("could not prepare the worker member") from error
-    env = _environment(home) | {
+    folder = _home.resolve_directory(_home.home_path(agent.config_dir, home))
+    if tool.id == "copilot":
+        require_copilot_launch(folder, agent.id, launch, tool.login_files.get("link"))
+    account_command = AccountCommand(program, prefix, {tool.config_env: str(folder)}, home=home)
+    try:
+        env = account_command.environment(_environment(home))
+    except _launchers.LauncherError as error:
+        raise RunRefusalError(str(error)) from None
+    env |= {
         "TZ": "UTC",
         "LEGION_ROLE": "member",
         "LEGION_TASK": str(run / _exchange_archive.INPUT_BRIEF),
         "LEGION_PRIVATE_CHECKOUT": "1",
-        tool.config_env: str(_home.resolve_directory(_home.home_path(agent.config_dir, home))),
     }
     inbox = run / INBOX
     if inbox.is_dir() and _home.owner_path_safe(inbox, run):
@@ -260,7 +279,7 @@ def _context(home: Path) -> RunContext:
 
 def _tool_versions() -> dict[str, str]:
     versions = {}
-    for tool in ("claude", "codex"):
+    for tool in _exchange_archive.EXCHANGE_TOOLS:
         with suppress(SecurityError):
             if installed := host_tool_version(tool):
                 versions[tool] = installed
@@ -297,7 +316,7 @@ def main(argv: Sequence[str], *, home: Path | None = None) -> int:
         if verb == "hello":
             identity = _read_identity(identity_file)
             version = PluginManifest.model_validate_json((_plugin.PLUGIN_ROOT / "plugin.json").read_text(encoding="utf-8")).version
-            programs = {name: _launchers.find_command(name) is not None for name in ("claude", "codex", "git")}
+            programs = {name: _launchers.find_command(name) is not None for name in (*_exchange_archive.EXCHANGE_TOOLS, "git")}
             print(json.dumps({"protocol": protocol, "os": _OS[sys.platform], "root": str(context.base), "identity": identity, "version": version, "programs": programs}))
         else:
             identity = _read_identity(identity_file)

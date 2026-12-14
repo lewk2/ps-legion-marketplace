@@ -11,27 +11,32 @@ from uuid import uuid4
 from legion.core import _settings_io
 from legion.core._apply import Say
 from legion.core._plugin import PLUGIN_ROOT
+from legion.core._run import display_command
 from legion.core._settings_models import (
+    REMOTE_TOOLS,
     PersonalisationSettings,
     Worker,
     WorkerSystem,
+    copilot_ssh_refusal,
     resolve_worker,
 )
 from legion.services.dispatch import DispatchError, dispatch_lock, read_dispatches
 from legion.services.dispatch._journal import unsettled
-from legion.services.installation import _uv_tool
+from legion.services.installation import _tool_install, _uv_tool
 from legion.services.installation._update import compare_versions
 from legion.services.workers import WorkerError, _setup, _ssh
 from legion.services.workers._setup import TOOL_NAMES
 
 _PART_NAMES = {"uv": "uv", "python": "Python", "legion": "Legion", "git": "Git", "plugin": "Legion plugin", **TOOL_NAMES}
 _STEP = re.compile(
-    rb"legion-step (guard|admin|identity|runs|policy|curl|uv|python|legion|git|plugin|claude|codex) "
+    rb"legion-step (guard|admin|identity|runs|policy|curl|copilot-prerequisites|uv|python|legion|git|plugin|claude|codex|copilot) "
     rb"(installed|updated|refreshed|skip|ready|missing|refused|failed)(?: ([0-9]{1,9}(?:\.[0-9]{1,9}){1,4}(?:\.windows\.[0-9]{1,9})?(?:-[a-zA-Z0-9.-]{1,40})?))?\r?\n"
 )
 _LOCKED = "another deploy or dispatch is being admitted on this machine; try again when it ends."
 _HOLDING = "worker {w} still holds runs; collect them from the host that started them. For an abandoned run, delete its folder under ~/.legion/run/remote on the worker once nothing runs there."
 _NO_CURL = "worker {w}: curl is missing; install it on the worker, then run this again."
+_COPILOT_REQUIREMENTS = "Copilot CLI requires Node.js 22 or later and npm on PATH, with a writable npm global install folder and its bin folder on PATH."
+_NO_COPILOT_PREREQUISITES = "worker {w}: " + _COPILOT_REQUIREMENTS + ' Set these up for the worker login, for example with `npm config set prefix "$HOME/.local"`, then run deploy again.'
 _POLICY = "worker {w}: Windows blocked Legion's installer (execution policy or application control); ask its administrator to allow it for this login."
 _RECOVERY = "Wait a few minutes, then run the same command again."
 _INCOMPLETE = "worker {w}: preparation stopped before it finished; the worker may still be finishing. " + _RECOVERY
@@ -118,6 +123,13 @@ class Target:
                 lines.append(f"Install {name} with its official installer.")
             else:
                 lines.append(f"Install or refresh {name} with its official installer.")
+            if tool == "copilot":
+                if self.probe.system == "windows":
+                    lines.append("Copilot CLI uses the official per-user MSI on Windows.")
+                else:
+                    commands = _tool_install.install_commands(_tool_install.find_recipe(tool), self.probe.system)
+                    lines.append(_COPILOT_REQUIREMENTS)
+                    lines.extend(f"After approval, Legion runs {display_command(command)}." for command in commands)
         return "\n".join(lines)
 
     @contextmanager
@@ -171,7 +183,9 @@ def _accounts(settings: PersonalisationSettings, alias: str) -> dict[str, str]:
 def _refuse_unlisted_accounts(alias: str, system: WorkerSystem, identity: str, accounts: dict[str, str]) -> None:
     # Apply refreshes the accounts the worker holds; this check compares the ready accounts it lists, for a worker already on this protocol.
     differing: set[str] = set()
-    for tool in TOOL_NAMES:
+    for tool in REMOTE_TOOLS:
+        if copilot_ssh_refusal(tool, system):
+            continue
         listed = _setup.ask_json(alias, system, "accounts", identity, tool, step="looking for worker accounts").get("accounts")
         if not isinstance(listed, list) or not all(isinstance(name, str) for name in listed):
             raise WorkerError(_setup.NOT_UNDERSTOOD.format(w=alias))
@@ -194,6 +208,8 @@ def _refuse_runs(home: Path, alias: str, accounts: dict[str, str], *, locked: bo
 def inspect(home: Path, settings: PersonalisationSettings, alias: str, tools: list[str], ref: str = "release", *, locked: bool = False, account_tool: str | None = None) -> Target:
     _ssh._checked_worker(alias)
     record = _setup.enrolled_worker(settings, alias)
+    if account_tool and (reason := copilot_ssh_refusal(account_tool, record.os if record else None)):
+        raise WorkerError(reason)
     if record is not None and any(worker.id != alias and worker.identity == record.identity for worker in settings.workers or ()):
         raise WorkerError(_setup.OTHER_HOST.format(w=alias))
     accounts = _accounts(settings, alias)
@@ -202,6 +218,8 @@ def inspect(home: Path, settings: PersonalisationSettings, alias: str, tools: li
     probe = _ssh.probe(alias)
     if record is not None and record.os is not None and record.os != probe.system:
         raise WorkerError(_setup.DIFFERENT_MACHINE.format(w=alias))
+    if account_tool and (reason := copilot_ssh_refusal(account_tool, probe.system)):
+        raise WorkerError(reason)
     if probe.system != "windows" and probe.git_version is None:
         raise WorkerError(_setup.NO_GIT.format(w=alias))
     before = _setup.Hello()
@@ -254,10 +272,11 @@ def _read_reply(target: Target, reply: _ssh.Reply) -> tuple[bool, tuple[str, ...
     ready = False
     lines = reply.out.splitlines(keepends=True)
     refusals = {"admin": _setup.ADMIN, "guard": _INCOMPLETE, "identity": _setup.DIFFERENT_MACHINE if target.record else _setup.OTHER_HOST, "runs": _HOLDING, "policy": _POLICY, "git": _setup.NO_GIT}
+    missing = {"git": _setup.NO_GIT, "curl": _NO_CURL, "copilot-prerequisites": _NO_COPILOT_PREREQUISITES}
     for match in filter(None, map(_STEP.fullmatch, lines)):
         part, status = match[1].decode(), match[2].decode()
         ready |= part == "guard" and status == "ready"
-        reason = refusals.get(part) if status == "refused" else {"git": _setup.NO_GIT, "curl": _NO_CURL}.get(part) if status == "missing" else None
+        reason = refusals.get(part) if status == "refused" else missing.get(part) if status == "missing" else None
         if reason is not None:
             raise (WorkerError if ready else GuardRefusalError)(reason.format(w=alias))
         if status == "failed" and part in _PART_NAMES:

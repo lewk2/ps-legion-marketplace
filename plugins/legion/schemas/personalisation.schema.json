@@ -22,7 +22,8 @@
             "tool": {
               "enum": [
                 "claude",
-                "codex"
+                "codex",
+                "copilot"
               ]
             },
             "provider": false,

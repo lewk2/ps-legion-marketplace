@@ -357,7 +357,7 @@ def test_bare_launch_resumes_on_the_guardians_new_channel(repo: Path, home: Path
 
     assert run(args) == 0
     record = json.loads(recording_account.read_text(encoding="utf-8"))
-    assert record["argv"][:3] == ["--resume", session, "--verbose"]
+    assert record["argv"][:5] == ["--resume", session, "--name", "fixture · my project", "--verbose"]
     assert record["receipt"]["channel"] == "main"
     assert record["environment"]["TELEGRAM_STATE_DIR"] == str(folder)
     assert "no longer available" not in capsys.readouterr().err
@@ -439,14 +439,14 @@ def test_receipt_names_the_admitted_channel_before_the_bridge_starts(repo: Path,
 def test_fast_start_assigns_or_creates_then_launches_without_questions(
     unassigned_repo: Path,
     home: Path,
+    recording_account: Path,
     monkeypatch: pytest.MonkeyPatch,
-    capfd: pytest.CaptureFixture[str],
+    capsys: pytest.CaptureFixture[str],
     create: bool,
 ) -> None:
     repo = unassigned_repo
-    use_python_account(home)
     monkeypatch.chdir(repo)
-    words = ["--home", str(home), "--no-channel", "--argument=-c", "--argument=print('tool started')"]
+    words = ["--home", str(home), "--no-channel", "--tool", "copilot"]
     if create:
         shutil.rmtree(repo / ".legion")
         git = shutil.which("git")
@@ -456,10 +456,10 @@ def test_fast_start_assigns_or_creates_then_launches_without_questions(
     scripted_input(monkeypatch, "2\nSentinel\nKeep it short.\ny\n" if create else "1\n")
 
     assert run(words) == 0
-    first = capfd.readouterr().out
+    first = capsys.readouterr().out
     assert "Type the number of a Guardian to assign, or 2 to create a new one" in first
     assert first.index("1) fixture") < first.index("2) Create a new Guardian")
-    assert "tool started" in first
+    assert recording_account.is_file()
     guardian = "sentinel" if create else "fixture"
     assert (repo / ".legion/guardian").read_bytes() == f"{guardian}\n".encode()
     if create:
@@ -470,26 +470,24 @@ def test_fast_start_assigns_or_creates_then_launches_without_questions(
         assert profile.read_text(encoding="utf-8") == "# Sentinel\n\n## Persona and tone\nKeep it short.\n"
 
     scripted_input(monkeypatch, "")
+    recording_account.unlink()
     assert run(words) == 0
-    repeat = capfd.readouterr().out
-    assert "tool started" in repeat
+    repeat = capsys.readouterr().out
+    assert recording_account.is_file()
     assert "Type the number of a Guardian" not in repeat
 
 
 @pytest.mark.integration
-def test_guardian_menu_retries_invalid_choices(unassigned_repo: Path, home: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
-    use_python_account(home)
-    which = shutil.which
-    monkeypatch.setattr(shutil, "which", lambda name, *args, **kwargs: None if name == "wt" else which(name, *args, **kwargs))
+def test_guardian_menu_retries_invalid_choices(unassigned_repo: Path, home: Path, recording_account: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.chdir(unassigned_repo)
     scripted_input(monkeypatch, "new\n3\n1\n")
 
-    assert run(["--home", str(home), "--no-channel", "--argument=-c", "--argument=print('tool started')"]) == 0
-    output = capfd.readouterr().out
+    assert run(["--home", str(home), "--no-channel", "--tool", "copilot"]) == 0
+    output = capsys.readouterr().out
     assert "'new' is not a valid integer" in output
     assert "3 is not in the range 1<=x<=2" in output
     assert output.count("Type the number of a Guardian to assign, or 2 to create a new one") == 3
-    assert "tool started" in output
+    assert recording_account.is_file()
     assert (unassigned_repo / ".legion/guardian").read_text(encoding="utf-8") == "fixture\n"
 
 
@@ -618,18 +616,17 @@ def test_launcher_first_run_keeps_the_home_stamp_but_never_assigns_on_refusal(
 
 
 @pytest.mark.integration
-def test_explicit_guardian_assigns_and_refuses_a_different_guardian(unassigned_repo: Path, tmp_path: Path, capfd: pytest.CaptureFixture[str]) -> None:
+def test_explicit_guardian_assigns_and_refuses_a_different_guardian(unassigned_repo: Path, home: Path, recording_account: Path, capsys: pytest.CaptureFixture[str]) -> None:
     repo = unassigned_repo
-    home = tmp_path / "home"
-    use_python_account(home)
     for guardian in ("first", "second"):
         _home.create_guardian(home, guardian, f"# {guardian}\n")
-    words = ["--home", str(home), "--repo", str(repo), "--no-channel", "--argument=-c", "--argument=print('tool started')", "--guardian"]
+    words = ["--home", str(home), "--repo", str(repo), "--no-channel", "--tool", "copilot", "--guardian"]
     assert run([*words, "first"]) == 0
+    assert recording_account.is_file()
     before = history(home).read_bytes()
-    capfd.readouterr()
+    capsys.readouterr()
     assert run([*words, "second"]) == 1
-    assert capfd.readouterr().err.splitlines() == ["this repository belongs to first; delete .legion/guardian to choose again"]
+    assert capsys.readouterr().err.splitlines() == ["this repository belongs to first; delete .legion/guardian to choose again"]
     assert (repo / ".legion/guardian").read_bytes() == b"first\n"
     assert history(home).read_bytes() == before
 
@@ -825,7 +822,7 @@ def test_public_explicit_options_and_literal_arguments(home: Path, repo: Path, l
     literals = ["--model", "two words", "", "semi;literal", "quote'value", "< > | & ^ %"]
     words = ["--account", "copilot-a", "--tool", "copilot", "--repo", str(repo), "--no-channel", *[f"--argument={value}" for value in literals]]
     assert run(["--home", str(home), *words]) == 0
-    assert launched[0][1].arguments == [*literals, "-i", "continue as the overseer"]
+    assert launched[0][1].arguments == ["--name=fixture · my project", *literals, "-i", "continue as the overseer"]
     assert not launched[0][2]
 
 
@@ -1027,7 +1024,7 @@ def test_saved_launch_replays_its_channel(home: Path, repo: Path, monkeypatch: p
     calls = fake_account(monkeypatch, 0)
     monkeypatch.chdir(repo)
     assert run(["--home", str(home)]) == 0
-    assert calls[0][1][:4] == ["--resume", THREAD, "--channels", "plugin:telegram@claude-plugins-official"]
+    assert calls[0][1] == ["--resume", THREAD, "--name", "fixture · my project", "--channels", "plugin:telegram@claude-plugins-official", "--", "continue as the overseer"]
     assert calls[0][5] == {"telegram": folder}
 
 
@@ -1361,7 +1358,7 @@ def test_explicit_filters_bypass_history_and_subfolder_uses_root(home: Path, rep
         ("claude", "session-a", False, ["--session-id"]),
         ("codex", "last", False, ["continue as the overseer"]),
         ("codex", "", False, ["continue as the overseer"]),
-        ("copilot", "last", False, ["-i"]),
+        ("copilot", "last", False, ["--name=fixture · my project", "-i"]),
     ],
 )
 def test_resume_rules(home: Path, repo: Path, launched: list, tool: str, session: str, exists: bool, prefix: list[str]) -> None:
@@ -1378,6 +1375,48 @@ def test_resume_rules(home: Path, repo: Path, launched: list, tool: str, session
         assert bool(saved.session)
     if tool in ("codex", "copilot"):
         assert saved.session == ""
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("session", "option"),
+    [("", "--name=fixture · my project"), (THREAD, f"--resume={THREAD}")],
+)
+def test_copilot_overseer_session_arguments(home: Path, repo: Path, recording_account: Path, session: str, option: str) -> None:
+    _overseer.save_last(repo, home, _overseer.LastLaunch(account="copilot-a", guardian="fixture", session=session))
+
+    assert _overseer.run(repo, home, no_channel=True) == 0
+    record = json.loads(recording_account.read_text(encoding="utf-8"))
+    assert record["argv"] == [option, "-i", "continue as the overseer"]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("tool", "prefix", "suffix"),
+    [
+        ("claude", ["--resume", THREAD], []),
+        ("codex", ["resume", THREAD], []),
+        ("copilot", [f"--resume={THREAD}"], ["-i"]),
+    ],
+)
+def test_overseer_name_arguments_follow_the_tool_descriptor(
+    home: Path, repo: Path, launched: list, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str, prefix: list[str], suffix: list[str]
+) -> None:
+    plugin = tmp_path / "plugin"
+    shutil.copytree(_validate.PLUGIN_ROOT / "skills", plugin / "skills")
+    path = plugin / "skills" / f"legion-{tool}" / "tool.json"
+    descriptor = json.loads(path.read_bytes())
+    descriptor["overseerNameArgs"] = {"arguments": ["--fixture-title={name}"], "onResume": True}
+    path.write_text(json.dumps(descriptor), encoding="utf-8")
+    monkeypatch.setattr(_validate, "PLUGIN_ROOT", plugin)
+    if tool == "claude":
+        transcript = home / "claude" / "projects" / "project" / f"{THREAD}.jsonl"
+        transcript.parent.mkdir(parents=True)
+        transcript.touch()
+    _overseer.save_last(repo, home, _overseer.LastLaunch(account=f"{tool}-a", guardian="fixture", session=THREAD))
+
+    assert _overseer.run(repo, home, no_channel=True) == 0
+    assert launched[0][1].arguments == [*prefix, "--fixture-title=fixture · my project", *suffix, "continue as the overseer"]
 
 
 @pytest.mark.integration
@@ -1520,6 +1559,12 @@ def test_bot_readiness_never_reads_token(home: Path, repo: Path, recording_accou
     assert recording_account.exists()
 
 
+def test_claude_name_without_guardian_uses_repository_folder(home: Path) -> None:
+    settings = _settings_io.load(home)
+    launch = _overseer._launch(settings, settings.agents[0], (), (), THREAD, False, home, repo=home.parent / "my project", guardian="")
+    assert launch.arguments == ["--session-id", THREAD, "--name", "my project", "continue as the overseer"]
+
+
 @pytest.mark.integration
 def test_repeated_explicit_channel_does_not_repeat_arguments(home: Path, repo: Path, launched: list) -> None:
     assert _overseer.run(repo, home, account="claude-a", channels=("main", "main")) == 0
@@ -1548,7 +1593,7 @@ def test_bare_launch_connects_the_guardians_channel_of_each_supported_kind(home:
     assert launched[-1][1].arguments == ["--account", "account value", "", "2026-11-19", "--interactive", "space value", "continue as the overseer"]
     assert _overseer.run(repo, home, account="claude-a", channels=("main", "extra", "extra")) == 0
     args = launched[-1][1].arguments
-    assert args[2:] == ["--channels", "plugin:telegram@claude-plugins-official", *literals, "--", "continue as the overseer"]
+    assert args[2:] == ["--name", "fixture · my project", "--channels", "plugin:telegram@claude-plugins-official", *literals, "--", "continue as the overseer"]
     _overseer.save_last(repo, home, _overseer.LastLaunch(account="claude-a", guardian="previous"))
     lease = _lease.lease_path(repo)
     lease.parent.mkdir(parents=True)
@@ -1679,7 +1724,7 @@ def test_launched_overseer_adds_no_role_and_preserves_owner_shell(home: Path, re
     before = dict(os.environ)
     settings = _settings_io.load(home)
     agent = next(agent for agent in settings.agents if agent.tool == tool)
-    launch = _overseer._launch(settings, agent, (), ("--model", "two words"), "", False, home, guardian="fixture")
+    launch = _overseer._launch(settings, agent, (), ("--model", "two words"), "", False, home, repo=repo, guardian="fixture")
     bin_folder = home.parent / "limit-bin"
     bin_folder.mkdir()
     log_folder = home.parent / "limit-logs"
@@ -1989,7 +2034,7 @@ def test_bridge_start_uses_direct_python_logs_and_repo(home: Path, repo: Path, m
 @pytest.mark.integration
 def test_overseer_launch_has_no_wrapper_path(home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     settings = _settings_io.load(home)
-    launch = _overseer._launch(settings, settings.agents[1], (), (), "", False, home, guardian="fixture")
+    launch = _overseer._launch(settings, settings.agents[1], (), (), "", False, home, repo=repo, guardian="fixture")
     calls = fake_account(monkeypatch, code=0)
     assert _overseer.start_launch(repo, launch, in_place=True) == 0
     assert calls[0][:4] == ("codex-a", ["continue as the overseer"], home, repo)

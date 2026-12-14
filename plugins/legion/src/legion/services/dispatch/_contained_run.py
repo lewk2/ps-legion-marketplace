@@ -7,6 +7,7 @@ import sys
 import tarfile
 import tempfile
 import time
+from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import partial
@@ -16,12 +17,14 @@ from typing import IO, Literal
 
 from filelock import Timeout
 
-from legion.core import _stop_event
+from legion.core import _settings_io, _stop_event
 from legion.core._atomic_write import atomic_write, atomic_write_bytes
 from legion.core._detach import DetachError, spawn_detached
 from legion.core._runtime_grants import RUNTIME_GRANT_REFUSAL, START_GRANTS_REFUSED
-from legion.core._settings_models import container_name
-from legion.core._settings_models import Agent
+from legion.core._run import GUEST_GH_CONFIG_DIR
+from legion.core._settings_models import Agent, container_name, resolve_worker
+from legion.core._skill_limits import load_limits
+from legion.services.accounts._accounts import get_tool
 from legion.services.dispatch import (
     _contained,
     _exchange,
@@ -46,17 +49,43 @@ from legion.services.dispatch._contained_engine import (
 from legion.services.dispatch._exchange import CollectError
 from legion.services.dispatch._security import SecurityError
 from legion.services.dispatch.container_environments import ContainerEnvironmentError, runtime_grant_payload
+from legion.services.limits import check_copilot_login, copilot_login_refusal
 from legion.services.limits.limit_probes import (
     CLEANUP_SECONDS,
     Measurement,
     probe_environment,
     probe_stdio,
 )
-from legion.services.runs._named_run import RESULT
+from legion.services.runs._named_run import RESULT, RunRefusalError
 
 GUEST_HELPER = "/opt/legion/guest.py"
 GUEST_PYTHON = "/opt/legion/uv/bin/python"
 UP_WAIT_SECONDS = _contained.CHECK_SECONDS + UP_SECONDS + 15
+
+
+def guest_probe_words(agent: Agent, token: str, deadline: float) -> list[str]:
+    account_variable = get_tool(agent.tool).config_env
+    environment = probe_environment(PurePosixPath("/")) | {
+        "PATH": "/usr/local/bin:/usr/bin:/bin",
+        "HOME": "/home/member",
+        account_variable: GUEST_ACCOUNT,
+    }
+    if agent.tool == "copilot":
+        environment["GH_CONFIG_DIR"] = str(GUEST_GH_CONFIG_DIR)
+    cutoff = time.time() + (deadline - time.monotonic()) - CLEANUP_SECONDS
+    return [
+        "/usr/bin/env",
+        "-i",
+        *(f"{key}={value}" for key, value in environment.items()),
+        GUEST_PYTHON,
+        "-I",
+        "-B",
+        GUEST_HELPER,
+        "probe",
+        token,
+        str(cutoff),
+        GUEST_TOOLS[agent.tool],
+    ]
 
 
 class RuntimeGrantStartError(CollectError):
@@ -127,15 +156,8 @@ class ContainedRun:
         flags = ["--interactive"] if interactive else []
         return owner.docker_command("exec", *flags, "--user", user, container, GUEST_PYTHON, "-I", "-B", GUEST_HELPER, action, token, *args)
 
-    def probe(self, agent: Agent, cwd: Path, deadline: float) -> Measurement:
+    def _probe_call(self, agent: Agent, deadline: float) -> tuple[list[str], dict[str, str]]:
         launch, owner, container = self._destination()
-        account_variable = "CLAUDE_CONFIG_DIR" if agent.tool == "claude" else "CODEX_HOME"
-        environment = probe_environment(PurePosixPath("/")) | {
-            "PATH": "/usr/local/bin:/usr/bin:/bin",
-            "HOME": "/home/member",
-            account_variable: GUEST_ACCOUNT,
-        }
-        cutoff = time.time() + (deadline - time.monotonic()) - CLEANUP_SECONDS
         command = owner.docker_command(
             "exec",
             "--interactive",
@@ -144,19 +166,25 @@ class ContainedRun:
             "--workdir",
             "/",
             container,
-            "/usr/bin/env",
-            "-i",
-            *(f"{key}={value}" for key, value in environment.items()),
-            GUEST_PYTHON,
-            "-I",
-            "-B",
-            GUEST_HELPER,
-            "probe",
-            launch["run_token"],
-            str(cutoff),
-            GUEST_TOOLS[agent.tool],
+            *guest_probe_words(agent, launch["run_token"], deadline),
         )
-        return probe_stdio(agent.tool, command, owner.environment(), cwd, deadline, wait_for_exit=True)
+        return command, owner.environment()
+
+    def probe(self, agent: Agent, cwd: Path, deadline: float) -> Measurement:
+        command, environment = self._probe_call(agent, deadline)
+        return probe_stdio(agent.tool, command, environment, cwd, deadline, wait_for_exit=True)
+
+    def require_copilot_login(self, home: Path, agent: Agent, stop_requested: Callable[[], bool]) -> None:
+        binding = resolve_worker(_settings_io.load(home), agent.worker)
+        cwd = self._scratch
+
+        def probe(deadline: float) -> tuple[str, str] | None:
+            command, environment = self._probe_call(agent, deadline)
+            return load_limits("copilot").check_login_stdio(command, environment, cwd, deadline, stop_requested=stop_requested)
+
+        result = check_copilot_login(home, agent, binding, probe)
+        if reason := copilot_login_refusal(agent.id, result):
+            raise RunRefusalError(reason)
 
     def stage(self, home: Path, commit: str, archive: IO[bytes]) -> None:
         launch, owner, container = self._destination()
@@ -184,7 +212,7 @@ class ContainedRun:
                 print(" ".join(detail.decode("utf-8", "replace").split())[-300:], file=sys.stderr, flush=True)
             raise CollectError("the Contained exchange failed")
 
-    def start(self, account: str) -> None:
+    def start(self, agent: Agent) -> None:
         row = _journal.get(self.home, self.dispatch_id)
         assert row is not None
         launch: RecordedLaunch = json.loads(row["launch"])
@@ -195,7 +223,7 @@ class ContainedRun:
             payload = runtime_grant_payload(container_name(launch.get("worker")) or "the container", names, os.environ)
         except ContainerEnvironmentError:
             raise RuntimeGrantStartError() from None
-        reply = self._call("start", json.loads(row["request"])["tool"], stdin=payload)
+        reply = self._call("start", agent.tool, stdin=payload)
         if payload is not None:
             if reply == START_GRANTS_REFUSED:
                 raise RuntimeGrantStartError()

@@ -91,6 +91,9 @@ def metadata(name: str, fixture: str) -> int:
 
 def main() -> int:
     name = setting("NAME")
+    if name == "copilot" and "--version" in sys.argv[1:]:
+        print("GitHub Copilot CLI 1.0.125.")
+        return 0
     native = "app-server" in sys.argv or "--stdio" in sys.argv
     fixture = own_setting(name, "METADATA") if native else ""
     call = {

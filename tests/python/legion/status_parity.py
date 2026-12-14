@@ -15,7 +15,11 @@ def status_home(tmp_path: Path) -> tuple[Path, Path]:
         json.dumps(
             {
                 "schemaVersion": 1,
-                "agents": [{"id": "claude-a", "tool": "claude", "configDir": "~/.claude"}, {"id": "codex-a", "tool": "codex", "configDir": "~/.codex"}],
+                "agents": [
+                    {"id": "claude-a", "tool": "claude", "configDir": "~/.claude"},
+                    {"id": "codex-a", "tool": "codex", "configDir": "~/.codex"},
+                    {"id": "copilot-box", "tool": "copilot", "worker": "container", "configDir": "~/.legion/agents/copilot-box"},
+                ],
                 "channels": [{"id": "main", "kind": "telegram", "target": "123", "guardian": "keeper"}],
             }
         ),

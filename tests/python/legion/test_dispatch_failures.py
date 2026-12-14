@@ -74,6 +74,31 @@ def test_late_collection_keeps_the_model_failure(tmp_path: Path, monkeypatch: py
     assert MODEL_REASON in collect(tmp_path, "task-1", codex_thread=SESSION)
 
 
+@pytest.mark.parametrize(
+    ("code", "hit", "stop", "session", "wait_code"),
+    [
+        (0, None, False, SESSION, 0),
+        (0, None, False, "14141414-1414-1414-1414-141414141414", 0),
+        (3, None, False, SESSION, 1),
+        (0, "unknown", False, SESSION, 1),
+        (0, None, True, SESSION, 3),
+    ],
+    ids=["matching", "mismatched", "failed", "quota-at-exit-zero", "stop-after-seal"],
+)
+def test_copilot_settlement_retains_the_admitted_session_only_on_success(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, code: int, hit: str | None, stop: bool, session: str, wait_code: int) -> None:
+    _reserve(tmp_path, monkeypatch, "copilot")
+    process = psutil.Process()
+    assert _journal.claim(tmp_path, "task-1", process.pid, process.create_time())
+    _seal(tmp_path, b"diagnostic\n", code, has_report=True, session=session, hit=hit)
+
+    collect_result(tmp_path, "task-1", LocalRun(tmp_path, TOKEN), runner_pid=process.pid, stop_requested=lambda: stop)
+
+    waited = wait(tmp_path, "task-1", timeout=0)
+    assert waited.code == wait_code
+    expected = [f"session: {SESSION}"] if wait_code == 0 and session == SESSION else []
+    assert [line for line in waited.lines if line.startswith("session:")] == expected
+
+
 def _reserve(home: Path, monkeypatch: pytest.MonkeyPatch, tool: str) -> Path:
     stderr_path = home / "wt/.legion/temp/report.md.log.member-stderr"
     stderr_path.parent.mkdir(parents=True)
@@ -86,13 +111,13 @@ def _reserve(home: Path, monkeypatch: pytest.MonkeyPatch, tool: str) -> Path:
         tool=tool,
         account="member-a",
         model="requested-model",
-        launch={"worker": "local", "run_token": TOKEN, "remote": "pending"},
+        launch={"worker": "local", "run_token": TOKEN, "remote": "pending", **({"session": SESSION} if tool == "copilot" else {})},
         streams={str(stderr_path): "stderr.tail"},
     )
     return stderr_path
 
 
-def _seal(home: Path, stderr: bytes, code: int, *, has_report: bool) -> None:
+def _seal(home: Path, stderr: bytes, code: int, *, has_report: bool, session: str | None = None, hit: str | None = None) -> None:
     folder = _home.run_folder(home) / "local" / TOKEN / "result"
     folder.mkdir(parents=True)
     artifacts = {"stderr.tail": stderr}
@@ -103,8 +128,8 @@ def _seal(home: Path, stderr: bytes, code: int, *, has_report: bool) -> None:
     manifest = {
         "exit": code,
         "stopped": False,
-        "session": None,
-        "hit": None,
+        "session": session,
+        "hit": hit,
         "ended": datetime.now(UTC).isoformat(),
         "artifacts": {name: {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()} for name, data in artifacts.items()},
     }

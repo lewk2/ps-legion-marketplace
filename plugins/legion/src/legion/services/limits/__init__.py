@@ -10,7 +10,7 @@ from datetime import (
 )
 from functools import partial
 from pathlib import Path
-from typing import Optional
+from typing import Literal, Optional
 
 from legion.core import _stop_event
 from legion.core._home import (
@@ -55,10 +55,13 @@ from legion.services.limits.limit_probes import (
 
 __all__ = [
     "AccountLimits",
+    "CopilotLogin",
     "account_limits",
     "bars_lines",
     "check_account",
+    "check_copilot_login",
     "configured_accounts",
+    "copilot_login_refusal",
     "limit_reached_line",
     "limits",
     "report_lines",
@@ -71,6 +74,37 @@ class AccountLimits(LimitSnapshot):
     running: int
     pool: list[str] | None = None
     plan: str | None = None
+
+
+CopilotLogin = Literal["pinned", "no pin", "signed out", "other identity", "failed"]
+
+
+def copilot_login_refusal(account: str, result: CopilotLogin) -> str | None:
+    if result == "pinned":
+        return None
+    reason = {
+        "no pin": f"account {account} has no verified Copilot sign-in",
+        "signed out": f"account {account} is signed out of Copilot",
+        "other identity": f"account {account} is signed in to Copilot as a different identity",
+        "failed": f"could not verify Copilot sign-in for account {account}",
+    }[result]
+    return f"{reason}; run legion account signin {account}"
+
+
+def check_copilot_login(home: Path, agent: Agent, worker: ResolvedWorker, login_probe: Callable[[float], tuple[str, str] | None]) -> CopilotLogin:
+    deadline = time.monotonic() + PROBE_SECONDS
+    try:
+        identity = login_probe(deadline)
+        if time.monotonic() >= deadline or not matches_account_binding(home, agent, worker.identity):
+            return "failed"
+        if identity is None:
+            return "signed out"
+        match = _pool.pinned_identity_matches(home, agent, worker, identity)
+    except (LimitsError, ProbeError, subprocess.TimeoutExpired, LauncherError, OSError, ValueError, SettingsError):
+        return "failed"
+    if match is None:
+        return "no pin"
+    return "pinned" if match else "other identity"
 
 
 def _configured_settings(home: Optional[Path]) -> PersonalisationSettings:

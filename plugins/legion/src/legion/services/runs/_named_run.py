@@ -45,6 +45,7 @@ class Launch(BaseModel):
     stdin: bool
     mode: Literal["build", "review"]
     author: tuple[str, str]
+    session: str | None = None
 
 
 @dataclass(frozen=True)
@@ -59,6 +60,20 @@ class MemberCommand:
 
 class RunRefusalError(Exception):
     pass
+
+
+def require_copilot_session(folder: Path, account: str, session: str) -> None:
+    path = folder / "session-state" / session
+    if not valid_session_id(session) or not _home.owner_path_safe(path, folder) or not path.is_dir():
+        raise RunRefusalError(f"Copilot session {session} is missing from account {account}; start a fresh dispatch")
+
+
+def require_copilot_launch(folder: Path, account: str, launch: Launch, link_file: str | None) -> None:
+    if link_file is not None and _home.is_reparse(folder / link_file):
+        raise RunRefusalError("The login file is linked; move the link out of the account folder")
+    # Fresh plans also carry a session ID, but only reopen plans pass --resume.
+    if launch.session and f"--resume={launch.session}" in launch.args:
+        require_copilot_session(folder, account, launch.session)
 
 
 def _checked_path(boundary: Path, path: Path) -> Path:
@@ -188,6 +203,8 @@ def _read_launch(root: Path) -> Launch:
     launch = Launch.model_validate_json(data)
     if any("\0" in argument for argument in launch.args):
         raise ValueError("invalid launch argument")
+    if launch.session is not None and not valid_session_id(launch.session):
+        raise ValueError("invalid launch session")
     return launch
 
 
@@ -377,7 +394,7 @@ def _run(root: Path, prepare: Callable[[Launch], MemberCommand]) -> None:
     except (OSError, ValueError):
         _seal(root, code=1, failure="could not prepare the member")
         return
-    session: str | None = None
+    session = launch.session if member.tool == "copilot" else None
     hit: Hit | None = None
 
     def on_hit(value: Hit) -> None:
@@ -390,7 +407,8 @@ def _run(root: Path, prepare: Callable[[Launch], MemberCommand]) -> None:
     def read_line(line: bytes, *, stderr: bool = False) -> None:
         nonlocal hit, session
         text = line.decode("utf-8", errors="replace")
-        session = session or reported_session_id(text)
+        if member.tool != "copilot":
+            session = session or reported_session_id(text)
         if claude is not None and not stderr:
             claude.read((line,))
         if member.eligible and stderr:

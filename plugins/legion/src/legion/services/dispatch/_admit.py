@@ -46,6 +46,7 @@ from legion.core._settings_models import (
     ResolvedWorker,
     WorkerSystem,
     container_name,
+    copilot_ssh_refusal,
     resolve_worker,
 )
 from legion.services import workers
@@ -68,6 +69,7 @@ from legion.services.dispatch._contained_engine import guest_layout, placement_d
 from legion.services.dispatch._journal import DispatchError
 from legion.services.dispatch._remote_run import probe_worker_account
 from legion.services.dispatch._security import SecurityError
+from legion.services.dispatch._tool_version import require_copilot_version, require_local_copilot_version
 from legion.services.limits._summary import limit_summary
 from legion.services.repository import _lease
 from legion.services.runs._entry import RunLayout, RunRefusalError, run_layout
@@ -147,6 +149,7 @@ class _Plan(BaseModel, extra="forbid", strict=True):
     args: list[str]
     stdin: Literal["brief", "none"]
     fallback: str
+    session: str | None = None
 
 
 @dataclass(frozen=True)
@@ -228,7 +231,7 @@ def _plan(agent: Agent, request: Request, session: str | None, layout: RunLayout
     if sys.platform == "win32" and "SYSTEMROOT" in os.environ:
         environment["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
     payload = request.model_dump(mode="json", include={"brief", "report", "worktree", "model"})
-    payload.update(brief=str(layout.brief), report=str(layout.report), worktree=str(layout.repo))
+    payload.update(brief=str(layout.brief), report=str(layout.report), worktree=str(layout.repo), run=str(layout.directory))
     payload["resume"] = session
     failure = f"{agent.tool} plan failed"
     try:
@@ -251,9 +254,15 @@ def _plan(agent: Agent, request: Request, session: str | None, layout: RunLayout
         detail = "".join(char if char.isprintable() else " " for char in lines[0][:200]) if lines else f"exit {result.returncode}"
         raise _RefusalError(f"{failure}: {detail}")
     try:
-        return _Plan.model_validate_json(result.stdout)
+        plan = _Plan.model_validate_json(result.stdout)
+        if agent.tool == "copilot":
+            if plan.session is None or not valid_session_id(plan.session) or (session is not None and plan.session != session):
+                raise ValueError
+        elif "session" in plan.model_fields_set:
+            raise ValueError
     except ValueError:
         raise _RefusalError(f"{failure}: invalid plan") from None
+    return plan
 
 
 def _git(worktree: Path, *arguments: str) -> subprocess.CompletedProcess[str]:
@@ -583,6 +592,7 @@ def _reserve_and_spawn(
         "stdin": plan.stdin == "brief",
         "remote": "pending",
         "run_token": layout.directory.name,
+        **plan.model_dump(include={"session"}, exclude_none=True),
     }
     if container is not None:
         assert folder is not None
@@ -758,6 +768,8 @@ def _preflight_remote(agent: Agent, worker: str, identity: str, system: WorkerSy
         system = require_system(worker, system)
     except workers.WorkerError as error:
         raise _RefusalError(str(error)) from None
+    if reason := copilot_ssh_refusal(agent.tool, system):
+        raise _RefusalError(reason)
     deadline = time.monotonic() + REMOTE_ADMISSION_SECONDS
     hello = _remote_reply(worker, system, "hello", deadline=deadline)
     if hello.get("identity") != identity:
@@ -772,6 +784,9 @@ def _preflight_remote(agent: Agent, worker: str, identity: str, system: WorkerSy
     path = PureWindowsPath(root) if os_name == "windows" else PurePosixPath(root)
     if not path.is_absolute() or ".." in path.parts:
         raise _RefusalError(f"worker {worker}: invalid hello reply. Dispatch again when it is fixed.")
+    if agent.tool == "copilot":
+        version = _remote_reply(worker, system, "versions", identity, deadline=deadline).get("copilot")
+        require_copilot_version(version if isinstance(version, str) else None, f"worker {worker}")
     account = _remote_reply(worker, system, "account", identity, agent.id, deadline=deadline)
     if account.get("state") != "ok" or account.get("tool") != agent.tool:
         raise _RefusalError(f"account {agent.id} on {worker} is not ready; run legion account add {agent.tool} {agent.id} --remote {worker}.")
@@ -834,7 +849,9 @@ def _admit(home: Path, request: Request, *, codex_thread: str | None, copy_progr
                         _check_resume(home, request, session, worker, bound_account, remote)
                         layout = remote.layout
                     else:
-                        target(agent, get_tool(agent.tool), home, worker=worker)
+                        program = target(agent, get_tool(agent.tool), home, worker=worker)
+                        if agent.tool == "copilot":
+                            require_local_copilot_version(program)
                         layout = run_layout(_exchange.local_run_base(home), token)
                 plan = _plan(agent, request, session, layout)
                 if destination == "container":
