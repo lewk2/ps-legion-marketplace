@@ -685,8 +685,8 @@ def copilot_worker(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> Path:
 @pytest.mark.parametrize(
     ("version", "reason"),
     [
-        ("1.0.124", "Copilot CLI 1.0.124 is older than 1.0.125; update it and dispatch again"),
-        (None, f"cannot read the Copilot CLI version on worker {WORKER}; check the installation and dispatch again"),
+        ("1.0.124", "Copilot CLI 1.0.124 is older than 1.0.125; update it and try again"),
+        (None, f"cannot read the Copilot CLI version on worker {WORKER}. Version 1.0.125 or later is required."),
     ],
 )
 def test_copilot_admission_refuses_old_or_missing_worker_version(bench: Bench, version: str | None, reason: str) -> None:

@@ -1373,10 +1373,15 @@ def test_agy_version_floor(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch
         return
 
     output = lifecycle.invoke("account", "add", "agy", "--yes", code=1).output
-    assert "1.5.30" in output
+    expected = "cannot read the Agy CLI version on local. Version 1.5.30 or later is required."
+    if banner is None:
+        expected = "agy is not installed. Version 1.5.30 or later is required; run legion tool install --tool agy"
+    elif banner == "1.5.29":
+        expected = "Agy CLI 1.5.29 is older than 1.5.30; update it and try again"
+    assert expected in output
     assert not lifecycle.settings.exists()
     save_settings(lifecycle.home, settings_for(agent("agy1", lifecycle.account("agy"), "agy")))
-    assert "1.5.30" in lifecycle.invoke("account", "signin", "agy1", code=1).output
+    assert expected in lifecycle.invoke("account", "signin", "agy1", code=1).output
     assert not (lifecycle.home / "fake-agy.log").exists()
 
 

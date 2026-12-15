@@ -418,7 +418,7 @@ def test_copilot_image_older_than_the_supported_version_is_refused(tmp_path: Pat
     probe = tmp_path / "version.py"
     probe.write_text('print("GitHub Copilot CLI 1.0.124.")\n', encoding="utf-8")
     _script(containers.bin, "copilot", probe, containers.state)
-    refusal = r"Copilot CLI 1\.0\.124 is older than 1\.0\.125; update it and dispatch again"
+    refusal = r"Copilot CLI 1\.0\.124 is older than 1\.0\.125; update it and try again"
     with pytest.raises(SecurityError, match=refusal):
         _contained.preflight(home=home, tool="copilot")
     builds = len(containers.builds())
@@ -445,7 +445,7 @@ def test_refused_copilot_build_keeps_the_usable_cached_image(tmp_path: Path, con
 
 def test_unreadable_copilot_banner_in_the_image_is_the_unreadable_version_refusal(tmp_path: Path, containers: Containers) -> None:
     (containers.state / "version-mismatch").write_text("garbage", encoding="utf-8")
-    with pytest.raises(SecurityError, match=r"^cannot read the Copilot CLI version on container; check the installation and dispatch again$"):
+    with pytest.raises(SecurityError, match=r"^cannot read the Copilot CLI version on container\. Version 1\.0\.125 or later is required\.$"):
         _contained.preflight(home=tmp_path / "home", tool="copilot")
 
 

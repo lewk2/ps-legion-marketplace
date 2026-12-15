@@ -28,11 +28,9 @@ class StockProgramMissingError(LauncherError):
     def __init__(self, tool: ToolDescriptor) -> None:
         self.tool = tool.id
         hint = f"legion tool install --tool {tool.id}"
-        if tool.plugin is None and tool.minimum_member_version:
-            message = f"{tool.id} is not installed. Put version {tool.minimum_member_version} or later on PATH. For instructions, run {hint}"
-        else:
-            message = f"{tool.id} is not installed; run {hint}"
-        super().__init__(message)
+        minimum = tool.minimum_member_version
+        requirement = f". Version {minimum} or later is required" if minimum else ""
+        super().__init__(f"{tool.id} is not installed{requirement}; run {hint}")
 
 
 # shutil.which spells the extension as PATHEXT does (codex.CMD); the folder entry has the file's own spelling.

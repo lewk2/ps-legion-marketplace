@@ -26,6 +26,6 @@ Start it with `legion --account <id>` or `legion pick`. Legion sets `COPILOT_HOM
 
 Each Copilot Foundry launch also removes expired legion provider files left by interrupted runs, using the token expiry recorded in their filenames.
 
-The runner prints `token valid until HH:mm; after that restart with: legion run --account <id> -- --resume` in local time. The token does not refresh during that run. After expiry, exit and restart with `legion run --account <id> -- --resume` in the same folder to obtain a fresh token. A missing CLI stops with `copilot is not installed; run legion tool install --tool copilot`.
+The runner prints `token valid until HH:mm; after that restart with: legion run --account <id> -- --resume` in local time. The token does not refresh during that run. After expiry, exit and restart with `legion run --account <id> -- --resume` in the same folder to obtain a fresh token. A missing CLI stops with `copilot is not installed. Version 1.0.125 or later is required; run legion tool install --tool copilot`.
 
 Account selection and launch-field examples are in the [launcher guide](../../legion-personalisation/references/launcher.md). The base `copilot` executable may be the `command` for a separately named account such as `agent-a`; account ids must not shadow commands on PATH.

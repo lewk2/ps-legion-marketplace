@@ -266,9 +266,9 @@ def test_present_broken_tool_refuses(tmp_path: Path, monkeypatch: pytest.MonkeyP
 @pytest.mark.parametrize(
     ("banner", "refusal"),
     [
-        ("", "cannot read the Copilot CLI version on local; check the installation and dispatch again"),
-        ("GitHub Copilot CLI 1.0.124.", "Copilot CLI 1.0.124 is older than 1.0.125; update it and dispatch again"),
-        ("GitHub Copilot CLI 1.0.125-2.", "Copilot CLI 1.0.125-2 is older than 1.0.125; update it and dispatch again"),
+        ("", "cannot read the Copilot CLI version on local. Version 1.0.125 or later is required."),
+        ("GitHub Copilot CLI 1.0.124.", "Copilot CLI 1.0.124 is older than 1.0.125; update it and try again"),
+        ("GitHub Copilot CLI 1.0.125-2.", "Copilot CLI 1.0.125-2 is older than 1.0.125; update it and try again"),
         ("GitHub Copilot CLI 1.0.125.", None),
         ("GitHub Copilot CLI 1.0.126.", None),
     ],
@@ -304,9 +304,9 @@ def test_local_copilot_version_uses_the_skill_banner_and_floor(tmp_path: Path, m
 @pytest.mark.parametrize(
     ("version", "refusal"),
     [
-        (None, "cannot read the Copilot CLI version on container; check the installation and dispatch again"),
-        ("not a version", "cannot read the Copilot CLI version on container; check the installation and dispatch again"),
-        ("1.0.124", "Copilot CLI 1.0.124 is older than 1.0.125; update it and dispatch again"),
+        (None, "cannot read the Copilot CLI version on container. Version 1.0.125 or later is required."),
+        ("not a version", "cannot read the Copilot CLI version on container. Version 1.0.125 or later is required."),
+        ("1.0.124", "Copilot CLI 1.0.124 is older than 1.0.125; update it and try again"),
         ("1.0.125", None),
     ],
 )
