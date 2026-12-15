@@ -26,6 +26,7 @@ def wheel_uv() -> list[str]:
 @pytest.mark.parametrize("teams", [False, True], ids=["base", "teams"])
 def test_wheel_runs_without_its_plugin_tree(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, wheel_uv: list[str], teams: bool) -> None:
     version = json.loads((PLUGIN / "plugin.json").read_text(encoding="utf-8"))["version"]
+    tool_ids = [entry["id"] for entry in json.loads((PLUGIN / "tools.json").read_bytes())["tools"]]
     monkeypatch.setenv("PYTHONPATH", str(REPO / "tests/python/socket_fence"))
     monkeypatch.setenv("UV_LINK_MODE", "copy")
     monkeypatch.delenv("VIRTUAL_ENV", raising=False)
@@ -62,6 +63,7 @@ def test_wheel_runs_without_its_plugin_tree(tmp_path: Path, monkeypatch: pytest.
     assert result.strip() == f"legion {version}"
 
     probe = """
+import json
 from importlib.metadata import version
 from importlib.util import find_spec
 from pathlib import Path
@@ -75,22 +77,28 @@ from legion.services.repository._repository import _check_templates
 
 assert Path(legion.__file__).resolve().is_relative_to(Path(sys.prefix).resolve())
 assert version("legion") == sys.argv[1]
-assert {tool.id for tool in load_catalog(DEFAULT_SOURCE, "release").tools} == {"claude", "codex", "copilot"}
-assert {tool.id for tool in load_tools()} == {"claude", "codex", "copilot"}
+tool_ids = json.loads(sys.argv[2])
+assert [tool.id for tool in load_catalog(DEFAULT_SOURCE, "release").tools] == tool_ids
+tools = load_tools()
+assert sorted(tool.id for tool in tools) == sorted(tool_ids)
 assert find_recipe("uv").check == ["uv", "--version"]
 assert NOTES_TEMPLATE.read_text(encoding="utf-8").strip()
 assert (PLUGIN_ROOT / "skills/legion-overseer/references/takeover.md").is_file()
 assert (PLUGIN_ROOT / "containment/Dockerfile").is_file()
 assert (PLUGIN_ROOT / "containment/Dockerfile.base").is_file()
 assert b"\\r\\n" not in (PLUGIN_ROOT / "containment/check.sh").read_bytes()
-for tool in ("claude", "codex"):
-    assert (PLUGIN_ROOT / f"skills/legion-{tool}/Dockerfile").is_file()
+for tool in tools:
+    skill = PLUGIN_ROOT / f"skills/legion-{tool.id}"
+    for name in ("SKILL.md", "plan.py", "limits.py"):
+        assert (skill / name).is_file()
+    if tool.install.container:
+        assert (skill / "Dockerfile").is_file()
 assert (PLUGIN_ROOT / "containment/devcontainer.json").is_file()
 assert (PLUGIN_ROOT / "hooks/session_start.py").is_file()
 assert (PLUGIN_ROOT / "hooks/hooks.json").is_file()
 _check_templates()
 import mcp.server
-teams = sys.argv[2] == "True"
+teams = sys.argv[3] == "True"
 assert (find_spec("keyring") is not None) == teams
 assert (find_spec("microsoft_teams") is not None) == teams
 if teams:
@@ -98,4 +106,4 @@ if teams:
     import microsoft_teams.api
     import microsoft_teams.apps
 """
-    subprocess.run([str(python), "-c", probe, version, str(teams)], cwd=tmp_path, check=True, timeout=30)
+    subprocess.run([str(python), "-c", probe, version, json.dumps(tool_ids), str(teams)], cwd=tmp_path, check=True, timeout=30)

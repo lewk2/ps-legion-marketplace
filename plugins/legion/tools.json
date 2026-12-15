@@ -81,6 +81,8 @@
       },
       "hooks": {
         "hint": "",
+        "rulesFile": "CLAUDE.md",
+        "importPrefix": "@",
         "turnEnd": [
           "hook_event_name",
           "Stop"
@@ -164,6 +166,8 @@
       },
       "hooks": {
         "hint": "Codex: approve the legion hooks once with /hooks in a Codex session.",
+        "rulesFile": "AGENTS.md",
+        "importPrefix": "@",
         "threadEnv": "CODEX_THREAD_ID",
         "threadMeta": "threadId",
         "turnEnd": [
@@ -180,6 +184,7 @@
       "configEnv": "COPILOT_HOME",
       "plugin": {
         "defaultConfigDir": "~/.copilot",
+        "rootEnv": "COPILOT_PLUGIN_ROOT",
         "installedRoot": "installed-plugins/ps-legion-marketplace/legion",
         "marketplaceAddRef": [
           "plugin",
@@ -245,6 +250,8 @@
       },
       "hooks": {
         "hint": "",
+        "rulesFile": "AGENTS.md",
+        "importPrefix": "@",
         "turnEnd": [
           "stopReason",
           "end_turn"

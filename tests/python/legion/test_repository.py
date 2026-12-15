@@ -255,6 +255,8 @@ def test_fresh_and_repeat(repo: Path, mode: Literal["private", "shared"]) -> Non
         ("rules", None, None, "AGENTS.md"),
         (None, "rules", None, "CLAUDE.md"),
         ("rules", "@AGENTS.md", None, "AGENTS.md"),
+        ("rules", "Read @AGENTS.md first.", None, "AGENTS.md"),
+        ("rules", "- @AGENTS.md", None, "AGENTS.md"),
         ("@CLAUDE.md", "rules", None, "CLAUDE.md"),
         ("rules", "rules", "AGENTS.md", "AGENTS.md"),
         (None, None, "my rules ü.md", "my rules ü.md"),

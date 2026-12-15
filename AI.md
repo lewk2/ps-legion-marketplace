@@ -34,6 +34,8 @@ The lifecycle plan prints `Apply? [y/N]` when approval is needed. Success, a no-
 
 In tool descriptors, `plugin.list` returns JSON and can use `{marketplace}` from the plugin ID. Set `plugin.listing.collectionField` to name an array inside the response. When `marketplaceField` is set, Legion compares `idField` with the plugin name and `marketplaceField` with the marketplace.
 
+For the skill, descriptor and verification steps, see [Adding a CLI](docs/adding-a-cli.md).
+
 ## CLI
 
 Run repository-scoped commands from the repository unless the command accepts `--repo`. Use `legion help` for command discovery. The first table lists commands with JSON output.
@@ -85,7 +87,7 @@ A limit snapshot has `state` (`current`, `unlimited` or `unknown`), `observed_at
 | `legion update [--source <source>] [--ref <release-or-main>] [--dry-run] [--yes]` | Owner command for registered accounts and stock CLI folders. Prints each applicable stage before it starts, lists affected dispatches, a warning that running members keep their current plugin and pending knowledge hub setup in the plan, and ends with one result line. After a changed update it tells the owner to relaunch open sessions before that line. Prompts once when applying a plan that needs approval. Failures give a cause and a nonzero exit. Failed knowledge hub Git steps report the operation, exit code and a retry hint. If Windows schedules command replacement after exit, the result names the log for verifying installation. |
 | `legion update --check [--force]` | Reports the installed and available release versions or a check failure. `--force` refreshes the cached result. |
 | `legion uninstall [--purge] [--dry-run] [--yes]` | Removes Legion. Uninstall, purge and their previews refuse and list active dispatch IDs after reconciliation. Purge removes Legion-owned home data and asks separately about deleting a knowledge hub. |
-| `legion repository setup [--repo <path>] [--mode <private-or-shared>] [--gate <command>] [--rules-file <file>]` | Sets up repository orchestration. Defaults to Private mode. |
+| `legion repository setup [--repo <path>] [--mode <private-or-shared>] [--gate <command>] [--rules-file <file>]` | Sets up repository orchestration. Defaults to Private mode. Pass `--rules-file` when the packaged tools' instructions files leave the choice ambiguous. |
 | `legion [--home <folder>] validate` | Checks home settings, Guardian profiles, channel owners in that home, and the current Git repository's `.legion/configuration/project.json` when present. Home selection uses `--home`, `LEGION_HOME`, then the login home. |
 | `legion dismiss [--yes]` | Removes orchestration from the current repository. If a lease exists, dismissal requires its holder. Private state history is removed with the repository's orchestration files. |
 | `legion tool install --tool <id> [--method <winget-msi-or-zip>] [--yes]` | Shows the tool install plan. `--yes` applies it. The method override is Windows only. |

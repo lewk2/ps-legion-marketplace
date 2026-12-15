@@ -21,7 +21,6 @@ from legion.core._run import run_command
 from legion.core._text import RULES_FILE_CHOICE, decode_text, encode_text
 from legion.services.repository._lease import guard, other_holder
 from legion.services.repository._repository import (
-    DEFAULT_RULES_FILES,
     EXCLUDE_LINE,
     SHARED_IGNORE_LINES,
     ExternalEdit,
@@ -34,6 +33,7 @@ from legion.services.repository._repository import (
     read_optional,
     reference,
     repository_edits,
+    rules_files,
     write_text,
 )
 
@@ -60,7 +60,7 @@ def _undo_edits(path: Path, edits: list[ExternalEdit]) -> None:
 def _rules_files(repo: Path) -> set[Path]:
     workflow = repo / ".legion/configuration/workflow.md"
     _no_links(repo, workflow)
-    paths = {repo / name for name in DEFAULT_RULES_FILES}
+    paths = {repo / name for name, _ in rules_files()}
     for line in read_optional(workflow).splitlines():
         choice = line.removeprefix(RULES_FILE_CHOICE)
         if choice != line and choice.startswith("`") and choice.endswith("`"):

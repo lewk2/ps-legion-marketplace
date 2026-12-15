@@ -29,6 +29,8 @@
   },
   "hooks": {
     "hint": "Codex: approve the legion hooks once with /hooks in a Codex session.",
+    "rulesFile": "AGENTS.md",
+    "importPrefix": "@",
     "threadEnv": "CODEX_THREAD_ID",
     "threadMeta": "threadId",
     "turnEnd": ["hook_event_name", "Stop", "session_id"]

@@ -99,9 +99,11 @@ With knowledge enabled, update reports accounts whose tools are absent from the 
 
 ### Tools catalog
 
+Contributors can follow [Adding a CLI](adding-a-cli.md) to add and verify a tool skill.
+
 - `plugins/legion/tools.json` lists the supported coding CLIs (claude, codex, copilot): how to find each one, its account folder variable and its plugin and hook commands. It is generated from each tool skill's `tool.json`, never edited by hand.
 - `plugins/legion/helpers.json` lists the helper programs `legion tool install --tool <id>` can install, such as git or node, with their checks and download steps.
-- `tools/generate.py` rewrites `tools.json`, the [repository tools index](../tools/README.md) and the editor schemas. Run it after changing a `tool.json`.
+- `tools/generate.py` refreshes the tools index, repository tools index, editor schemas, bootstrap copies and native hook JSON. Edit the native hook templates in the tool skills and regenerate.
 - Run `uv run --no-project python tools/flaky.py` with an authenticated GitHub CLI to find failures across the latest 100 completed runs per workflow. Use `--integration-only` for integration results or `--json` for machine-readable output. `--workflow stress.yml` reads only the stress runs and `--since <sha or YYYY-MM-DD>` counts only runs from that commit or date on; a clean scan says "zero failures".
 - Before a release, start the `stress` workflow (input `repeats`, default 5) on the release commit; it runs the process tests repeatedly on Windows, macOS and Linux with six workers. Done means zero failures.
 
@@ -330,7 +332,7 @@ To prepare an SSH login, enroll the worker and sign in, see [Remote workers](#re
 A bare `legion` offers to set up Private orchestration when the repository needs setup. Ask the tool for [Private or Shared](../plugins/legion/skills/legion-overseer/references/setup.md#choose-where-notes-live) storage and a repository check command when needed.
 
 1. Run `dismiss` and review the plan. Closed input declines `Apply? [y/N]`. Use `--yes` to approve. Dismiss refuses in a member session or while another session holds the lease. A Private repository warns that deletion includes its Legion history.
-2. Dismiss removes the orchestration section from `AGENTS.md`, `CLAUDE.md` or the rules file named in `.legion/configuration/workflow.md`, even with no edits record. It reverses external edits recorded in `.legion/configuration/repository-edits.json` and lists unrecorded ignore lines left in `.gitignore` or the Git exclude file. Shared changes stay uncommitted for review.
+2. Dismiss removes the orchestration section from the packaged tools' rules files and the file named in `.legion/configuration/workflow.md`, even with no edits record. It reverses external edits recorded in `.legion/configuration/repository-edits.json` and lists unrecorded ignore lines left in `.gitignore` or the Git exclude file. Shared changes stay uncommitted for review.
 3. Dismiss removes lane worktrees under `.legion/temp/`, runs `git worktree prune` and deletes `.legion/`. Repeating it prints `skip: legion in this repository (already dismissed)`.
 
 #### Assign and reopen a Guardian

@@ -21,6 +21,7 @@ from launcher_fakes import (
     only_on_path,
     python_cli,
     recording_cli,
+    shipped_tool,
 )
 from legion.core import _home, _stop_event, _validate
 from legion.core._context import clean_context_folders
@@ -158,10 +159,12 @@ def test_account_command_stock_when_unset(tmp_path: Path, stock: Path) -> None:
 
 
 @pytest.mark.parametrize(("tool", "config_env"), [("copilot", "COPILOT_HOME"), ("claude", "CLAUDE_CONFIG_DIR"), ("codex", "CODEX_HOME")])
-def test_account_environment_uses_only_the_selected_login(tmp_path: Path, tool: str, config_env: str) -> None:
-    program = fake_cli(tmp_path / "bin", tool)
-    profile = tmp_path / "profile"
-    command = account_command(agent(f"{tool}-a", profile, tool, str(program)), tmp_path)
+def test_account_environment_uses_only_the_selected_login(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str, config_env: str) -> None:
+    entry, account, plugin = shipped_tool(tool, tmp_path, monkeypatch)
+    command = account_command(account, tmp_path)
+    assert entry.config_env == config_env
+    assert (plugin / "skills" / f"legion-{tool}" / "tool.json").is_file()
+    assert command.program.parent == tmp_path / "bin"
     inherited = {
         "GH_TOKEN": "fixture",
         "GITHUB_TOKEN": "fixture",
@@ -177,7 +180,7 @@ def test_account_environment_uses_only_the_selected_login(tmp_path: Path, tool: 
         "KEEP": "yes",
     }
     environment = command.environment(inherited)
-    assert environment[config_env] == str(profile)
+    assert environment[config_env] == account.config_dir
     assert environment["KEEP"] == "yes"
     assert {"copilot_home", "CoDeX_THREAD_ID", "claudecode"}.isdisjoint(environment)
     if tool == "copilot":

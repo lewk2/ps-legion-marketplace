@@ -9,6 +9,7 @@ from click.testing import CliRunner
 from conftest import REPO
 
 from legion.cli import main
+from legion.core._plugin import packaged_skills
 from legion.core._strategy_models import MilestoneStage
 
 SKILLS = REPO / "plugins/legion/skills"
@@ -22,7 +23,9 @@ def test_reference_lists_bundled_skills() -> None:
     reference = (REPO / "docs/reference.md").read_text(encoding="utf-8")
     section = reference.split("## Skills\n", 1)[1].split("\n## ", 1)[0]
     listed = set(re.findall(r"`(legion-[a-z][a-z0-9-]*)`", section))
-    assert listed == {path.parent.name for path in SKILLS.glob("*/SKILL.md")}
+    cli_skills = {path.name for path in packaged_skills(SKILLS.parent).values()}
+    other_skills = {path.parent.name for path in SKILLS.glob("*/SKILL.md") if not path.with_name("tool.json").is_file()}
+    assert listed == cli_skills | other_skills
 
 
 def test_teams_skill_guides_private_setup_and_confirmed_replies() -> None:

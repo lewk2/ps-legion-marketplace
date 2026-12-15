@@ -1,0 +1,9 @@
+{
+  "hooks": {
+    "workspaceOpened": [
+      {
+        "command": ["uv", "run", "--no-project", "--no-python-downloads", "--offline", "--python", ">=3.12", "${SAMPLE_EXTENSION_ROOT}/hooks/session_start.py", "--format", "text"]
+      }
+    ]
+  }
+}

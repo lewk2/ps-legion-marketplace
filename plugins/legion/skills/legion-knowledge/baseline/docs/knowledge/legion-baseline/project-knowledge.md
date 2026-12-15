@@ -20,13 +20,13 @@ Choose the simplest solution that meets the requirements. Make the code easy to 
 
 ## Facts and evidence
 
-In Codex CLI, an enabled plugin can still have an untrusted hook. A change to a hook or its script can require trust again. Include any action the owner needs to take in the result, point them to `/hooks` in the affected account, and check the next startup if it depends on the hook. [lb-check-hook-trust]
+In Codex CLI, an enabled plugin can still have an untrusted hook. A change to the generated hook or the script it runs can require fresh trust. Include any action the owner needs to take in the result, point them to `/hooks` in the affected account, and check the next startup if it depends on the hook. [lb-check-hook-trust]
 
 ## Requirements and limits
 
 A member commits with the repository's effective Git identity and omits agent attribution. The overseer checks the commits and their expected base before pushing. [lb-use-repo-identity]
 
-Use the tool's member run guide. Start in the assigned worktree and keep the task files there. Claude Code's strict MCP configuration keeps the overseer's channels out of the member run. Copilot CLI's member prompt points to a file inside the checkout. [lb-set-up-member-runs]
+Use the tool's member run guide. Start in the assigned worktree and keep the task files there so the local mode check can find them. The tool's native hook runs the check with an existing Python. Claude Code's strict MCP configuration keeps the overseer's channels out of the member run. Copilot CLI's member prompt points to a file inside the checkout. [lb-set-up-member-runs]
 
 When writing or shortening a rule or brief, keep why the work matters, the question it answers, what must be kept, and what done looks like. Keep hard boundaries explicit. [lb-keep-task-intent]
 

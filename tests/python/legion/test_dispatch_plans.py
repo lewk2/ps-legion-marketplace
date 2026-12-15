@@ -5,7 +5,6 @@ import os
 import subprocess
 import sys
 from pathlib import (
-    Path,
     PurePath,
     PurePosixPath,
     PureWindowsPath,
@@ -14,12 +13,15 @@ from typing import Any
 from uuid import UUID
 
 import pytest
+from conftest import REPO
 
+from legion.services.lifecycle._catalog import load_catalog
 from legion.services.runs._entry import run_layout
 
 pytestmark = pytest.mark.integration
 
-SKILLS = Path(__file__).resolve().parents[3] / "plugins" / "legion" / "skills"
+SKILLS = REPO / "plugins/legion/skills"
+TOOLS = [tool.id for tool in load_catalog(REPO, "release").tools]
 SENTINEL = "LEGION_PLAN_PARENT_SENTINEL"
 
 
@@ -132,7 +134,7 @@ def test_copilot_new_run_and_resume():
     assert reopened["session"] == session
 
 
-@pytest.mark.parametrize("tool", ["claude", "codex", "copilot"])
+@pytest.mark.parametrize("tool", TOOLS)
 @pytest.mark.parametrize("model", [None, "m-1"])
 @pytest.mark.parametrize("resume", [None, "s-1"])
 def test_every_model_and_resume_combination_plans_once_with_both_values_used(tool, model, resume):
@@ -142,7 +144,7 @@ def test_every_model_and_resume_combination_plans_once_with_both_values_used(too
     assert args.count("m-1") == (1 if model else 0)
 
 
-@pytest.mark.parametrize("tool", ["claude", "codex", "copilot"])
+@pytest.mark.parametrize("tool", TOOLS)
 def test_awkward_values_stay_one_argument(tool):
     folder = "/w x/a&b;c/ünï"
     model = "m\"o 'd;el"
@@ -165,7 +167,7 @@ def test_awkward_values_stay_one_argument(tool):
         assert "s &1" in result["args"]
 
 
-@pytest.mark.parametrize("tool", ["claude", "codex", "copilot"])
+@pytest.mark.parametrize("tool", TOOLS)
 @pytest.mark.parametrize(
     "raw",
     [

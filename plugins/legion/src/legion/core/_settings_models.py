@@ -460,6 +460,8 @@ class Plugin(ToolModel):
 
 class Hooks(ToolModel):
     hint: str
+    rules_file: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*\.md$")] | None = None
+    import_prefix: Text | None = None
     thread_env: EnvironmentName | None = None
     thread_meta: Text | None = None
     turn_end: Annotated[list[Text], Field(min_length=2, max_length=3, description="Event field, matching value, and optional conversation field.")] | None = None

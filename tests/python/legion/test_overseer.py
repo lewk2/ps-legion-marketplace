@@ -1748,6 +1748,7 @@ def test_in_place_inherits_console_and_cleans_environment(repo: Path, home: Path
     }
     for name, value in markers.items():
         monkeypatch.setenv(name, value)
+    monkeypatch.setenv("CLAUDE_CODE_FIXTURE", "x")
     scripts = sysconfig.get_path("scripts")
     git = shutil.which("git")
     assert git is not None
@@ -1759,6 +1760,7 @@ def test_in_place_inherits_console_and_cleans_environment(repo: Path, home: Path
     script = recording_account.parent / "bin/record.py"
     with script.open("a", encoding="utf-8") as stream:
         stream.write(f"assert not set({list(markers)!r}).intersection(os.environ)\n")
+        stream.write("assert os.environ['CLAUDE_CODE_FIXTURE'] == 'x'\n")
         stream.write(f"assert os.environ['PATH'] == {owner_bin!r}\n")
         stream.write(f"assert Path.cwd() == Path({str(repo)!r})\n")
         stream.write("sys.exit(7)\n")

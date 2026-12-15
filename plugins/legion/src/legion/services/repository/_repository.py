@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 from pathlib import Path
 from typing import Literal, Optional
@@ -10,11 +11,13 @@ from legion.core._atomic_write import atomic_write_bytes
 from legion.core._home import check_guardian_id, guardian_profile, owner_path_safe
 from legion.core._plugin import PLUGIN_ROOT
 from legion.core._run import run_command
+from legion.core._settings_models import ToolDescriptor
 from legion.core._text import (
     OVERRIDES_HEADING,
     RULES_FILE_CHOICE,
     decode_text,
     encode_text,
+    outside_fences,
 )
 
 PROJECT_FILE = Path(".legion/configuration/project.json")
@@ -30,7 +33,6 @@ GENERATED_FILES = (
     "state/history/.gitkeep",
 )
 SCAFFOLD_FOLDERS = ("docs/plans", "temp")
-DEFAULT_RULES_FILES = ("AGENTS.md", "CLAUDE.md")
 RULES_HEADING = "## legion orchestration"
 SHARED_IGNORE_LINES = (".legion/temp/", ".legion/docs/")
 EXCLUDE_LINE = ".legion/"
@@ -125,17 +127,29 @@ def _check_links(repo: Path, destinations: list[Path], exclude: Optional[Path]) 
         _no_links(exclude.parent.parent, exclude)
 
 
+def rules_files() -> set[tuple[str, str | None]]:
+    return {(name, tool.hooks.import_prefix) for tool in _validate.load_descriptors(ToolDescriptor, "tool.json") if (name := tool.hooks.rules_file)}
+
+
 def _rules_name(repo: Path, requested: Optional[str]) -> Optional[str]:
     if requested:
         return contained_file(repo, requested).relative_to(repo).as_posix()
-    present = [name for name in DEFAULT_RULES_FILES if (repo / name).exists()]
+    formats = rules_files()
+    present = sorted({name for name, _ in formats if (repo / name).exists()})
     if len(present) < 2:
         return present[0] if present else None
-    if "@AGENTS.md" in read_optional(repo / "CLAUDE.md"):
-        return "AGENTS.md"
-    if "@CLAUDE.md" in read_optional(repo / "AGENTS.md"):
-        return "CLAUDE.md"
-    raise RepositoryError("choose --rules-file: AGENTS.md, CLAUDE.md")
+    imports: set[tuple[str, str]] = set()
+    for name, prefix in formats:
+        if name not in present:
+            continue
+        _no_links(repo, repo / name)
+        visible = "\n".join(outside_fences(read_optional(repo / name).splitlines()).values())
+        for target in present:
+            if prefix and target != name and re.search(rf"(?<!\w){re.escape(prefix + target)}(?![\w/\\-]|\.\w)", visible):
+                imports.add((name, target))
+    if len(targets := {target for _, target in imports}) == 1 and len(imports) == len(present) - 1:
+        return targets.pop()
+    raise RepositoryError("choose --rules-file: " + ", ".join(present))
 
 
 def _status(repo: Path, path: Path) -> str:

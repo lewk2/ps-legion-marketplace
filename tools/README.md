@@ -7,4 +7,4 @@
 | [check.py](check.py) | Run Ruff, Pyright and the unit tests. |
 | [check_signoff.py](check_signoff.py) | Check commit sign-offs on a fork pull request. |
 | [flaky.py](flaky.py) | Find flaky tests and other failures from GitHub Actions JUnit artifacts. |
-| [generate.py](generate.py) | Regenerate the tools indexes, editor schemas and bootstrap copies. |
+| [generate.py](generate.py) | Regenerate the tools indexes, native hooks, editor schemas and bootstrap copies. |
