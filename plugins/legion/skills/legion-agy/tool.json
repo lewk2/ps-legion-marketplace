@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "id": "agy", "command": "agy",
+  "signinArgs": ["login"], "loginFiles": {},
+  "foundry": null,
+  "minimumMemberVersion": "1.5.30",
+  "versionBanner": "{version}(?:\\r?\\n)?",
+  "identityEnvironment": {"prefixes": ["GEMINI_", "GOOGLE_", "AGY_"]}
+}

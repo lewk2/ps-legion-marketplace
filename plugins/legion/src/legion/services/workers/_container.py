@@ -234,8 +234,10 @@ def _account_run(container: _contained.Container, folder: Path, *, tty: bool) ->
 
 def _run_signin(container: _contained.Container, agent: Agent, folder: Path) -> None:
     tool = get_tool(agent.tool)
+    if tool.config_env is None:
+        raise SecurityError("The tool has no container profile")
     policy = tool.identity_environment
-    identity_config = [f"{policy.config_variable}={GUEST_CONFIG_ROOT / policy.directory}"] if policy is not None else []
+    identity_config = [f"{policy.config_variable}={GUEST_CONFIG_ROOT / policy.directory}"] if policy is not None and policy.directory is not None else []
     command = [
         *_account_run(container, folder, tty=True),
         "/usr/bin/env",

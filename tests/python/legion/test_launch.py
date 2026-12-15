@@ -157,6 +157,15 @@ def test_account_command_stock_when_unset(tmp_path: Path, stock: Path) -> None:
     assert command.provider_file is None
 
 
+def test_agy_prefixes_filter_without_an_account_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    program = fake_cli(tmp_path / "bin", "agy")
+    only_on_path(monkeypatch, program.parent)
+    command = account_command(agent("reviewer", tmp_path / "profile", "agy"), tmp_path)
+    keep = {"HOME": str(tmp_path), "KEEP": "yes"}
+    assert command.environment(keep | {"gemini_debug": "1", "GOOGLE_CLOUD_PROJECT": "fixture", "Agy_Mode": "fixture"}) == keep | {"LEGION_HOME": str(tmp_path)}
+    assert not (tmp_path / ".legion").exists()
+
+
 @pytest.mark.parametrize("tool", ["copilot", "claude", "codex"])
 def test_account_environment_uses_only_the_selected_copilot_login(tmp_path: Path, tool: str) -> None:
     program = fake_cli(tmp_path / "bin", tool)

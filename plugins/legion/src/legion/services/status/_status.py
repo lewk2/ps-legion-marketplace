@@ -31,6 +31,8 @@ def _account_lines(agent: AccountStatus) -> list[str]:
     if agent.placement == "container":
         login = {True: "login file present", False: "sign-in needed", None: "login checked at run"}[agent.login_file_present]
         return [f"  {agent.id}  {agent.tool}  container  {login}"]
+    if agent.config_dir is None:
+        return [f"  {agent.id}  {agent.tool}  local reviewer, login checked at dispatch"]
     return [f"  {agent.id}  {agent.tool}  local  {agent.config_dir}  legion {agent.legion_version or 'missing'}"]
 
 

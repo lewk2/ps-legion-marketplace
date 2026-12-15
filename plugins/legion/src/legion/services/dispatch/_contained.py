@@ -477,7 +477,7 @@ def _prepare(
     tool_tag, created = _bind(engine, owner, tool_id, fixed_failure)
     try:
         policy = descriptor.identity_environment
-        config_dir = GUEST_CONFIG_ROOT / policy.directory if policy is not None else GUEST_CONFIG_ROOT
+        config_dir = GUEST_CONFIG_ROOT / policy.directory if policy is not None and policy.directory is not None else GUEST_CONFIG_ROOT
         options = ["--build-arg", f"BASE_IMAGE={tool_tag}", "--build-arg", f"LEGION_GUEST_CONFIG_DIR={config_dir}", *_label_options(labels)]
         image_id = _build(engine, fixed, options, fixed_failure)
     finally:

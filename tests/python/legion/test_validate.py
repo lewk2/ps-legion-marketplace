@@ -25,6 +25,20 @@ SUFFIX = "; run legion setup to update your settings"
 OLD_CHANNEL_ROWS = "Replace accounts in each channel row with its guardian in personalisation.json, then run legion validate."
 
 
+def test_agy_discovery_rejects_duplicate_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = {"id": "reviewer", "tool": "agy", "configDir": "~/.legion/agents/reviewer"}
+    settings = json.dumps({"schemaVersion": 1, "agents": [agent], "channels": []})
+    assert _validate.validate_text("personalisation", settings) == []
+    source = REPO / "plugins/legion/skills/legion-agy"
+    for name in ("legion-agy", "legion-copy"):
+        shutil.copytree(source, tmp_path / "skills" / name)
+    monkeypatch.setattr(_validate, "PLUGIN_ROOT", tmp_path)
+    with pytest.raises(ValueError, match="duplicate tool id 'agy'"):
+        _validate.load_descriptors(ToolDescriptor, "tool.json")
+    with pytest.raises(ValueError, match="duplicate tool id 'agy'"):
+        _validate.load_tool_descriptor("agy")
+
+
 def test_old_rows_give_the_line_first_and_keep_schema_issues() -> None:
     path = FIXTURES / "validate" / "old-channel-rows.json"
     issues = _validate.validate("personalisation", path)

@@ -23,7 +23,7 @@ from legion.core._settings_models import (
     UnknownWorkerError,
     resolve_worker,
 )
-from legion.core._validate import read_text
+from legion.core._validate import load_tool_descriptor, read_text
 from legion.services.accounts._launchers import registered_command
 from legion.services.installation._update import compare_versions
 
@@ -31,10 +31,13 @@ LEGION_MARKETPLACE = "ps-legion-marketplace"
 LEGION_PLUGIN = f"legion@{LEGION_MARKETPLACE}"
 
 
-# Host setup and update maintain local accounts.
+# Host setup and update maintain local plugin accounts.
 def is_host_account(settings: PersonalisationSettings, agent: Agent) -> bool:
     try:
-        return resolve_worker(settings, agent.worker).kind == "local"
+        if resolve_worker(settings, agent.worker).kind != "local":
+            return False
+        tool = load_tool_descriptor(agent.tool)
+        return tool is None or tool.plugin is not None
     except UnknownWorkerError:
         # Lifecycle can inspect settings that still contain an unenrolled SSH account.
         return False
@@ -56,6 +59,8 @@ def folder_key(folder: Path) -> str:
 
 
 def default_folder(home: Path, tool: CatalogTool | ToolDescriptor) -> Path | None:
+    if tool.plugin is None:
+        return None
     value = tool.plugin.default_config_dir
     return full_path(home_path(value, home)) if value else None
 
@@ -115,6 +120,8 @@ def plugin_names(pin: PluginPin) -> dict[str, str]:
 
 
 def plugin_copy(folder: Path, tool: CatalogTool | ToolDescriptor, pin: PluginPin | None = None, *, version: str | None = None) -> tuple[str, Path] | None:
+    if tool.plugin is None:
+        return None
     root = tool.plugin.installed_root
     name = "legion"
     if pin:

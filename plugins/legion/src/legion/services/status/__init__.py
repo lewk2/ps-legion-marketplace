@@ -283,6 +283,9 @@ def status(repo: Path, home: Optional[Path] = None) -> StatusReport:
                 continue
             matches = [tool for tool in tools if tool.id == agent.tool]
             tool = matches[0] if len(matches) == 1 else None
+            if tool is not None and tool.plugin is None:
+                accounts.append(AccountStatus(id=agent.id, tool=agent.tool))
+                continue
             if destination == "container":
                 ready = _container_login_file(home, agent, settings, tool)
                 accounts.append(AccountStatus(id=agent.id, tool=agent.tool, placement=destination, config_dir=agent.config_dir, login_file_present=ready))
@@ -293,7 +296,9 @@ def status(repo: Path, home: Optional[Path] = None) -> StatusReport:
                 missing_wiki.append(agent.id)
             accounts.append(AccountStatus(id=agent.id, tool=agent.tool, config_dir=agent.config_dir, legion_version=version))
     outlanders = [
-        OutlanderStatus(tool=tool.id, config_dir=str(target[0]), legion_version=_targets.installed_version(target[0], tool)) for tool in tools if (target := _targets.outlander(home, tool)) is not None
+        OutlanderStatus(tool=tool.id, config_dir=str(target[0]), legion_version=_targets.installed_version(target[0], tool))
+        for tool in tools
+        if tool.plugin is not None and (target := _targets.outlander(home, tool)) is not None
     ]
     warnings = channel_token_warnings(home, settings)
     handover_failure = _uv_tool.handover_failure(home)

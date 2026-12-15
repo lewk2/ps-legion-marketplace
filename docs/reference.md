@@ -95,11 +95,11 @@ Run `legion update --check` to compare the installed version with the published 
 
 The default release source uses the bundled `tools.json`. Other remote sources or branches (including `-Ref main`) use their remote catalog. Dry runs read it once. Local checkouts use their own catalog.
 
-With knowledge enabled, update reports accounts whose tools are absent from the selected catalog and continues checking the other targets. A preview with any failed checks exits with an error.
+With knowledge enabled, update reports plugin accounts whose tools are absent from the selected catalog and continues checking the other targets. A preview with any failed checks exits with an error.
 
 ### Tools catalog
 
-- `plugins/legion/tools.json` lists the supported coding CLIs (claude, codex, copilot): how to find each one, its account folder variable and its plugin and hook commands. It is generated from each tool skill's `tool.json`, never edited by hand.
+- `plugins/legion/tools.json` lists how to find Claude, Codex and Copilot, their account folder variables and their plugin and hook commands. It is generated from each skill's `tool.json` when it declares a plugin. Never edit it by hand.
 - `plugins/legion/helpers.json` lists the helper programs `legion tool install --tool <id>` can install, such as git or node, with their checks and download steps.
 - `tools/generate.py` rewrites `tools.json`, the [repository tools index](../tools/README.md) and the editor schemas. Run it after changing a `tool.json`.
 - Run `uv run --no-project python tools/flaky.py` with an authenticated GitHub CLI to find failures across the latest 100 completed runs per workflow. Use `--integration-only` for integration results or `--json` for machine-readable output. `--workflow stress.yml` reads only the stress runs and `--since <sha or YYYY-MM-DD>` counts only runs from that commit or date on; a clean scan says "zero failures".
@@ -220,7 +220,7 @@ Legion uses `LEGION_HOME` for the session, otherwise your login home. Set the ho
 
 Run `legion status`. It reads local plugin versions from disk without launching CLIs.
 
-- **`accounts` and `outlanders`.** A remote row includes the worker, for example `claude-remote  claude  worker build-box`. The separate outlanders heading appears when a stock command is available.
+- **`accounts` and `outlanders`.** A remote row includes the worker, for example `claude-remote  claude  worker build-box`. The separate outlanders heading appears when a stock command with a default plugin folder is available.
 - **Guardians and channels.** Status lists valid Guardians, where each awake Guardian is registered, and this repository's assignment (`none` if missing). JSON and MCP include `outlanders`, `guardians` and `repository.guardian`. JSON flags settings with account-bound channel rows as `outdated`.
 - **Repository and work.** Status includes knowledge, strategy, active dispatches and finished runs still open. Dispatch rows show ID, task title, account, mode, state, start time and report path. With no open runs, text omits the section and JSON returns `dispatches: []`. JSON dispatch rows also show `intent`, with `null` for older runs. In JSON, `recent_dispatches` lists up to 20 closed runs for this repository that ended in the last 24 hours. It shows the same fields plus the UTC end time (`ended`), newest first.
 
@@ -861,6 +861,7 @@ The overseer explains both ways when asked and acts only after the owner's yes.
 | `legion-knowledge` | Consult and grow the cross-project wiki |
 | `legion-telegram` | Set up Telegram and use it to send and receive messages |
 | `legion-voice` | Recommend offline voice recognition and spoken replies |
+| `legion-agy` | Antigravity CLI local review rules and [installation hint](../plugins/legion/skills/legion-agy/references/install.md) |
 | `legion-claude`, `legion-codex`, `legion-copilot` | Run each CLI, check its limits, add or rename accounts |
 
 ## Works with method skills

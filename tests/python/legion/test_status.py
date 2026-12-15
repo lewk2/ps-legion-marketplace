@@ -11,6 +11,7 @@ import pytest
 from cli_runner import run
 from dispatch_fakes import JOURNAL_INTENT, reserve
 from lease_fakes import register_launch
+from launcher_fakes import fake_cli
 from strategy_fixtures import GOAL, seed
 from legion.core._stop_event import registered
 from legion.core._run import RunResult
@@ -29,6 +30,25 @@ pytest_plugins = ["status_parity"]
 
 REPO = Path(__file__).resolve().parents[3]
 REQUIRED = ("configuration/project.json", "configuration/workflow.md", "scripts/index.md")
+
+
+def test_agy_status_is_offline(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "home"
+    agent = {"id": "reviewer", "tool": "agy", "configDir": "~/.legion/agents/reviewer"}
+    settings = {"schemaVersion": 1, "agents": [agent], "channels": [], "knowledgeEnabled": True}
+    write(home / ".legion/configuration/personalisation.json", json.dumps(settings))
+    monkeypatch.setenv("PATH", str(fake_cli(tmp_path / "bin", "agy").parent))
+    monkeypatch.setattr(subprocess, "Popen", lambda *_args, **_kwargs: pytest.fail("offline status launched a process"))
+    report = status(tmp_path, home)
+    assert "  reviewer  agy  local reviewer, login checked at dispatch" in _status.status_lines(report)
+    assert report.accounts[0].config_dir is None
+    assert report.knowledge.missing_accounts == []
+    assert not report.outlanders
+    assert not report.warnings
+    assert not (home / ".legion/agents").exists()
+    tool = _validate.load_tool_descriptor("agy")
+    assert tool is not None
+    assert _targets.plugin_copy(home, tool) is None
 
 
 @pytest.mark.integration
@@ -574,6 +594,7 @@ def test_repository_without_git_is_none(tmp_path: Path, monkeypatch: pytest.Monk
 @pytest.mark.parametrize("tool_id", ["claude", "codex", "copilot"])
 def test_installed_versions_use_descriptor_root_and_semantic_order(tmp_path: Path, tool_id: str) -> None:
     tool = next(tool for tool in _validate.load_descriptors(ToolDescriptor, "tool.json") if tool.id == tool_id)
+    assert tool.plugin is not None
     assert tool.plugin.installed_root is not None
     for index, (name, version) in enumerate([("legion", "0.6.0"), ("legion", "0.10.0-beta.2"), ("legion", "0.10.0-beta.10"), ("legion", "0.10.0"), ("other", "99.0.0"), ("legion", "bad")]):
         write(tmp_path / tool.plugin.installed_root / str(index) / "plugin.json", json.dumps({"name": name, "version": version}))
@@ -584,6 +605,7 @@ def test_installed_versions_use_descriptor_root_and_semantic_order(tmp_path: Pat
 @pytest.mark.parametrize("registration", ["directory", "disabled-value", "not-enabled", "remote", "broken", "missing-manifest"])
 def test_copilot_local_marketplace_takes_precedence(tmp_path: Path, registration: str) -> None:
     tool = next(tool for tool in _validate.load_descriptors(ToolDescriptor, "tool.json") if tool.id == "copilot")
+    assert tool.plugin is not None
     assert tool.plugin.installed_root is not None
     write(tmp_path / tool.plugin.installed_root / "cached/plugin.json", '{"name":"legion","version":"9.0.0"}')
     marketplace = tmp_path / "local marketplace"

@@ -45,7 +45,7 @@ class AccountCommand:
         if keep is not None:
             environment |= self.set_env
         if (policy := self.identity_environment) is not None:
-            if empty_config_dir is None:
+            if empty_config_dir is None and policy.directory is not None:
                 assert self.home is not None
                 empty_config_dir = self.home / ".legion" / "temp" / policy.directory
                 if not owner_path_safe(empty_config_dir, self.home):
@@ -89,7 +89,8 @@ def account_command(agent: Agent, home: Path, *, channels: Mapping[str, Path] | 
                 raise LauncherError(f"{folder} must be empty; move its files out by hand")
         environment[state.variable] = str(folder)
     if agent.provider is None:
-        folder = full_path(home_path(agent.config_dir, home))
-        return AccountCommand(program, prefix, {tool.config_env: str(folder), **environment}, clear, home=home, identity_environment=tool.identity_environment)
+        if tool.config_env is not None:
+            environment[tool.config_env] = str(full_path(home_path(agent.config_dir, home)))
+        return AccountCommand(program, prefix, environment, clear, home=home, identity_environment=tool.identity_environment)
     launch = recipe(agent).launch(agent, home, token_check())
     return AccountCommand(program, prefix, launch.set | environment, [*clear, *launch.clear], launch.provider_file, launch.notice, home, tool.identity_environment)

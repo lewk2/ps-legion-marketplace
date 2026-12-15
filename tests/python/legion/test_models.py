@@ -1,4 +1,5 @@
 import json
+from collections.abc import Mapping
 from pathlib import Path
 
 import pytest
@@ -27,6 +28,17 @@ REPO = Path(__file__).resolve().parents[3]
 FIXTURES = REPO / "tests" / "fixtures"
 SKILLS = REPO / "plugins" / "legion" / "skills"
 COPILOT = SKILLS / "legion-copilot" / "tool.json"
+AGY: dict[str, JsonValue] = {
+    "schemaVersion": 1,
+    "id": "agy",
+    "command": "agy",
+    "signinArgs": ["login"],
+    "loginFiles": {},
+    "foundry": None,
+    "minimumMemberVersion": "1.5.30",
+    "versionBanner": r"{version}(?:\r?\n)?",
+    "identityEnvironment": {"prefixes": ["GEMINI_", "GOOGLE_", "AGY_"]},
+}
 LTS_ZIP: dict[str, JsonValue] = {
     "kind": "zip",
     "resolver": "lts-index",
@@ -57,6 +69,39 @@ def with_download(download: dict[str, JsonValue]) -> str:
 @pytest.mark.parametrize("path", [*sorted(SKILLS.glob("legion-*/tool.json")), FIXTURES / "tools" / "legion-fourth" / "tool.json"], ids=lambda path: path.parent.name)
 def test_every_tool_descriptor_is_accepted(path: Path) -> None:
     assert ToolDescriptor.model_validate_json(path.read_text(encoding="utf-8")).schema_version == 1
+
+
+def test_agy_descriptor_is_exact() -> None:
+    assert json.loads((SKILLS / "legion-agy/tool.json").read_bytes()) == AGY
+    tool = ToolDescriptor.model_validate(AGY)
+    assert tool.member_resume is None
+    assert tool.version_check_args == []
+
+
+def test_worker_only_descriptor_shapes() -> None:
+    schema = Draft7Validator(json.loads(generated_schemas()["tool.schema.json"]))
+    plugin = json.loads(COPILOT.read_bytes())
+    worker: dict[str, JsonValue] = AGY | {"id": "reviewer"}
+    for valid in (plugin, worker):
+        ToolDescriptor.model_validate(valid)
+        schema.validate(valid)
+
+    def reject(data: Mapping[str, JsonValue]) -> None:
+        with pytest.raises(ValidationError):
+            ToolDescriptor.model_validate(data)
+        assert not schema.is_valid(data)
+
+    for key in ("plugin", "hooks", "install", "configEnv", "overseerArgs"):
+        reject({name: value for name, value in plugin.items() if name != key})
+        reject(worker | {key: plugin[key]})
+        reject(worker | {key: None})
+    reject(plugin | {"identityEnvironment": worker["identityEnvironment"]})
+    for key in ("overseerNameArgs", "memberResume", "loginFiles", "foundry", "identityEnvironment"):
+        reject(worker | {key: plugin[key]})
+    for key in ("configVariable", "directory"):
+        partial: dict[str, JsonValue] = {"prefixes": [], key: plugin["identityEnvironment"][key]}
+        reject(plugin | {"identityEnvironment": partial})
+        reject(worker | {"identityEnvironment": partial})
 
 
 @pytest.mark.parametrize("path", [*sorted(SKILLS.glob("legion-*/channel.json")), *sorted((FIXTURES / "channels").glob("*/channel.json"))], ids=lambda path: path.parent.name)
@@ -172,6 +217,7 @@ def test_tool_foundry_and_windows_may_be_null() -> None:
     data["install"]["windows"] = None
     tool = ToolDescriptor.model_validate_json(json.dumps(data))
     assert tool.foundry is None
+    assert tool.install is not None
     assert tool.install.windows is None
 
 

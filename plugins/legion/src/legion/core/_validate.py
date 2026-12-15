@@ -1,17 +1,12 @@
 import json
-import re
 from pathlib import Path
 
-from pydantic import (
-    BaseModel,
-    ValidationError,
-)
+from pydantic import ValidationError
 from pydantic_core import ErrorDetails
 
 from legion.core._home import guardian_profile, scan_guardians, settings_path
 from legion.core._plugin import PLUGIN_ROOT
 from legion.core._settings_models import (
-    NAME_PATTERN,
     REMOTE_TOOLS,
     ChannelDescriptor,
     PersonalisationSettings,
@@ -52,19 +47,22 @@ def _describe(problem: ErrorDetails) -> str:
     return f"{where}: {problem['msg']}" if where else problem["msg"]
 
 
-def load_descriptors[Descriptor: BaseModel](model: type[Descriptor], file_name: str) -> list[Descriptor]:
+def load_descriptors[Descriptor: ToolDescriptor | ChannelDescriptor](model: type[Descriptor], file_name: str) -> list[Descriptor]:
     paths = sorted((PLUGIN_ROOT / "skills").glob(f"legion-*/{file_name}"))
-    return [model.model_validate_json(path.read_text(encoding="utf-8")) for path in paths]
+    descriptors = [model.model_validate_json(path.read_text(encoding="utf-8")) for path in paths]
+    seen: set[str] = set()
+    for descriptor in descriptors:
+        if descriptor.id in seen:
+            raise ValueError(f"duplicate {Path(file_name).stem} id '{descriptor.id}'")
+        seen.add(descriptor.id)
+    for path, descriptor in zip(paths, descriptors, strict=True):
+        if path.parent.name != f"legion-{descriptor.id}":
+            raise ValueError(f"descriptor id '{descriptor.id}' does not match its skill directory: {path}")
+    return descriptors
 
 
 def load_tool_descriptor(tool_id: str) -> ToolDescriptor | None:
-    if not re.fullmatch(NAME_PATTERN, tool_id):
-        return None
-    path = PLUGIN_ROOT / "skills" / f"legion-{tool_id}" / "tool.json"
-    if not path.is_file():
-        return None
-    tool = ToolDescriptor.model_validate_json(path.read_bytes())
-    return tool if tool.id == tool_id else None
+    return next((tool for tool in load_descriptors(ToolDescriptor, "tool.json") if tool.id == tool_id), None)
 
 
 def _reference_issues(settings: PersonalisationSettings, tools: list[ToolDescriptor], channel_kinds: list[ChannelDescriptor]) -> list[str]:

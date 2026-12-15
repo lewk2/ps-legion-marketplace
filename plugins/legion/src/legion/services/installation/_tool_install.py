@@ -40,6 +40,7 @@ from legion.core._settings_models import (
 from legion.core._validate import load_descriptors
 
 HELPERS_PATH = PLUGIN_ROOT / "helpers.json"
+MANUAL_INSTALL_HINTS = {"agy": "curl -fsSL https://antigravity.google/cli/install.sh | bash"}
 CHOICE_MESSAGE = "choose --method msi (official installer, may need admin) or --method zip (user folder, no admin)"
 # An installer that asks for a restart still installed.
 INSTALLER_SUCCESS_CODES = (0, 3010)
@@ -54,14 +55,16 @@ class ToolInstallError(Exception):
 
 
 def load_tools() -> list[ToolDescriptor]:
-    return load_descriptors(ToolDescriptor, "tool.json")
+    return [tool for tool in load_descriptors(ToolDescriptor, "tool.json") if tool.install is not None]
 
 
 # Tool descriptors plus the helpers (git, node, az, uv, bun) that have no tool skill.
 def find_recipe(tool: str) -> InstallRecipe:
     for descriptor in load_tools():
-        if descriptor.id == tool:
+        if descriptor.id == tool and descriptor.install is not None:
             return descriptor.install
+    if hint := MANUAL_INSTALL_HINTS.get(tool):
+        raise ToolInstallError(f"Install {tool} manually with {hint}")
     helpers = HelpersCatalog.model_validate_json(HELPERS_PATH.read_bytes())
     recipe = helpers.root.get(tool)
     if recipe is None:
@@ -90,7 +93,7 @@ def installed_version(recipe: InstallRecipe) -> Optional[str]:
         with ExitStack() as scope:
             environment = None
             tool = next((tool for tool in load_tools() if tool.command == name), None)
-            if tool is not None and (policy := tool.identity_environment) is not None:
+            if tool is not None and tool.config_env is not None and (policy := tool.identity_environment) is not None:
                 scratch = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix=f"legion-{tool.id}-")))
                 environment = isolate_identity_environment(os.environ, policy, scratch) | {tool.config_env: str(scratch)}
             result = run_command(found, arguments, timeout=60, env=environment)
@@ -119,6 +122,8 @@ def install_commands(recipe: InstallRecipe, platform: str) -> list[list[str]]:
 
 # What installing a tool would run, prerequisites first: the commands the consent shows before a yes.
 def install_hints(tool: str, platform: str) -> list[str]:
+    if hint := MANUAL_INSTALL_HINTS.get(tool):
+        return [hint]
     recipe = find_recipe(tool)
     unix = recipe.macos if platform == "macos" else recipe.linux
     hints: list[str] = []

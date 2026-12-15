@@ -1676,6 +1676,16 @@ def test_add_reports_plugin_failure_and_exits_one(lifecycle: Lifecycle, monkeypa
     assert not lifecycle.uv.exists()
 
 
+def test_setup_skips_agy_maintenance(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PATH", str(tmp_path))
+    settings = tmp_path / ".legion/configuration/personalisation.json"
+    settings.parent.mkdir(parents=True)
+    agent = {"id": "reviewer", "tool": "agy", "configDir": "~/.legion/agents/reviewer"}
+    settings.write_text(json.dumps({"schemaVersion": 1, "agents": [agent], "channels": [], "knowledgeEnabled": True}), encoding="utf-8")
+    changes = _lifecycle.plan(tmp_path, "setup", dry_run=True)
+    assert all("reviewer" not in step.target and "agy" not in step.target for step in changes.steps)
+
+
 @pytest.mark.integration
 def test_setup_with_nothing_to_do(lifecycle: Lifecycle) -> None:
     lifecycle.enable("claude")

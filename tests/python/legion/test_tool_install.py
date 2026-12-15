@@ -21,6 +21,7 @@ from legion.services.installation import _user_path
 from legion.services.repository._footprints import read as read_footprints
 from legion.core._run import RunResult
 from legion.core._settings_models import InstallRecipe, ToolDescriptor
+from legion.core._validate import load_descriptors
 from legion.services.installation._tool_install import ToolInstaller, ToolInstallError
 
 if os.name == "nt":
@@ -136,6 +137,20 @@ class Bench:
 @pytest.fixture
 def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bench:
     return Bench(tmp_path, monkeypatch)
+
+
+def test_agy_is_discovered_but_not_installable(bench: Bench) -> None:
+    assert "agy" in {tool.id for tool in load_descriptors(ToolDescriptor, "tool.json")}
+    assert "agy" not in {tool.id for tool in _tool_install.load_tools()}
+    hint = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+    assert _tool_install.install_hints("agy", "macos") == [hint]
+    with pytest.raises(ToolInstallError):
+        recipe("agy")
+    with pytest.raises(ToolInstallError) as error:
+        bench.run("agy", "linux", yes=True)
+    assert hint in str(error.value)
+    assert bench.commands == []
+    assert bench.requests == []
 
 
 # --- descriptor data ---

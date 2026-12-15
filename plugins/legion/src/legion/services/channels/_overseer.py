@@ -214,6 +214,8 @@ def _launch(
     pairing: tuple[str, str] | None = None,
 ) -> Launch:
     tool = get_tool(agent.tool)
+    if tool.overseer_args is None:
+        raise OverseerError(f"tool '{agent.tool}' cannot lead a session")
     full_home = str(_home.full_path(home))
     launch = Launch(account=agent.id, tool=agent.tool, home=full_home, arguments=[], guardian=guardian, environment={"LEGION_HOME": full_home}, pairing=pairing)
     channel_args: list[str] = []

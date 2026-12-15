@@ -34,6 +34,8 @@ _ACCOUNT = "/member/account"
 def member(root: Path, tool: str, launch: Launch, *, grants: dict[str, str]) -> MemberCommand:
     descriptor_path = PLUGIN_ROOT / "skills" / f"legion-{tool}" / "tool.json"
     descriptor = ToolDescriptor.model_validate_json(descriptor_path.read_bytes())
+    if descriptor.config_env is None:
+        raise RunRefusalError("unsupported Contained tool")
     require_member_reopen(Path(_ACCOUNT), "container-profile", descriptor, launch)
     home = root / "home"
     temporary = root / "tmp"
@@ -57,7 +59,7 @@ def member(root: Path, tool: str, launch: Launch, *, grants: dict[str, str]) -> 
     if (root / INBOX).is_dir():
         env["LEGION_INBOX"] = str(root / INBOX)
     env |= grants
-    if (policy := descriptor.identity_environment) is not None:
+    if (policy := descriptor.identity_environment) is not None and policy.directory is not None:
         env = isolate_identity_environment(env, policy, GUEST_CONFIG_ROOT / policy.directory)
     env[descriptor.config_env] = _ACCOUNT
     return MemberCommand(tool, [_TOOLS[tool], *launch.args], env)

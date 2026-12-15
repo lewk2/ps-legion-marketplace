@@ -88,7 +88,8 @@ def host_tool_version(tool: str, program: Path | None = None) -> str | None:
         with tempfile.TemporaryDirectory(prefix="legion-version-") as scratch:
             environment.update(dict.fromkeys(("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "CODEX_HOME", "CLAUDE_CONFIG_DIR"), scratch))
             if descriptor.identity_environment is not None:
-                command = AccountCommand(executable, prefix, {descriptor.config_env: scratch}, identity_environment=descriptor.identity_environment)
+                profile = {descriptor.config_env: scratch} if descriptor.config_env is not None else {}
+                command = AccountCommand(executable, prefix, profile, identity_environment=descriptor.identity_environment)
                 environment = command.environment(environment, empty_config_dir=Path(scratch))
             result = run_command(str(executable), [*prefix, *descriptor.version_check_args, "--version"], 5, environment, Path(scratch), stdout_limit=_LIMIT)
         match = pattern.fullmatch(result.output) if len(result.output) <= _LIMIT else None

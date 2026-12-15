@@ -74,6 +74,8 @@ assert Path(legion.__file__).resolve().is_relative_to(Path(sys.prefix).resolve()
 assert version("legion") == sys.argv[1]
 assert {tool.id for tool in load_catalog(DEFAULT_SOURCE, "release").tools} == {"claude", "codex", "copilot"}
 assert {tool.id for tool in load_tools()} == {"claude", "codex", "copilot"}
+for name in ("SKILL.md", "tool.json", "references/install.md"):
+    assert (PLUGIN_ROOT / "skills/legion-agy" / name).is_file(), name
 assert find_recipe("uv").check == ["uv", "--version"]
 assert NOTES_TEMPLATE.read_text(encoding="utf-8").strip()
 assert (PLUGIN_ROOT / "skills/legion-overseer/references/takeover.md").is_file()

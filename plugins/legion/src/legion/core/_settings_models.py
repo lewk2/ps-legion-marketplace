@@ -576,19 +576,44 @@ class MemberResume(ToolModel):
 
 class IdentityEnvironment(ToolModel):
     prefixes: list[EnvironmentName]
-    config_variable: EnvironmentName
-    directory: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")]
+    config_variable: Optional[EnvironmentName] = None
+    directory: Optional[Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")]] = None
+
+
+_PLUGIN_FIELDS = ("config_env", "overseer_args", "hooks", "install")
+_PROFILE_FIELDS = (*_PLUGIN_FIELDS, "overseer_name_args", "member_resume", "allow_rules", "account_settings")
+_IDENTITY_FIELDS = ("config_variable", "directory")
+
+
+def _tool_schema(schema: JsonSchemaValue, model: type[SettingsModel]) -> None:
+    _settings_schema(schema, model)
+    identity = list(map(to_camel, _IDENTITY_FIELDS))
+    schema["if"] = {"required": ["plugin"]}
+    schema["then"] = {
+        "required": list(map(to_camel, _PLUGIN_FIELDS)),
+        "properties": {"identityEnvironment": {"required": identity}},
+    }
+    schema["else"] = {
+        "properties": {
+            **dict.fromkeys(map(to_camel, _PROFILE_FIELDS), False),
+            "identityEnvironment": {"properties": dict.fromkeys(identity, False)},
+            "loginFiles": {"maxProperties": 0},
+            "foundry": {"type": "null"},
+        }
+    }
 
 
 class ToolDescriptor(ToolModel):
+    model_config = ConfigDict(json_schema_extra=_tool_schema)
+
     schema_version: SchemaVersion
     id: Name
     command: Text
-    config_env: EnvironmentName
+    config_env: Optional[EnvironmentName] = None
     signin_args: list[str]
     login_files: dict[Literal["ready", "link"], Annotated[str, Field(pattern=r"^\.?[A-Za-z0-9][A-Za-z0-9_.-]*$")]]
     foundry: Optional[Foundry]
-    overseer_args: list[str]
+    overseer_args: Optional[list[str]] = None
     overseer_name_args: Optional[OverseerNameArgs] = None
     member_resume: Optional[MemberResume] = None
     minimum_member_version: Optional[Text] = None
@@ -597,9 +622,27 @@ class ToolDescriptor(ToolModel):
     identity_environment: Optional[IdentityEnvironment] = None
     allow_rules: Optional[UniqueItems[list[Text]]] = None
     account_settings: Optional[dict[str, dict[str, str]]] = None
-    plugin: Plugin
-    hooks: Hooks
-    install: Install
+    plugin: Optional[Plugin] = None
+    hooks: Optional[Hooks] = None
+    install: Optional[Install] = None
+
+    @model_validator(mode="after")
+    def _plugin_fields(self) -> Self:
+        if self.plugin is None:
+            for name in _PROFILE_FIELDS:
+                if name in self.model_fields_set:
+                    raise ValueError(f"{to_camel(name)} requires a plugin")
+            if self.login_files or self.foundry is not None:
+                raise ValueError("worker-only tools require empty loginFiles and null foundry")
+        else:
+            for name in _PLUGIN_FIELDS:
+                if name not in self.model_fields_set:
+                    raise ValueError(f"a plugin requires {to_camel(name)}")
+        if self.identity_environment is not None:
+            for name in _IDENTITY_FIELDS:
+                if (name in self.identity_environment.model_fields_set) != (self.plugin is not None):
+                    raise ValueError("identityEnvironment requires configVariable and directory together for plugin tools only")
+        return self
 
 
 class CatalogTool(ToolModel):

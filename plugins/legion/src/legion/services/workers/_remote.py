@@ -180,6 +180,8 @@ def _account(home: Path, verb: str, account: str) -> int:
         raise RemoteRefusalError("account is not a stock worker account in its own folder")
     else:
         tool = _accounts.get_tool(agent.tool)
+        if tool.config_env is None:
+            raise RemoteRefusalError("the tool has no worker profile")
         target = _launchers.target(agent, tool, home)
         program, prefix = _launchers.command_prefix(target)
         folder = _home.resolve_directory(_home.home_path(agent.config_dir, home))
@@ -237,6 +239,8 @@ def _supervisor_command(home: Path, token: str, account: str) -> tuple[list[str]
 def _prepare(home: Path, run: Path, agent: Agent, launch: Launch) -> MemberCommand:
     try:
         tool = _accounts.get_tool(agent.tool)
+        if tool.config_env is None:
+            raise RunRefusalError("the tool has no worker profile")
         program, prefix = _launchers.command_prefix(_launchers.target(agent, tool, home))
         command = _native_command(str(program), [*prefix, *launch.args])
     except (_accounts.AccountError, _launchers.LauncherError) as error:

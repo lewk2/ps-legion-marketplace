@@ -2,7 +2,6 @@
 
 import json
 from pathlib import Path
-from typing import Optional
 
 import click
 from pydantic_core import from_json
@@ -47,7 +46,10 @@ def _check_channels(skills: Path, tool_ids: set[str]) -> None:
         except ValueError as error:
             raise ValueError(f"invalid channel descriptor '{path}': {error}") from error
         _check_skill(path, "channel", channel.id)
-        for tool_id in channel.launch:
+        targets = set(channel.launch) | set(channel.state or {}) | set(channel.receiver_pid_files or {})
+        if channel.ready:
+            targets.update(channel.ready.plugin_folder)
+        for tool_id in sorted(targets):
             if tool_id not in tool_ids:
                 raise ValueError(f"unknown channel tool '{tool_id}': {path}")
 
@@ -60,7 +62,7 @@ def _check_helpers(path: Path, tools: dict[str, ToolDescriptor]) -> None:
     for helper_id in helpers:
         if helper_id in tools:
             raise ValueError(f"helper/tool id collision '{helper_id}': {path}")
-    recipes = {**helpers, **{tool.id: tool.install for tool in tools.values()}}
+    recipes = {**helpers, **{tool.id: tool.install for tool in tools.values() if tool.install is not None}}
     for recipe_id, recipe in recipes.items():
         for platform in (recipe.macos, recipe.linux):
             for need in platform.needs:
@@ -78,9 +80,9 @@ def render_tools_index(skills: Path) -> str:
     if not skills.is_dir():
         raise ValueError(f"missing skills directory: {skills}")
     tools: dict[str, ToolDescriptor] = {}
-    entries: dict[str, dict[str, object]] = {}
-    skill_error: Optional[ValueError] = None
-    for path in _descriptor_paths(skills, "tool.json"):
+    sources: dict[str, dict[str, object]] = {}
+    paths = _descriptor_paths(skills, "tool.json")
+    for path in paths:
         try:
             source = from_json(read_text(path))
             tool = ToolDescriptor.model_validate(source)
@@ -89,6 +91,16 @@ def render_tools_index(skills: Path) -> str:
         if tool.id in tools:
             raise ValueError(f"duplicate tool id '{tool.id}': {path}")
         tools[tool.id] = tool
+        sources[tool.id] = source
+    for path, tool_id in zip(paths, tools, strict=True):
+        _check_skill(path, "tool", tool_id)
+    _check_helpers(skills.parent / "helpers.json", tools)
+    entries: dict[str, dict[str, object]] = {}
+    for tool in tools.values():
+        if tool.plugin is None:
+            continue
+        assert tool.install is not None
+        source = sources[tool.id]
         entries[tool.id] = {
             "id": tool.id,
             "command": tool.command,
@@ -97,16 +109,7 @@ def render_tools_index(skills: Path) -> str:
             "hooks": source["hooks"],
             "installHint": tool.install.hint,
         }
-        # Descriptor errors (including duplicate IDs) take precedence over skill layout errors.
-        if skill_error is None:
-            try:
-                _check_skill(path, "tool", tool.id)
-            except ValueError as error:
-                skill_error = error
-    if skill_error is not None:
-        raise skill_error
-    _check_channels(skills, set(tools))
-    _check_helpers(skills.parent / "helpers.json", tools)
+    _check_channels(skills, set(entries))
 
     data = {"schemaVersion": 1, "wiki": WIKI, "tools": [entries[tool_id] for tool_id in sorted(entries)]}
     ToolsCatalog.model_validate(data)

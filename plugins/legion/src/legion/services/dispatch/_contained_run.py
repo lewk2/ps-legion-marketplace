@@ -65,12 +65,14 @@ UP_WAIT_SECONDS = _contained.CHECK_SECONDS + UP_SECONDS + 15
 
 def guest_probe_words(agent: Agent, token: str, deadline: float) -> list[str]:
     tool = get_tool(agent.tool)
+    if tool.config_env is None:
+        raise SecurityError("The tool has no container profile")
     environment = probe_environment(PurePosixPath("/")) | {
         "PATH": "/usr/local/bin:/usr/bin:/bin",
         "HOME": "/home/member",
         tool.config_env: GUEST_ACCOUNT,
     }
-    if (policy := tool.identity_environment) is not None:
+    if (policy := tool.identity_environment) is not None and policy.config_variable is not None and policy.directory is not None:
         environment[policy.config_variable] = str(GUEST_CONFIG_ROOT / policy.directory)
     cutoff = time.time() + (deadline - time.monotonic()) - CLEANUP_SECONDS
     return [
