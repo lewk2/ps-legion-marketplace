@@ -32,7 +32,7 @@ I did not want a machine that writes software instead of me. I wanted my experie
 
 ### Work keeps moving across subscriptions
 
-Bring your Claude Code, Codex CLI and Copilot CLI subscriptions. The overseer balances tasks between them by fit, room left and cost, so when one account runs low the work simply goes on elsewhere. Providers and models mix freely in one team.
+Bring every subscription you have, from any supported tool: today Claude Code, Codex CLI and Copilot CLI, with more on the way. The overseer balances tasks between them by fit, room left and cost, so when one account runs low the work simply goes on elsewhere. Providers and models mix freely in one team.
 
 Each of those accounts on this machine also stays an ordinary CLI you can open yourself, outside the overseer and its members, for example to sign in or add a plugin to that one account. [Run an account's tool directly](docs/reference.md#run-an-accounts-tool-directly)
 
@@ -58,7 +58,7 @@ The plan, the decisions and the next step live in your repository, not in one ch
 
 Each result gets a fresh pair of eyes: a separate member reviews it before the work lands. With several providers, the review goes to a different one, so the blind spots of one model are caught by another; with a single provider, it is still a separate session that did not write the code.
 
-You can also get a read-only review from Google’s Antigravity CLI on your machine.
+You can also get a read-only review from Google's Antigravity CLI on your machine.
 
 ![Work moves from Plan to Dispatch, Build, Review and finally Merge, which the owner approves.](docs/images/d3-flow.png)
 

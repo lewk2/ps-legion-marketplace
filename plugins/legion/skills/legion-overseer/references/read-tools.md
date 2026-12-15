@@ -16,7 +16,7 @@ Use `dispatches` in JSON status for this repository's active runs and finished r
 
 For an owner's limits request, infer the account scope from the request, the roster and the owner's notes. Honor exclusions and ask only when scope or consent is unresolved. Run `legion limits`, repeating `--id <id>` for a selected set, and copy the bars from standard output. Put the legend `🟠 Claude · 🔵 Codex · ⚫ Copilot · 🟢 Antigravity` above the readout and use a code block on chat channels. [Owner communication](communication.md)
 
-Use `legion limits --details` for individual windows, reset times, plans and paid amounts. For Antigravity, check the selected model’s group as described in `legion-agy`. The table rounds resets to the nearest minute in UTC, including the `out until` time for an account-wide block. A dash in Status means the window has no additional message. For structured results, pass an explicit nonempty `accounts` list to the MCP `limits` tool.
+Use `legion limits --details` for individual windows, reset times, plans and paid amounts. For Antigravity, check the selected model's group as described in `legion-agy`. The table rounds resets to the nearest minute in UTC, including the `out until` time for an account-wide block. A dash in Status means the window has no additional message. For structured results, pass an explicit nonempty `accounts` list to the MCP `limits` tool.
 
 `pool` lists accounts that may share one subscription quota. Report matching windows once for the pool and add up `Running` across its accounts. Use each account's current windows when routing. A null `pool` means no subscription pool is reported. A successful check with subscription identity learns its pool.
 Include the plan once per pool when `plan` is available.

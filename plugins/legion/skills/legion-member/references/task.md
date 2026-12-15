@@ -12,7 +12,7 @@ The checkout starts with one Git commit. Git log and blame can only see that com
 
 For a build, commit on the checkout's current branch, `legion-result`; never create or switch branches. Legion applies that branch after the build's writers stop; any other local branch with new commits arrives in the overseer's repository as a kept ref. Legion refuses to import changes under `.legion/`, new paths ignored by the host worktree, or changes to paths with `~` followed by a digit in any component. If the task needs no changes, leave the branch at the admitted commit and explain the result in your report.
 
-A review starts at the requested commit. Follow the brief’s report instructions. Antigravity reviewers return Markdown in their final answer.
+A review starts at the requested commit. Follow the brief's report instructions. Antigravity reviewers return Markdown in their final answer.
 
 Each container run starts in a fresh container and Legion removes it after settling the result. The container mounts the dedicated account at `/member/account`. Other runs on that account may share the folder. Leave its login files and session history alone. Your run uses the admitted image for the selected account's tool. The owner approves any named environment from the host checkout. Report any missing project tools through the normal task report.
 
