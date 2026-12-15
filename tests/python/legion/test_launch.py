@@ -6,6 +6,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 from unittest.mock import Mock
 
 import psutil
@@ -468,7 +469,38 @@ if launch_id not in ('missing', 'inherited'):
     assert subprocess.check_output(command, input=script, text=True, timeout=20).strip() == "missing"
 
 
-@pytest.mark.parametrize("arguments", [["--config", "test=true", "app-server"], ["exec", "task"], ["resume", "--help"]])
+def test_interactive_codex_account_run_binds_shell_and_mcp(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    account = "fixture-launch-account"
+    save_agents(tmp_path, agent(account, tmp_path / "config", command=sys.executable))
+    child = Mock(pid=2**30)
+    child.wait.return_value = 0
+    child.stdout = child.stderr = None
+    start = Mock(return_value=child)
+    monkeypatch.setattr(subprocess, "Popen", start)
+    launch_id = "a" * 32
+
+    assert run_account(account, ["resume"], tmp_path, environment={}, launch_id=launch_id) == 0
+
+    identity = json.dumps(launch_id)
+    home = json.dumps(str(tmp_path), ensure_ascii=False)
+    assert start.call_args.args[0][1:] == [
+        "-c",
+        f"shell_environment_policy.set.LEGION_LAUNCH_ID={identity}",
+        "-c",
+        f"shell_environment_policy.set.LEGION_HOME={home}",
+        "-c",
+        'mcp_servers.legion.command="legion"',
+        "-c",
+        'mcp_servers.legion.args=["mcp"]',
+        "-c",
+        f"mcp_servers.legion.env.LEGION_LAUNCH_ID={identity}",
+        "-c",
+        f"mcp_servers.legion.env.LEGION_HOME={home}",
+        "resume",
+    ]
+
+
+@pytest.mark.parametrize("arguments", [["unknown-mode"], ["--config", "test=true", "app-server"], ["mcp-server"], ["exec", "task"], ["resume", "--help"]])
 def test_noninteractive_codex_account_run_clears_launch_id(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, arguments: list[str]) -> None:
     python_account(tmp_path)
     monkeypatch.setenv("LEGION_LAUNCH_ID", "inherited")
@@ -482,6 +514,27 @@ def test_noninteractive_codex_account_run_clears_launch_id(tmp_path: Path, monke
     assert start.call_args.args[0][1:] == arguments
     assert "LEGION_LAUNCH_ID" not in start.call_args.kwargs["env"]
     assert start.call_args.kwargs["env"]["CODEX_HOME"] == str(tmp_path / "config")
+
+
+def test_print_guardian_launch_has_no_receipt(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    account = "fixture-launch-account"
+    save_agents(tmp_path, agent(account, tmp_path / "config", tool_id="claude", command=sys.executable))
+    launch = guardian_launch(tmp_path, account, ["--print"])
+    receipt = launch_path(tmp_path, launch.launch_id)
+    child = Mock(pid=2**30, stdout=None, stderr=None)
+    child.wait.return_value = 0
+
+    real_popen = subprocess.Popen
+
+    def start(words: list[str], **kwargs: Any) -> object:
+        if words[1:] != ["--print"]:
+            return real_popen(words, **kwargs)
+        assert "LEGION_LAUNCH_ID" not in kwargs["env"]
+        assert not receipt.exists()
+        return child
+
+    monkeypatch.setattr(subprocess, "Popen", start)
+    assert start_launch(tmp_path, launch, in_place=True) == 0
 
 
 @pytest.mark.integration

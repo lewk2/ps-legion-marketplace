@@ -153,12 +153,12 @@ def marketplace_registration(tool: str, operands: list[str]) -> tuple[str, str |
         flag, ref = flags
         assert flag == "--ref", operands
         location += f"#{ref}"
-    remote = os.environ.get("FAKE_CLI_MARKETPLACE_LOCATION", "BlackGad/ps-legion-marketplace#stable")
-    checkout = os.environ.get("FAKE_CLI_MARKETPLACE_CHECKOUT") if location == remote else None
+    repo = os.environ.get("FAKE_CLI_MARKETPLACE_REPO", "BlackGad/ps-legion-marketplace")
+    checkout = os.environ.get("FAKE_CLI_MARKETPLACE_CHECKOUT") if location in (f"{repo}#stable", f"{repo}#main", repo) else None
     source = Path(checkout or location).resolve()
     manifest = json.loads((source / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
     if checkout:
-        repo, _, ref = remote.partition("#")
+        repo, _, ref = location.partition("#")
         return manifest["name"], {"root": str(source), "source": {"repo": repo, "ref": ref}}
     return manifest["name"], str(source)
 

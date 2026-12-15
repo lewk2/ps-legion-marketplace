@@ -22,7 +22,7 @@ legion account models --id <id> --deployment claude-opus-x --deployment claude-s
 
 An identical result prints `skip: models <id> (no changes)` and writes nothing. Then finish with `legion setup`, as the model mapping guide describes.
 
-Start it with `legion --account <id>` or `legion pick`. Legion sets `COPILOT_HOME` and points `COPILOT_PROVIDERS_CONFIG` to a per-launch file under `~/.legion/temp/`. This is the approved exception to the no-token-storage rule: Copilot's provider file holds a **fixed bearer token**. The runner creates it with the user profile's Windows permissions, or mode `0600` on other platforms, before writing the token. It deletes the file in `finally` when Copilot exits, including an error exit. Never read or log it.
+Start it with `legion --account <id>` or `legion pick`. Legion sets `COPILOT_HOME` and points `COPILOT_PROVIDERS_CONFIG` to a per-launch file under `~/.legion/temp/`. The Copilot skill supplies the JSON format for the approved exception to the no-token-storage rule. This file holds a **fixed bearer token**. Legion creates it with the user profile's Windows permissions, or mode `0600` on other platforms, and removes it when the launch ends, including a failed start. Never read or log it.
 
 Each Copilot Foundry launch also removes expired legion provider files left by interrupted runs, using the token expiry recorded in their filenames.
 

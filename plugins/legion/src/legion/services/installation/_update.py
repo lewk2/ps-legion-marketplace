@@ -11,9 +11,11 @@ from datetime import UTC, datetime
 from pathlib import Path
 from typing import Optional
 
+from legion.core import _home
 from legion.core._atomic_write import atomic_write_bytes
-from legion.core._home import legion_home, update_cache_path
 from legion.core._plugin import PLUGIN_ROOT
+from legion.core._skill_limits import load_skill
+from legion.core._validate import load_tool_descriptor
 
 SOURCE = "BlackGad/ps-legion-marketplace"
 MANIFEST_URL = f"https://raw.githubusercontent.com/{SOURCE}/stable/plugins/legion/plugin.json"
@@ -93,17 +95,17 @@ def _manifest_version(text: str) -> str:
 
 
 def stale_skills(tool: str, environment: Mapping[str, str]) -> tuple[str, str] | None:
-    variable = {"claude": "CLAUDE_PLUGIN_ROOT", "codex": "PLUGIN_ROOT"}.get(tool)
-    if variable is None or not (value := environment.get(variable)):
+    descriptor = load_tool_descriptor(tool)
+    if descriptor is None or not (variable := descriptor.plugin.root_env) or not (value := environment.get(variable)):
         return None
     try:
         root = Path(value)
-        if not root.is_absolute():
+        manifest = root / descriptor.plugin.manifest_path
+        if not root.is_absolute() or _home.is_reparse(root):
             return None
-        manifest = root / "plugin.json"
-        if tool == "codex" and not manifest.is_file():
-            manifest = root / ".codex-plugin/plugin.json"
-        if not manifest.is_file():
+        if not manifest.is_file() and (fallback := getattr(load_skill(tool, "plan.py"), "FALLBACK_MANIFEST", None)):
+            manifest = root / fallback
+        if not _home.owner_path_safe(manifest, root):
             return None
         loaded = _manifest_version(manifest.read_text(encoding="utf-8-sig"))
         installed = _manifest_version((PLUGIN_ROOT / "plugin.json").read_text(encoding="utf-8-sig"))
@@ -138,7 +140,7 @@ def get_update(plugin_root: Path, home: Optional[Path] = None, *, force: bool = 
     deadline = time.monotonic() + CHECK_SECONDS
     try:
         installed = _manifest_version((plugin_root / "plugin.json").read_text(encoding="utf-8-sig"))
-        path = update_cache_path(legion_home(home))
+        path = _home.update_cache_path(_home.legion_home(home))
         cached = None
         if not force:
             try:

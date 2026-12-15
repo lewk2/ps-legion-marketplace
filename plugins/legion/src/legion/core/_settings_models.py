@@ -421,6 +421,7 @@ def _listing_env_schema(schema: JsonSchemaValue) -> None:
 class Foundry(ToolModel):
     deployment_prefix: Text
     aliases: UniqueItems[list[Text]]
+    preferred_token: Text | None = None
 
 
 class MarketplaceListing(ToolModel):
@@ -441,6 +442,8 @@ class JsonListing(ToolModel):
 class Plugin(ToolModel):
     default_config_dir: Optional[Annotated[str, Field(pattern=rf"^{NO_PARENT}~/[^:]+$")]] = None
     installed_root: Optional[Annotated[str, Field(pattern=rf"^(?![/\\]|[A-Za-z]:|~[/\\]){NO_PARENT}.+$")]] = None
+    manifest_path: Annotated[str, Field(pattern=rf"^{NO_PARENT}[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$")] = "plugin.json"
+    root_env: EnvironmentName | None = None
     marketplace_add: list[str]
     marketplace_add_ref: list[str]
     marketplace_remove: list[str]
@@ -457,6 +460,9 @@ class Plugin(ToolModel):
 
 class Hooks(ToolModel):
     hint: str
+    thread_env: EnvironmentName | None = None
+    thread_meta: Text | None = None
+    turn_end: Annotated[list[Text], Field(min_length=2, max_length=3, description="Event field, matching value, and optional conversation field.")] | None = None
 
 
 class Platform(ToolModel):

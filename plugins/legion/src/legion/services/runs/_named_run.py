@@ -26,9 +26,9 @@ from legion.core._atomic_write import AtomicWriteError, atomic_write_bytes
 from legion.core._limit_hit import Hit
 from legion.core._line_stream import LineStream
 from legion.core._plugin import PackagedToolsError
-from legion.core._session_id import reported_session_id, valid_session_id
+from legion.core._session_id import valid_session_id
 from legion.core._settings_models import ToolDescriptor
-from legion.core._skill_limits import load_limits, load_output_stream
+from legion.core._skill_limits import load_limits, load_output_stream, load_skill
 from legion.core._validate import load_tool_descriptor
 
 STAGED = "staged"
@@ -372,6 +372,7 @@ def _run(root: Path, prepare: Callable[[Launch], MemberCommand]) -> None:
         descriptor = load_tool_descriptor(member.tool)
         reader = load_limits(member.tool)
         stream_reader = load_output_stream(member.tool)
+        reported_session_id = getattr(load_skill(member.tool, "plan.py"), "reported_session_id", None)
     except RunRefusalError as error:
         _seal(root, code=1, failure=str(error))
         return
@@ -396,7 +397,7 @@ def _run(root: Path, prepare: Callable[[Launch], MemberCommand]) -> None:
     def read_line(line: bytes, *, stderr: bool = False) -> None:
         nonlocal hit, session
         text = line.removesuffix(b"\n").decode("utf-8", errors="replace")
-        if not uses_admitted_session:
+        if reported_session_id and not uses_admitted_session:
             session = session or reported_session_id(text)
         if stdout_reader is not None and not stderr:
             stdout_reader.read((line,))
@@ -422,5 +423,7 @@ def _run(root: Path, prepare: Callable[[Launch], MemberCommand]) -> None:
         err.copy(progress, final=True)
     if not uses_admitted_session and stdout_reader is not None and stdout_reader.session_id and valid_session_id(stdout_reader.session_id):
         session = stdout_reader.session_id
+    elif session and not valid_session_id(session):
+        session = None
     reset = (hit.reset_at.isoformat() if hit.reset_at else "unknown") if hit else None
     _seal(root, code=code, stopped=stopped, session=session, hit=reset, admitted=admitted if launch.mode == "build" else None)

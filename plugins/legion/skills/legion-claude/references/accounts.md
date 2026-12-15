@@ -14,7 +14,7 @@ Use these commands for a Foundry provider configuration request. Ask the model q
 legion account add claude <id> --provider foundry --endpoint https://<resource>.cognitiveservices.azure.com --deployment claude-opus-x --deployment claude-sonnet-x --default claude-opus-x --alias claude-opus-x=opus --alias claude-sonnet-x=sonnet
 ```
 
-Aliases are optional: `opus`, `sonnet`, `haiku`, or `fable`, each used once. The default must be a selected deployment name. Add writes the provider entry, and `modelPicker` in the account's `settings.json`. Other settings remain. Invalid JSON stops with `settings.json is not valid JSON; fix or remove it`. Repeating the same id, tool, provider, and endpoint prints `skip: account <id> (already done)`.
+Aliases are optional (`opus`, `sonnet`, `haiku` or `fable`), each used once. The default must be a selected deployment name. Add writes the provider entry and uses the Claude skill's recipe to update `modelPicker` in the account's `settings.json`. Other settings remain. Invalid JSON stops with `settings.json is not valid JSON; fix or remove it`. Repeating the same id, tool, provider, and endpoint prints `skip: account <id> (already done)`.
 
 For a requested provider configuration change, reuse the supplied settings and apply the complete replacement with:
 

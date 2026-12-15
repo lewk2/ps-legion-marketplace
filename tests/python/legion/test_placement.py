@@ -80,6 +80,6 @@ def test_changed_placement_refuses_repeat_and_resume_with_the_same_account_and_f
         }
     )
     with pytest.raises(DispatchError, match="exists with other inputs"):
-        start(home, request, codex_thread=None)
+        start(home, request, conversation=None)
     with pytest.raises(DispatchError, match="same account, worker and worktree"):
-        start(home, request.model_copy(update={"id": "next", "resume": "earlier"}), codex_thread=None)
+        start(home, request.model_copy(update={"id": "next", "resume": "earlier"}), conversation=None)

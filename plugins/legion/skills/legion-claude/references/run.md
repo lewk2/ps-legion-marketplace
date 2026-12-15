@@ -22,7 +22,7 @@ The overseer never ends a turn on a promised result unless a background command 
 
 ## Dispatch plan
 
-`plan.py` in this skill folder holds the words of a Claude member run. Legion runs it with `python -I`, the request JSON `{brief, report, worktree, run, model, resume}` on stdin (absolute paths) and the supplied worktree or repository as working folder, and reads `{args, stdin, fallback}` from stdout. It uses the standard library only, never starts the tool and never sees credentials; bad input exits nonzero with one stderr line. Change the run's arguments there and in `tests/python/legion/test_dispatch_plans.py`.
+`plan.py` in this skill folder holds the words of a Claude member run. Legion runs it with `python -I`, the request JSON `{brief, report, worktree, run, model, resume}` on stdin (absolute paths) and the supplied worktree or repository as working folder. It reads `{args, stdin, fallback}` and, on resume, `session` with the recorded UUID. For a local overseer reopen, the plan checks for the exact saved conversation's transcript in the account's projects folder. It uses the standard library only, never starts the tool and never sees credentials. Bad input exits nonzero with one stderr line.
 
 ## Optional local channel test
 

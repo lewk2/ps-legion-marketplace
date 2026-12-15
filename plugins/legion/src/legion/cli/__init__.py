@@ -333,6 +333,7 @@ def mcp_command(context: click.Context) -> None:
 @click.pass_context
 def status(context: click.Context, as_json: bool) -> None:
     from legion.core._run import is_member
+    from legion.services.repository._lease import LeaseError
 
     member = is_member(os.environ)
     home = context.meta["session_home"] if member else context.obj
@@ -343,7 +344,10 @@ def status(context: click.Context, as_json: bool) -> None:
     from legion.services.status import _status
     from legion.services.status import status as status_report
 
-    report = status_report(Path.cwd(), home)
+    try:
+        report = status_report(Path.cwd(), home)
+    except LeaseError as error:
+        raise click.ClickException(str(error)) from None
     if as_json:
         click.echo(report.model_dump_json())
         return
@@ -690,7 +694,10 @@ def lease_take(context: click.Context, repo: Optional[Path]) -> None:
 def lease_status(repo: Optional[Path]) -> None:
     from legion.services.repository import _lease
 
-    current = _lease.state(repo or Path.cwd())
+    try:
+        current = _lease.state(repo or Path.cwd())
+    except _lease.LeaseError as error:
+        raise click.ClickException(str(error)) from None
     if current.state == "other" and current.lease is not None:
         click.echo(f"lease belongs to another session: {current.lease.tool} {current.lease.account}")
     else:
@@ -1097,7 +1104,7 @@ def collect_command(context: click.Context, dispatch_id: str, abandon: bool) -> 
     from legion.services.repository._lease import LeaseError
 
     try:
-        result = collect(_home.legion_home(context.meta["session_home"]), dispatch_id, abandon=abandon, codex_thread=os.environ.get("CODEX_THREAD_ID"))
+        result = collect(_home.legion_home(context.meta["session_home"]), dispatch_id, abandon=abandon)
     except (DispatchError, LeaseError, OSError, ValueError) as error:
         click.echo(" ".join(str(error).split()), err=True)
         context.exit(error.exit_code if isinstance(error, CollectError) else 1)
@@ -1112,7 +1119,7 @@ def dispatch_close_command(context: click.Context, dispatch_id: str) -> None:
     from legion.services.repository._lease import LeaseError
 
     try:
-        result = close_dispatch(_home.legion_home(context.meta["session_home"]), dispatch_id, codex_thread=os.environ.get("CODEX_THREAD_ID"), progress=_limit_check_progress)
+        result = close_dispatch(_home.legion_home(context.meta["session_home"]), dispatch_id, progress=_limit_check_progress)
     except (DispatchError, LeaseError, OSError, ValueError) as error:
         raise click.ClickException(str(error)) from error
     click.echo(result)

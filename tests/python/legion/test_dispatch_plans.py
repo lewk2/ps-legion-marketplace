@@ -78,6 +78,7 @@ def test_claude_new_run():
 def test_claude_model_and_resume():
     result = plan("claude", model="sonnet", resume="s-1")
     assert result["args"] == ["-p", "--model", "sonnet", *CLAUDE_TAIL, "--resume", "s-1"]
+    assert result["session"] == "s-1"
 
 
 def test_codex_new_run():
@@ -109,6 +110,7 @@ def test_codex_model_and_resume():
         "s-1",
         "-",
     ]
+    assert result["session"] == "s-1"
     assert plan("codex", model="gpt-x")["args"][:3] == ["exec", "-m", "gpt-x"]
 
 

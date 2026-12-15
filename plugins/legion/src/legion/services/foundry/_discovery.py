@@ -94,7 +94,9 @@ def listing(discovery: FoundryDiscovery, existing: list[Deployment]) -> FoundryL
 
 def standard(deployments: list[DiscoveredDeployment], descriptor: ToolDescriptor) -> tuple[str, list[str]]:
     # This is the Foundry alias rule from the tool descriptors; no library ranks its tokens and numeric versions.
-    aliases = [alias for alias in descriptor.foundry.aliases if alias != "fable"] if descriptor.foundry else []
+    foundry = descriptor.foundry
+    aliases = [alias for alias in foundry.aliases if alias != "fable"] if foundry else []
+    preferred = foundry.preferred_token if foundry else None
     available = []
     for item in deployments:
         tokens = re.split(r"[-_.\s]+", f"{item.name} {item.model}".lower())
@@ -107,7 +109,7 @@ def standard(deployments: list[DiscoveredDeployment], descriptor: ToolDescriptor
     default = ""
     result: list[str] = []
     for alias in aliases or ["default"]:
-        word = "sol" if alias == "default" else alias
+        word = preferred if alias == "default" else alias
         candidates = [item for item in available if word in item[1]]
         if alias == "default" and not candidates:
             candidates = available
@@ -125,7 +127,7 @@ def standard(deployments: list[DiscoveredDeployment], descriptor: ToolDescriptor
             default = name
         else:
             result.append(f"{name}={alias}")
-            if not default or alias == "sonnet":
+            if not default or alias == preferred:
                 default = name
     return default, result
 

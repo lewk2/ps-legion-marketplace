@@ -41,6 +41,7 @@ from legion import cli as _cli
 from legion.core import (
     _home,
     _launch_record,
+    _plugin,
     _settings_io,
     _stop_event,
     _validate,
@@ -1071,8 +1072,8 @@ def test_guardian_launch_checks_the_connected_telegram_menu(home: Path, repo: Pa
         menus[scope] = json.loads(fields["commands"])
         return True
 
-    def account(*_args: object, before_start: Callable[[dict[str, str]], None], **_kwargs: object) -> int:
-        before_start({})
+    def account(*_args: object, before_start: Callable[[dict[str, str]], None], launch_id: str, **_kwargs: object) -> int:
+        before_start({"LEGION_LAUNCH_ID": launch_id})
         events.append("started account")
         return 0
 
@@ -1193,9 +1194,9 @@ def test_claude_receiver_stops_without_warning_on_normal_close(home: Path, repo:
                         seen.set()
                 return status
 
-        def child(*_args: object, before_start: Any, **_kwargs: object) -> int:
+        def child(*_args: object, before_start: Any, launch_id: str, **_kwargs: object) -> int:
             (folder / "bot.pid").write_text(str(receiver.pid), encoding="utf-8")
-            before_start(dict(os.environ))
+            before_start({"LEGION_LAUNCH_ID": launch_id})
             eventually(seen.is_set, "receiver watcher to find the running receiver")
             receiver.kill()
             receiver.wait(timeout=5)
@@ -1384,17 +1385,25 @@ def test_resume_rules(home: Path, repo: Path, launched: list, tool: str, session
         assert saved.session == ""
 
 
-@pytest.mark.integration
 @pytest.mark.parametrize(
-    ("session", "option"),
-    [("", "--name=fixture · my project"), (THREAD, f"--resume={THREAD}")],
+    ("session", "evidence", "option"),
+    [
+        ("", None, "--name=fixture · my project"),
+        (THREAD, THREAD, f"--resume={THREAD}"),
+        (THREAD, None, "--name=fixture · my project"),
+        (THREAD, "rival", "--name=fixture · my project"),
+    ],
 )
-def test_copilot_overseer_session_arguments(home: Path, repo: Path, recording_account: Path, session: str, option: str) -> None:
+def test_copilot_overseer_session_arguments(home: Path, repo: Path, launched: list, session: str, evidence: str | None, option: str) -> None:
+    if evidence:
+        folder = home / "copilot/session-state" / evidence
+        folder.mkdir(parents=True)
+        if evidence == "rival":
+            (folder / "workspace.yaml").write_text(f"name: {session}\n", encoding="utf-8")
     _overseer.save_last(repo, home, _overseer.LastLaunch(account="copilot-a", guardian="fixture", session=session))
 
     assert _overseer.run(repo, home, no_channel=True) == 0
-    record = json.loads(recording_account.read_text(encoding="utf-8"))
-    assert record["argv"] == [option, "-i", "continue as the overseer"]
+    assert launched[0][1].arguments == [option, "-i", "continue as the overseer"]
 
 
 @pytest.mark.integration
@@ -1421,6 +1430,8 @@ def test_overseer_name_arguments_follow_the_tool_descriptor(
         transcript = home / "claude" / "projects" / "project" / f"{THREAD}.jsonl"
         transcript.parent.mkdir(parents=True)
         transcript.touch()
+    if tool == "copilot":
+        (home / "copilot/session-state" / THREAD).mkdir(parents=True)
     _overseer.save_last(repo, home, _overseer.LastLaunch(account=f"{tool}-a", guardian="fixture", session=THREAD))
 
     assert _overseer.run(repo, home, no_channel=True) == 0
@@ -1487,8 +1498,9 @@ def test_codex_saves_only_the_exiting_launchs_thread(home: Path, repo: Path, mon
     lease.write_text(Lease("codex", "codex-a", "a" * 32, THREAD).to_json(), encoding="utf-8")
     calls: list[list[str]] = []
 
-    def account(_account_id: str, words: list[str], *_args: object, launch_id: str, **_options: object) -> int:
+    def account(_account_id: str, words: list[str], *_args: object, launch_id: str, before_start: Callable[[dict[str, str]], None], **_options: object) -> int:
         calls.append(words)
+        before_start({"LEGION_LAUNCH_ID": launch_id})
         if holds_lease:
             with monkeypatch.context() as child_environment:
                 child_environment.setenv("LEGION_LAUNCH_ID", launch_id)
@@ -1502,6 +1514,28 @@ def test_codex_saves_only_the_exiting_launchs_thread(home: Path, repo: Path, mon
     assert _overseer.run(repo, home) == 0
     assert calls[0] == ["continue as the overseer"]
     assert calls[1] == (["resume", THREAD, "continue as the overseer"] if holds_lease else calls[0])
+
+
+@pytest.mark.parametrize("exit_with", ["holder", "foreign-lease", "newer-launch"])
+def test_exit_saves_only_its_current_lease_and_history(home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, exit_with: str) -> None:
+    launch_id = "a" * 32
+    saved = _overseer.LastLaunch(account="codex-a", guardian="fixture", launch_id=launch_id)
+    launch = _overseer.Launch(account="codex-a", tool="codex", home=str(home), guardian="fixture", arguments=[], saved=saved, launch_id=launch_id)
+
+    def account(*_args: object, before_start: Callable[[dict[str, str]], None], **_options: object) -> int:
+        before_start({"LEGION_LAUNCH_ID": launch_id})
+        lease = _lease.lease_path(repo)
+        lease.parent.mkdir(parents=True, exist_ok=True)
+        lease.write_text(Lease("codex", "other" if exit_with == "foreign-lease" else saved.account, launch_id, THREAD).to_json(), encoding="utf-8")
+        if exit_with == "newer-launch":
+            _overseer.save_last(repo, home, saved.model_copy(update={"launch_id": "b" * 32}))
+        return 0
+
+    monkeypatch.setattr(_overseer, "run_account", account)
+    assert _overseer.start_launch(repo, launch, in_place=True) == 0
+    result = saved_launch(repo, home)
+    assert result.launch_id == ("b" * 32 if exit_with == "newer-launch" else launch_id)
+    assert result.session == (THREAD if exit_with == "holder" else "")
 
 
 @pytest.mark.integration
@@ -1569,8 +1603,8 @@ def test_bot_readiness_never_reads_token(home: Path, repo: Path, recording_accou
 
 def test_claude_name_without_guardian_uses_repository_folder(home: Path) -> None:
     settings = _settings_io.load(home)
-    launch = _overseer._launch(settings, settings.agents[0], (), (), THREAD, False, home, repo=home.parent / "my project", guardian="")
-    assert launch.arguments == ["--session-id", THREAD, "--name", "my project", "continue as the overseer"]
+    launch, session, _ = _overseer._launch(settings, settings.agents[0], (), (), "", home, repo=home.parent / "my project", guardian="")
+    assert launch.arguments == ["--session-id", session, "--name", "my project", "continue as the overseer"]
 
 
 @pytest.mark.integration
@@ -1592,6 +1626,7 @@ def test_bare_launch_uses_the_guardians_channel_descriptor(home: Path, repo: Pat
     fourth = skills / "legion-fourth"
     fixture = Path(__file__).resolve().parents[2] / "fixtures/tools/legion-fourth"
     shutil.copytree(fixture, fourth)
+    (fourth / "plan.py").write_text("INTERACTIVE_MODES = ()\nNONINTERACTIVE_MODES = set()\n", encoding="utf-8")
     index = json.loads((_validate.PLUGIN_ROOT / "tools.json").read_bytes())
     index["tools"].append({"id": "fourth"})
     (plugin / "tools.json").write_text(json.dumps(index), encoding="utf-8")
@@ -1600,6 +1635,7 @@ def test_bare_launch_uses_the_guardians_channel_descriptor(home: Path, repo: Pat
     literals = ["--channels", "second value", "", "2026-11-19", "semi;literal", "quote'value"]
     (extra / "channel.json").write_text(json.dumps({"schemaVersion": 1, "id": "fixture", "launch": {"claude": literals}}), encoding="utf-8")
     monkeypatch.setattr(_validate, "PLUGIN_ROOT", plugin)
+    monkeypatch.setattr(_plugin, "PLUGIN_ROOT", plugin)
     settings = _settings_io.load(home)
     settings.agents.append(settings.agents[0].model_copy(update={"id": "fourth-a", "tool": "fourth"}))
     settings.channels = [settings.channels[0].model_copy(update={"id": "extra", "kind": "fixture"})]
@@ -1699,12 +1735,12 @@ def test_terminal_selection_and_literal_transport(repo: Path, home: Path, monkey
 
 
 @pytest.mark.integration
-def test_in_place_inherits_console_and_cleans_environment(repo: Path, home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_in_place_inherits_console_and_cleans_environment(repo: Path, home: Path, recording_account: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     markers = {
         "NO_COLOR": "1",
         "TERM": "dumb",
         "CLAUDECODE": "1",
-        "CLAUDE_CODE_FIXTURE": "x",
+        "CODEX_THREAD_ID": "x",
         "LEGION_ROLE": "member",
         "LEGION_TASK": "task.md",
         "VIRTUAL_ENV": sys.prefix,
@@ -1720,13 +1756,16 @@ def test_in_place_inherits_console_and_cleans_environment(repo: Path, home: Path
     launch = _overseer.Launch(account="copilot-a", home=str(home), guardian="fixture", arguments=["x"])
     before = dict(os.environ)
     cwd = Path.cwd()
-    accounts = fake_account(monkeypatch, 7)
+    script = recording_account.parent / "bin/record.py"
+    with script.open("a", encoding="utf-8") as stream:
+        stream.write(f"assert not set({list(markers)!r}).intersection(os.environ)\n")
+        stream.write(f"assert os.environ['PATH'] == {owner_bin!r}\n")
+        stream.write(f"assert Path.cwd() == Path({str(repo)!r})\n")
+        stream.write("sys.exit(7)\n")
     assert _overseer.start_launch(repo, launch, in_place=True) == 7
-    [(_account, _arguments, child_home, child_cwd, environment, channels)] = accounts
-    assert not any(name in environment for name in markers)
-    assert environment["PATH"] == owner_bin
-    assert channels == {}
-    assert (child_home, child_cwd) == (home, repo)
+    record = json.loads(recording_account.read_bytes())
+    assert record["receipt"]["channel"] == ""
+    assert record["environment"]["LEGION_HOME"] == str(home)
     assert dict(os.environ) == before
     assert Path.cwd() == cwd
 
@@ -1741,7 +1780,7 @@ def test_launched_overseer_adds_no_role_and_preserves_owner_shell(home: Path, re
     before = dict(os.environ)
     settings = _settings_io.load(home)
     agent = next(agent for agent in settings.agents if agent.tool == tool)
-    launch = _overseer._launch(settings, agent, (), ("--model", "two words"), "", False, home, repo=repo, guardian="fixture")
+    launch, _, _ = _overseer._launch(settings, agent, (), ("--model", "two words"), "", home, repo=repo, guardian="fixture")
     bin_folder = home.parent / "limit-bin"
     bin_folder.mkdir()
     log_folder = home.parent / "limit-logs"
@@ -1863,8 +1902,8 @@ def test_bridge_surrounds_child_even_on_failure(repo: Path, home: Path, monkeypa
 
     monkeypatch.setattr(subprocess, "Popen", start)
 
-    def child(*_args: object, before_start: Any, **_kwargs: object) -> int:
-        before_start(dict(os.environ))
+    def child(*_args: object, before_start: Any, launch_id: str, **_kwargs: object) -> int:
+        before_start({"LEGION_LAUNCH_ID": launch_id})
         events.append("session")
         if fails:
             raise OSError("fixture failed")
@@ -2051,7 +2090,7 @@ def test_bridge_start_uses_direct_python_logs_and_repo(home: Path, repo: Path, m
 @pytest.mark.integration
 def test_overseer_launch_has_no_wrapper_path(home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     settings = _settings_io.load(home)
-    launch = _overseer._launch(settings, settings.agents[1], (), (), "", False, home, repo=repo, guardian="fixture")
+    launch, _, _ = _overseer._launch(settings, settings.agents[1], (), (), "", home, repo=repo, guardian="fixture")
     calls = fake_account(monkeypatch, code=0)
     assert _overseer.start_launch(repo, launch, in_place=True) == 0
     assert calls[0][:4] == ("codex-a", ["continue as the overseer"], home, repo)
@@ -2111,7 +2150,7 @@ def test_claude_vault_fallback_builds_argv_from_final_admission(home: Path, repo
 
     record = json.loads(recording_account.read_bytes())
     assert record["receipt"]["channel"] == ""
-    assert record["argv"][2:] == [*literals, "continue as the overseer"]
+    assert record["argv"][2:] == ["--name", "fixture · my project", *literals, "continue as the overseer"]
     assert "unlock or restore access to the OS vault; starting console only" in capsys.readouterr().err
     assert saved_launch(repo, home).channels == ["main"]
 
@@ -2206,7 +2245,7 @@ def test_codex_launch_starts_and_stops_the_teams_receiver(
 
     def account(*_args: object, before_start: Any, launch_id: str, **_kwargs: Any) -> int:
         nonlocal clock_offset
-        before_start(dict(os.environ))
+        before_start({**os.environ, "LEGION_LAUNCH_ID": launch_id})
         [child] = children
         pid_path = teams_folder / "bridge.pid"
         assert child.poll() is None
@@ -2279,7 +2318,8 @@ def test_claude_launch_uses_the_managed_teams_channel_and_resumes(
         assert result.value.code == 0
     fresh = json.loads(recording_account.read_bytes())
     session = saved_launch(repo, home).session
-    assert fresh["argv"] == ["--session-id", session, "--model", "fixture model", *suffix]
+    options = ["--name", "fixture · my project", *arguments]
+    assert fresh["argv"] == ["--session-id", session, *options, *suffix]
     assert fresh["receipt"]["channel"] == "main"
     environment = fresh["environment"]
     assert environment["TELEGRAM_STATE_DIR"] == str(home / ".legion/channels/telegram/.none")
@@ -2292,12 +2332,12 @@ def test_claude_launch_uses_the_managed_teams_channel_and_resumes(
 
     assert _overseer.run(repo, home) == 0
     resumed = json.loads(recording_account.read_bytes())
-    assert resumed["argv"] == ["--resume", session, "--model", "fixture model", *suffix]
+    assert resumed["argv"] == ["--resume", session, *options, *suffix]
     assert resumed["receipt"]["channel"] == "main"
     assert capsys.readouterr().err.splitlines() == [notice]
     assert _overseer.run(repo, home, no_channel=True) == 0
     console = json.loads(recording_account.read_bytes())
-    assert console["argv"] == ["--resume", session, "--model", "fixture model", "continue as the overseer"]
+    assert console["argv"] == ["--resume", session, *options, "continue as the overseer"]
     assert console["receipt"]["channel"] == ""
     assert capsys.readouterr().err == ""
     for name in ("bot.pid", "bridge.pid"):
@@ -2420,12 +2460,12 @@ def test_claude_teams_watcher_announces_only_failures(home: Path, repo: Path, te
     def child(*_args: object, before_start: Any, **kwargs: Any) -> int:
         nonlocal launch_id
         launch_id = kwargs["launch_id"]
+        other_claim.write_text(str(bridge_pid), encoding="ascii")
+        record("ready", pid=bridge_pid, launch=launch_id)
+        before_start({"LEGION_LAUNCH_ID": launch_id})
         receipt = _launch_record.read_guardian_launch(home, launch_id)
         assert receipt is not None
         assert receipt.channel == "main"
-        other_claim.write_text(str(bridge_pid), encoding="ascii")
-        record("ready", pid=bridge_pid, launch=launch_id)
-        before_start(dict(os.environ))
         return 0
 
     monkeypatch.setattr(_overseer, "run_account", child)

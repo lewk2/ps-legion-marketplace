@@ -1,5 +1,7 @@
 # Consult the knowledge hub
 
+Setup checks that the knowledge plugin's marketplace resolves to the pinned repository and tag before reusing its registration.
+
 For tool operations, read `skills/legion-<agent.tool>/SKILL.md` using the selected account's `agent.tool`. Stop if missing. Read the repository workflow for its neutral label. Resolve `~` in the following paths and the hub pointer against `LEGION_HOME` when set, otherwise the user's home. Use `~/.config/llm-wiki/config.json` (`hub_path`, then `resolved_path`), with `~/.legion/knowledge` as the default when neither is set. Use the hub path announced by the hook when available.
 
 1. Read `~/.legion/configuration/notes.md` first, then pick matching owner topics from the session-start list or the hub's `_index.md`. Search within those topics for the symptom and related terms, using `rg` when available. Skip archives and `legion-baseline-<12 hex>` entries when selecting owner topics.

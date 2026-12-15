@@ -10,6 +10,10 @@ For the Judge, read-only reviews and reviewer follow-ups, dispatch with `request
 
 For interactive overseer launches with explicit account/model/argument choices and selected channels, use the [launcher guide](../../legion-personalisation/references/launcher.md). A Teams launch delivers verified personal messages to the repository inbox and nudges the lease-holding Codex thread. Check socket readiness with `legion status`. [Teams connection steps and diagnostics](../../legion-teams/references/connect.md) · [Teams replies](../../legion-teams/references/send.md) · [Install and account login](accounts.md)
 
+The Codex skill's `plan.py` declares interactive launch modes and the settings that carry the launch ID and Legion home to both shell commands and the Legion MCP server.
+
+The lease checks `CODEX_THREAD_ID` for shell commands, `_meta.threadId` for MCP dispatch, close, takeover and memory calls, and `session_id` for hook events. Strategy writes use `_meta.threadId` when supplied, then the server's `CODEX_THREAD_ID`. With neither, the launch ID is sufficient for a strategy write.
+
 Codex CLI has no launch option to name an overseer session. Follow the [Codex feature request](https://github.com/openai/codex/issues/46804).
 When Codex ships the option, add this entry to [tool.json](../tool.json) and adjust the arguments and resume setting to match the CLI.
 `"overseerNameArgs": {"arguments": ["--name", "{name}"], "onResume": true},`
@@ -24,4 +28,4 @@ Open the repository with `legion`, then follow [takeover](../../legion-overseer/
 
 ## Dispatch plan
 
-`plan.py` in this skill folder holds the words of a Codex member run. Legion runs it with `python -I`, the request JSON `{brief, report, worktree, run, model, resume}` on stdin (absolute paths) and the supplied worktree or repository as working folder, and reads `{args, stdin, fallback}` from stdout. It uses the standard library only, never starts the tool and never sees credentials; bad input exits nonzero with one stderr line. Change the run's arguments there and in `tests/python/legion/test_dispatch_plans.py`.
+`plan.py` in this skill folder holds the words of a Codex member run. Legion runs it with `python -I`, the request JSON `{brief, report, worktree, run, model, resume}` on stdin (absolute paths) and the supplied worktree or repository as working folder. It reads `{args, stdin, fallback}` and, on resume, `session` with the recorded UUID. For a local overseer reopen, the plan uses the thread ID saved from the matching lease. It uses the standard library only, never starts the tool and never sees credentials. Bad input exits nonzero with one stderr line.

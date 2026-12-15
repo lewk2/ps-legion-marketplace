@@ -1,9 +1,26 @@
 # Lease file format shared by the hook and the takeover service.
 
 import json
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Optional
+
+from legion.core._plugin import tool_file
+
+
+def hook_rules(tool: str) -> tuple[str, str, list[str]]:
+    hooks = json.loads(tool_file(tool, "tool.json").read_bytes())["hooks"]
+    return hooks.get("threadEnv") or "", hooks.get("threadMeta") or "", hooks.get("turnEnd") or []
+
+
+def conversation_id(evidence: Mapping[str, object], field: str) -> str:
+    value = evidence.get(field) if field else None
+    return value if isinstance(value, str) else ""
+
+
+def hook_conversation(rule: list[str], event: Mapping[str, object]) -> str:
+    return conversation_id(event, rule[2] if len(rule) == 3 else "")
 
 
 class LeaseUnreadableError(ValueError):
@@ -39,6 +56,12 @@ class Lease:
         if self.session:
             data["session"] = self.session
         return json.dumps(data, separators=(",", ":")) + "\n"
+
+    def matches_conversation(self, thread_env: str, thread: str) -> bool:
+        return not thread_env or bool(thread and thread == self.session)
+
+    def matches_launch(self, launch: "Lease") -> bool:
+        return replace(self, session=None) == launch
 
 
 def lease_path(repo: Path) -> Path:

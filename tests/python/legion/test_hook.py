@@ -16,7 +16,6 @@ from legion.hook._hook import (
     FAILURE,
     MEMBER,
     MEMBER_WITHOUT_TASK,
-    HookInput,
     mode_text,
     session_input,
 )
@@ -116,13 +115,14 @@ def test_only_the_matching_launch_and_codex_thread_get_the_pack(repo: Path, tmp_
     state = pack.with_name("state.json")
     saved = state.read_bytes()
     assert json.loads(saved)["read_at"] > 0
-    assert mode_text(repo, env, "wrong-thread").startswith(ORCHESTRATED)
+    assert mode_text(repo, env, {"session_id": "wrong-thread"}).startswith(ORCHESTRATED)
     assert mode_text(repo, env).startswith(ORCHESTRATED)
-    assert mode_text(repo, env | {"LEGION_LAUNCH_ID": other}, "fixture-thread").startswith(ORCHESTRATED)
-    assert mode_text(repo, env | {"LEGION_ROLE": "member", "LEGION_TASK": "brief.md"}, "fixture-thread") == MEMBER
-    assert mode_text(foreign, env, "fixture-thread").endswith(NO_GUARDIAN)
+    event = {"session_id": "fixture-thread"}
+    assert mode_text(repo, env | {"LEGION_LAUNCH_ID": other}, event).startswith(ORCHESTRATED)
+    assert mode_text(repo, env | {"LEGION_ROLE": "member", "LEGION_TASK": "brief.md"}, event) == MEMBER
+    assert mode_text(foreign, env, event).endswith(NO_GUARDIAN)
     (pack.parents[1] / f"{holder}.launch").unlink()
-    assert mode_text(repo, env, "fixture-thread").endswith(NO_GUARDIAN)
+    assert mode_text(repo, env, event).endswith(NO_GUARDIAN)
     assert state.read_bytes() == saved
     assert not (pack.parents[1] / f"{other}.context").exists()
 
@@ -151,7 +151,7 @@ def test_context_build_failure_keeps_guidance(repo: Path, tmp_path: Path, monkey
     text = mode_text(repo, {"LEGION_HOME": str(home), "LEGION_LAUNCH_ID": launch})
     assert text.startswith(ORCHESTRATED + f" An overseer lease names `{tool}/owner`.")
     assert "You are Guardian fixture-guardian" in text
-    assert ("update Legion and restart the session" in text) is catalog_stale
+    assert ("update Legion and restart the session" if catalog_stale else "unsupported' is missing from Legion's packaged index. Please run legion update") in text
     assert not (home / ".legion/run" / f"{launch}.context").exists()
 
 
@@ -282,24 +282,17 @@ def test_lease_with_unreadable_file_keeps_mode_guidance(repo: Path, monkeypatch:
     assert mode_text(repo, {}) == f"{ORCHESTRATED}{UNREADABLE}\n{ASK_PLAINLY}\n{NO_GUARDIAN}"
 
 
-def test_hook_input_reads_cwd_and_codex_session() -> None:
-    assert HookInput.from_json('{"cwd":"C:/work","session_id":"x"}') == HookInput("C:/work", "x")
-    assert HookInput.from_json('{"cwd":"C:/work","session_id":3}') == HookInput("C:/work")
-    assert HookInput.from_json("{}") == HookInput(None)
-    for bad in ("not json", "[]", '{"cwd":3}', ""):
-        with pytest.raises((ValueError, TypeError)):
-            HookInput.from_json(bad)
-
-
 def test_session_folder_uses_existing_stdin_cwd(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
     folder = tmp_path / "session folder"
     folder.mkdir()
-    assert session_input(stdin(json.dumps({"cwd": str(folder)}))).folder() == folder
-    assert session_input(stdin("\ufeff" + json.dumps({"cwd": str(folder)}))).folder() == folder
-    assert session_input(stdin("not json")).folder() == tmp_path
-    assert session_input(stdin(json.dumps({"cwd": str(tmp_path / "missing")}))).folder() == tmp_path
-    assert session_input(None).folder() == tmp_path
+    event = {"cwd": str(folder), "session_id": "x"}
+    assert session_input(stdin(json.dumps(event))) == (folder, event)
+    assert session_input(stdin("\ufeff" + json.dumps(event))) == (folder, event)
+    for bad in ("not json", "[]", '{"cwd":3}', ""):
+        assert session_input(stdin(bad)) == (tmp_path, {})
+    assert session_input(stdin(json.dumps({"cwd": str(tmp_path / "missing")})))[0] == tmp_path
+    assert session_input(None) == (tmp_path, {})
 
 
 @pytest.mark.integration

@@ -675,7 +675,7 @@ def _check_arguments(group: str, action: str, item: Optional[dict[str, object]],
 
 
 @contextmanager
-def _locked(repo: Path, codex_thread: str | None) -> Iterator[None]:
+def _locked(repo: Path, conversation: _lease.Conversation) -> Iterator[None]:
     folder = repo / ".legion" / "temp" / "locks"
     folder.mkdir(parents=True, exist_ok=True)
     lock = FileLock(str(folder / "strategy.lock"), timeout=LOCK_SECONDS)
@@ -684,7 +684,7 @@ def _locked(repo: Path, codex_thread: str | None) -> Iterator[None]:
     except Timeout:
         raise StrategyError("strategy is busy; try again") from None
     try:
-        with _lease.guard_write(repo, codex_thread=codex_thread):
+        with _lease.guard_write(repo, conversation=conversation):
             yield
     except _lease.LeaseError as error:
         raise StrategyError(str(error)) from None
@@ -784,7 +784,7 @@ def write(
     target: Optional[Target] = None,
     *,
     intent: Optional[str] = None,
-    codex_thread: str | None = None,
+    conversation: _lease.Conversation = None,
 ) -> dict[str, object]:
     if is_member(os.environ):
         raise StrategyError("Legion members cannot write strategy items")
@@ -799,7 +799,7 @@ def write(
         raise StrategyError("pick_up is only used for backlog items")
 
     state = repo / ".legion" / "state"
-    with _locked(repo, codex_thread):
+    with _locked(repo, conversation):
         outcome = plan_write(state, group, action, item, why, target, intent)
         if outcome.subject:
             apply_change(outcome.change)

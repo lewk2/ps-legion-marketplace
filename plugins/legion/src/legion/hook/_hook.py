@@ -6,7 +6,6 @@ import os
 import re
 import sys
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Optional, TextIO
 
@@ -19,7 +18,13 @@ from legion.core._launch_record import (
     PAIRING_KIND,
     read_guardian_launch,
 )
-from legion.core._lease_record import Lease, LeaseUnreadableError, read_lease
+from legion.core._lease_record import (
+    Lease,
+    LeaseUnreadableError,
+    hook_conversation,
+    hook_rules,
+    read_lease,
+)
 from legion.core._plugin import PackagedToolsError
 
 MEMBER = (
@@ -39,33 +44,11 @@ MEMBER_KNOWLEDGE = "Before you start, open only the notes whose titles match you
 FAILURE = "legion: mode detection failed; continuing without mode context."
 
 
-@dataclass(frozen=True)
-class HookInput:
-    cwd: Optional[str] = None
-    session: str | None = None
-
-    @classmethod
-    def from_json(cls, text: str) -> "HookInput":
-        data = json.loads(text)
-        if not isinstance(data, dict):
-            raise TypeError("hook input is not a JSON object")
-        cwd = data.get("cwd")
-        if cwd is not None and not isinstance(cwd, str):
-            raise TypeError("hook input cwd is not text")
-        session = data.get("session_id")
-        return cls(cwd or None, session if isinstance(session, str) else None)
-
-    def folder(self) -> Path:
-        if self.cwd and Path(self.cwd).exists():
-            return Path(self.cwd)
-        return Path.cwd()
-
-
 def main(argv: list[str]) -> int:
     as_json = argv[-2:] == ["--format", "context-json"]
     try:
-        event = session_input(sys.stdin)
-        text = mode_text(event.folder(), os.environ, event.session)
+        folder, event = session_input(sys.stdin)
+        text = mode_text(folder, os.environ, event)
     except Exception:
         text = FAILURE  # Mode detection must never stop a session from starting.
     if as_json:
@@ -79,7 +62,7 @@ def write_line(text: str) -> None:
     sys.stdout.buffer.write((text + "\n").encode("utf-8", errors="replace"))
 
 
-def mode_text(folder: Path, environment: Mapping[str, str], session: str | None = None) -> str:
+def mode_text(folder: Path, environment: Mapping[str, str], event: Mapping[str, object] | None = None) -> str:
     configured_home = environment.get("LEGION_HOME")
     if environment.get("LEGION_ROLE", "").lower() == "member":
         if not environment.get("LEGION_TASK"):
@@ -104,13 +87,10 @@ def mode_text(folder: Path, environment: Mapping[str, str], session: str | None 
             if launch is not None and same_path(launch.repo, resolve_directory(repo)):
                 pairing, kind = environment.get(PAIRING, ""), environment.get(PAIRING_KIND, "")
                 guardian = guardian_text(home, launch, pairing, kind)
-                if (
-                    not environment.get("LEGION_TASK")
-                    and lease is not None
-                    and replace(lease, session=None) == launch.lease
-                    and (lease.tool != "codex" or (bool(session) and session == lease.session))
-                ):
-                    return deliver_pack(home, launch, pairing, kind)
+                if not environment.get("LEGION_TASK") and lease is not None and lease.matches_launch(launch.lease):
+                    thread_env, _, turn_end = hook_rules(lease.tool)
+                    if lease.matches_conversation(thread_env, hook_conversation(turn_end, event or {})):
+                        return deliver_pack(home, launch, pairing, kind)
         except PackagedToolsError as error:
             update = f"\n{error}"
         except Exception:
@@ -130,10 +110,15 @@ def lease_note(lease: Lease | None) -> str:
 
 
 # Hook runners pass the session as JSON on stdin; its cwd is the session folder, which may differ from ours.
-def session_input(stdin: Optional[TextIO]) -> HookInput:
+def session_input(stdin: Optional[TextIO]) -> tuple[Path, dict[str, object]]:
     if stdin is not None and not stdin.isatty():
         try:
-            return HookInput.from_json(stdin.buffer.read().decode("utf-8-sig"))
+            event = json.loads(stdin.buffer.read().decode("utf-8-sig"))
+            if isinstance(event, dict):
+                cwd = event.get("cwd")
+                if cwd is None or isinstance(cwd, str):
+                    folder = Path(cwd) if cwd else Path.cwd()
+                    return (folder if folder.exists() else Path.cwd()), event
         except (ValueError, TypeError):
             pass
-    return HookInput()
+    return Path.cwd(), {}

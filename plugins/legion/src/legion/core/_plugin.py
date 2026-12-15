@@ -51,5 +51,5 @@ def skill_file(folder: Path, name: str) -> Path:
 def tool_file(tool: str, name: str) -> Path:
     folder = packaged_skills().get(tool)
     if folder is None:
-        raise PackagedToolsError(UPDATE_PLUGIN)
+        raise PackagedToolsError(f"Tool {tool!r} is missing from Legion's packaged index. Please run legion update and restart the session.")
     return skill_file(folder, name)

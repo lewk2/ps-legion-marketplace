@@ -18,8 +18,8 @@ from legion.services.accounts._accounts import get_tool
 from legion.services.accounts._launchers import LauncherError
 from legion.services.dispatch._admit import member_environment, selected_account
 from legion.services.dispatch._exchange import CollectError, local_run_base
+from legion.services.foundry import provider_file
 from legion.services.foundry._az import AzAccessToken, check_token
-from legion.services.foundry.copilot import write_provider
 from legion.services.runs._entry import (
     RunContext,
     RunRefusalError,
@@ -114,10 +114,7 @@ def _member_scope(home: Path, directory: Path, account: str) -> Iterator[Callabl
             except (LauncherError, FoundrySignInError) as error:
                 raise ValueError("could not prepare the member") from error
             environment["LEGION_PRIVATE_CHECKOUT"] = "1"
-            if command.provider_file:
-                path, content = command.provider_file
-                write_provider(path, content)
-                scope.callback(path.unlink, missing_ok=True)
+            scope.enter_context(provider_file(command.provider_file))
             words = command.words(launch.args)
             return MemberCommand(agent.tool, _native_command(words[0], words[1:]), environment, eligible=agent.provider is None, zone=None)
 

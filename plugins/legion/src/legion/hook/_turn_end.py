@@ -4,7 +4,6 @@
 import json
 import time
 from collections.abc import Mapping
-from dataclasses import replace
 from pathlib import Path
 
 import psutil
@@ -29,6 +28,7 @@ from legion.core._launch_record import (
     GuardianLaunch,
     read_guardian_launch,
 )
+from legion.core._lease_record import hook_conversation, hook_rules, read_lease
 from legion.core._run import is_member
 from legion.core._settings_io import SettingsError, load_or_empty
 from legion.core._settings_models import DEFAULT_REREAD_HOURS
@@ -39,11 +39,6 @@ from legion.services.installation._update import stale_skills
 from legion.services.repository import _lease
 
 BUDGET_SECONDS = 3.0
-# Claude Code and Codex name their main-agent turn-end event; any other name, or none, allows.
-TURN_END_EVENT = {"claude": "Stop", "codex": "Stop"}
-# subagentStop also says end_turn; it is told apart by its own hook routing and stop_hook_active.
-# Copilot sends no event name: only its agentStop hook runs this command, and a finished turn carries this stop reason.
-COPILOT_TURN_END_REASON = "end_turn"
 
 
 def turn_end(text: str, home: Path, environment: Mapping[str, str]) -> str:
@@ -68,20 +63,20 @@ def _decide(text: str, home: Path, environment: Mapping[str, str], deadline: flo
     launch = read_guardian_launch(home, launch_id)
     if launch is None or stop_raised(home):
         return {}
+    thread_env, _, rule = hook_rules(launch.lease.tool)
+    if not rule or event.get(rule[0]) != rule[1]:
+        return {}
     cwd = event.get("cwd")
     repo = find_repo_root(resolve_directory(Path(cwd if isinstance(cwd, str) and cwd else Path.cwd())))
     # Only the session Legion launched for this repository can act.
     if not same_path(launch.repo, resolve_directory(repo)):
         return {}
     pairing = environment.get(PAIRING, "")
-    if pairing and environment.get(PAIRING_KIND) == "telegram" and not launch.channel and launch.lease.tool == "claude" and event.get("hook_event_name") == TURN_END_EVENT["claude"]:
+    if pairing and environment.get(PAIRING_KIND) == "telegram" and not launch.channel and launch.lease.tool == "claude":
         result = finish_pairing(pairing, home, launch.guardian)
         return {"systemMessage": result} if result else {}
-    session = event.get("session_id")
-    holder = _lease.state(repo, codex_thread=session if isinstance(session, str) else "")
-    if holder.state != "yours" or holder.lease is None:
-        return {}
-    if not _is_turn_end(event, holder.lease.tool):
+    lease = read_lease(repo)
+    if lease is None or not lease.matches_launch(launch.lease) or not lease.matches_conversation(thread_env, hook_conversation(rule, event)):
         return {}
     remaining = deadline - time.monotonic()
     if remaining <= 0:
@@ -90,22 +85,16 @@ def _decide(text: str, home: Path, environment: Mapping[str, str], deadline: flo
     if found.error:
         return {}
     reason = attention_reason(found)
-    if replace(holder.lease, session=None) == launch.lease and time.monotonic() < deadline:
+    if time.monotonic() < deadline:
         try:
             with _lease.guard(repo):
-                if _lease.state(repo, codex_thread=session if isinstance(session, str) else "") == holder:
+                if read_lease(repo) == lease:
                     answer = _pack_answer(home, launch, environment, deadline, reason)
                     if answer:
                         return answer
         except (OSError, RuntimeError, ValueError, _lease.LeaseError):
             pass  # A pack failure still permits an attention reminder within the budget.
     return {"decision": "block", "reason": reason} if reason and time.monotonic() < deadline else {}
-
-
-def _is_turn_end(event: dict[str, object], tool: str) -> bool:
-    if tool == "copilot":
-        return event.get("stopReason") == COPILOT_TURN_END_REASON
-    return event.get("hook_event_name") == TURN_END_EVENT.get(tool)
 
 
 def _reread_hours(home: Path) -> int:

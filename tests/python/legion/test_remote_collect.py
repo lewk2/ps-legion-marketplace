@@ -129,7 +129,7 @@ class Bench:
         assert self.row()["state"] == state
 
     def collect(self, *, abandon: bool = False) -> str:
-        return collect(self.home, ID, abandon=abandon, codex_thread=SESSION)
+        return collect(self.home, ID, abandon=abandon)
 
 
 @pytest.fixture
@@ -139,6 +139,7 @@ def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bench:
     output.mkdir(parents=True)
     write_lease(home / "repo", launchId=HOST_LAUNCH, session=SESSION)
     monkeypatch.setenv(LAUNCH_ID, HOST_LAUNCH)
+    monkeypatch.setenv("CODEX_THREAD_ID", SESSION)
     monkeypatch.delenv("LEGION_ROLE", raising=False)
     assert reserve(
         home,
@@ -361,11 +362,12 @@ def test_a_late_quota_hit_is_a_run_event_and_saves_no_limits(bench: Bench) -> No
     assert not (bench.home / ".legion/temp/limits").exists()
 
 
-def test_collect_checks_the_codex_lease_before_any_ssh(bench: Bench) -> None:
+def test_collect_checks_the_codex_lease_before_any_ssh(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("CODEX_THREAD_ID", "other-thread")
     bench.claim("lost")
     for abandon in (False, True):
         with pytest.raises(_journal.DispatchError, match="collect requires the overseer lease for the repository"):
-            collect(bench.home, ID, abandon=abandon, codex_thread="other-thread")
+            collect(bench.home, ID, abandon=abandon)
     assert bench.workers.calls() == []
 
 

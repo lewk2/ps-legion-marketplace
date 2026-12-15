@@ -37,6 +37,7 @@ from legion.services.dispatch import (
 from legion.services.dispatch._admit import DispatchId
 from legion.services.limits import AccountLimits
 from legion.services.limits.limit_probes import PROBE_SECONDS
+from legion.services.repository import _lease
 from legion.services.status import StatusReport
 from legion.services.status._remember import MemoryReceipt, MemoryScope
 from legion.services.status._takeover import TakeoverBrief, takeover_brief as read_takeover_brief
@@ -69,17 +70,13 @@ async def _run_cli(
     home: Optional[Path],
     cwd: Optional[Path] = None,
     *,
-    codex_thread: str | None = None,
+    overrides: dict[str, str] | None = None,
     budget: float = CALL_BUDGET,
 ) -> bytes:
     deadline = anyio.current_time() + budget
     temp = Path(tempfile.mkdtemp(prefix="legion-mcp-"))
     try:
-        environment = {**os.environ, "TEMP": str(temp), "TMP": str(temp), "TMPDIR": str(temp)}
-        if codex_thread == "":
-            environment.pop("CODEX_THREAD_ID", None)
-        elif codex_thread is not None:
-            environment["CODEX_THREAD_ID"] = codex_thread
+        environment = {**os.environ, "TEMP": str(temp), "TMP": str(temp), "TMPDIR": str(temp), **(overrides or {})}
         return await _run_child(arguments, home, cwd, environment, deadline)
     finally:
         shutil.rmtree(temp, ignore_errors=True)
@@ -132,10 +129,9 @@ async def _start(command: list[str], cwd: Optional[Path], environment: dict[str,
     raise AssertionError("unreachable: the shielded start always returns")  # pyright cannot see that a shield never swallows
 
 
-def _request_thread(ctx: Context) -> str | None:
+def _request_meta(ctx: Context) -> dict[str, object]:
     meta = ctx.request_context.meta
-    thread = (meta.model_extra or {}).get("threadId") if meta is not None else None
-    return thread if isinstance(thread, str) and thread else None
+    return (meta.model_extra or {}) if meta is not None else {}
 
 
 async def _finish_in_thread[T](operation: Callable[[], T]) -> T:
@@ -153,10 +149,8 @@ def _add_takeover_tools(server: FastMCP, home: Path | None) -> None:
     )
     async def takeover_brief(ctx: Context, repo: str | None = None) -> TakeoverBrief:
         _refuse_member("Legion members cannot read a takeover brief.")
-        # A missing request thread must not inherit the server's Codex thread.
-        thread = _request_thread(ctx) or ""
         folder = Path(repo) if repo is not None else Path.cwd()
-        return await _finish_in_thread(lambda: read_takeover_brief(folder, _resolve_home(home), codex_thread=thread))
+        return await _finish_in_thread(lambda: read_takeover_brief(folder, _resolve_home(home), conversation=_request_meta(ctx)))
 
     @server.tool(
         description="Save one durable owner choice or lesson for later sessions. Requires the repository's overseer lease.",
@@ -166,7 +160,8 @@ def _add_takeover_tools(server: FastMCP, home: Path | None) -> None:
         repo_args = ["--repo", repo] if repo is not None else []
         override_args = ["--override"] if override else []
         arguments = ["remember", "--scope", scope, "--json", *repo_args, *override_args, "--", text]
-        report = await _run_cli(arguments, home, codex_thread=_request_thread(ctx) or "")
+        overrides = _lease.request_environment(legion_home(_resolve_home(home)), _request_meta(ctx))
+        report = await _run_cli(arguments, home, overrides=overrides)
         return MemoryReceipt.model_validate_json(report)
 
 
@@ -177,7 +172,6 @@ def _add_dispatch_tools(server: FastMCP, home: Path | None) -> None:
     )
     async def dispatch(request: Request, ctx: Context) -> Receipt:
         dispatch_home = legion_home(home)
-        thread = _request_thread(ctx)
         updates = 0
 
         async def notify(progress: int, message: str) -> None:
@@ -193,15 +187,14 @@ def _add_dispatch_tools(server: FastMCP, home: Path | None) -> None:
         meta = ctx.request_context.meta
         progress = copy_progress if meta is not None and meta.progressToken is not None else None
         # Keep admission running if the caller cancels after the worker starts.
-        return await _finish_in_thread(lambda: start(dispatch_home, request, codex_thread=thread, copy_progress=progress))
+        return await _finish_in_thread(lambda: start(dispatch_home, request, conversation=_request_meta(ctx), copy_progress=progress))
 
     @server.tool(
         description="Close a finished dispatch and show its account limits. Requires the repository's overseer lease. The journal keeps the closed run.",
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True),
     )
     async def dispatch_close(id: DispatchId, ctx: Context) -> str:
-        thread = _request_thread(ctx)
-        return await _finish_in_thread(lambda: close_dispatch(legion_home(home), id, codex_thread=thread))
+        return await _finish_in_thread(lambda: close_dispatch(legion_home(home), id, conversation=_request_meta(ctx)))
 
     @server.tool(
         description="Read the latest output from a remote member, with a count of skipped bytes.",
@@ -270,9 +263,8 @@ def build(home: Optional[Path] = None) -> FastMCP:
         ctx: Context,
     ) -> dict[str, object]:
         root = Path(repo) if repo is not None else Path.cwd()
-        codex_thread = _request_thread(ctx)
         try:
-            return await anyio.to_thread.run_sync(lambda: write_strategy(root, group, action, item, why, target, intent=intent, codex_thread=codex_thread))
+            return await anyio.to_thread.run_sync(lambda: write_strategy(root, group, action, item, why, target, intent=intent, conversation=_request_meta(ctx)))
         except StrategyError as error:
             raise ValueError(str(error)) from None
 

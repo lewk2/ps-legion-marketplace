@@ -16,7 +16,7 @@ from click.testing import CliRunner
 from container_fakes import Containers
 from test_contained import CONTAINED_WAIT, configure_guest
 from test_contained import containers as containers_fixture
-from test_dispatch import SESSION, DispatchBench, git
+from test_dispatch import DispatchBench, git
 from test_dispatch import dispatch as dispatch_fixture
 from test_remote_dispatch import ACCOUNT, Bench
 from test_remote_dispatch import bench as ssh_bench_fixture
@@ -117,7 +117,7 @@ class Placement:
         return Waited(result.exit_code, result.output)
 
     def collect(self, *, abandon: bool = False) -> str:
-        return collect(self.home, ID, abandon=abandon, codex_thread=SESSION)
+        return collect(self.home, ID, abandon=abandon)
 
     def collect_when_sealed(self) -> str:
         def collect() -> str:
@@ -142,7 +142,7 @@ class Placement:
         assert _journal.reserved_outputs(self.home) == set()
         assert _journal.unsettled(self.home) == []
         assert not git(self.worktree, "status", "--porcelain", "--untracked-files=all")
-        close_result, limits = close_dispatch(self.home, ID, codex_thread=SESSION).splitlines()
+        close_result, limits = close_dispatch(self.home, ID).splitlines()
         assert close_result == f"closed: dispatch {ID}"
         assert limits.strip()
         # The target and outputs are free in practice: after the owner clears the old results, another public dispatch on them is admitted, stages and ends on its own.
@@ -159,7 +159,7 @@ class Placement:
         assert _journal.worktree_conflict(self.home, row["worktree_key"]) is not None
         assert _journal.reserved_outputs(self.home)
         with pytest.raises(DispatchError, match=f"legion collect {ID}"):
-            close_dispatch(self.home, ID, codex_thread=SESSION)
+            close_dispatch(self.home, ID)
 
 
 class Standard(Placement):
@@ -237,7 +237,7 @@ class Ssh(Placement):
             worktree=self.worktree,
             attachments=[attachment],
         )
-        start(self.home, request, codex_thread=SESSION)
+        start(self.home, request)
 
     def member_running(self) -> None:
         self.bench.wait_for(self.run_folder() / "progress.log", "member output")

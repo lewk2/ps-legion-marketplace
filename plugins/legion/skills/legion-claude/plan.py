@@ -1,18 +1,92 @@
 """
-Dispatch plan for Legion: reads the request JSON on stdin, prints the {args, stdin, fallback} plan.
+Reads the dispatch request on stdin and prints the plan, including the session on resume.
 
 Standard library only. It never starts the tool and never sees credentials.
 """
 
 import json
+import re
 import sys
+from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
+from uuid import uuid4
 
 if TYPE_CHECKING:
-    from legion.core._settings_models import ToolDescriptor
+    from legion.core._settings_models import Provider, ToolDescriptor
+    from legion.services.foundry import FoundryRecipe
 
 TEXT_FIELDS = ("brief", "report", "worktree")
+INTERACTIVE_MODES = ("--resume", "-r", "--continue", "-c")
+NONINTERACTIVE_MODES = {"--help", "-h", "--version", "-V", "--print", "-p"}
+FOUNDRY_ERROR = "settings.json is not valid JSON; fix or remove it"
+SESSION_ID = re.compile(r'(?:session|thread)[ _-]?id\W{1,4}([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})(?=$|[\s",}])', re.IGNORECASE)
+
+
+def installed_manifests(folder: Path, cache: Path | None, plugin_id: str, manifest: Path) -> tuple[Path, list[Path]] | None:
+    if cache is None:
+        return None
+    try:
+        records = json.loads((folder / "plugins/installed_plugins.json").read_text(encoding="utf-8-sig"))["plugins"][plugin_id]
+        files = [Path(row["installPath"]) / manifest for row in records if row.get("scope", "user") == "user"]
+        return (cache, files) if files else None
+    except (OSError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+
+
+def reported_session_id(text: str) -> str | None:
+    ids = SESSION_ID.findall(text)
+    return ids[-1].lower() if ids else None
+
+
+def overseer_session(saved: str, folder: Path, _tool: "ToolDescriptor") -> tuple[str, list[str]]:
+    projects = folder / "projects"
+    if saved and not saved.startswith("-") and not any(char in saved for char in "/\\:") and projects.is_dir() and any((project / f"{saved}.jsonl").is_file() for project in projects.iterdir()):
+        return saved, ["--resume", saved]
+    session = str(uuid4())
+    return session, ["--session-id", session]
+
+
+def foundry_settings(provider: "Provider", text: str | None, _az_command: Callable[[], Path], _resource: str) -> str:
+    try:
+        settings = json.loads(text) if text is not None else {}
+        if not isinstance(settings, dict):
+            raise TypeError
+    except (ValueError, TypeError):
+        raise ValueError(FOUNDRY_ERROR) from None
+    settings["modelPicker"] = {"replaceBuiltInOptions": True, "options": [{"model": item.name, "label": item.name} for item in provider.deployments]}
+    return json.dumps(settings, ensure_ascii=False, indent=2) + "\n"
+
+
+def foundry_environment(provider: "Provider", aliases: list[str]) -> tuple[dict[str, str], list[str]]:
+    variables = {
+        "CLAUDE_CODE_USE_FOUNDRY": "1",
+        "ANTHROPIC_FOUNDRY_BASE_URL": provider.endpoint + "/anthropic",
+        "ANTHROPIC_MODEL": provider.default,
+    }
+    variables.update({f"ANTHROPIC_DEFAULT_{item.alias.upper()}_MODEL": item.name for item in provider.deployments if item.alias})
+    clear = [
+        "ANTHROPIC_FOUNDRY_RESOURCE",
+        "ANTHROPIC_FOUNDRY_API_KEY",
+        "ANTHROPIC_FOUNDRY_AUTH_TOKEN",
+        "ANTHROPIC_SMALL_FAST_MODEL",
+        "CLAUDE_CODE_USE_BEDROCK",
+        "CLAUDE_CODE_USE_VERTEX",
+        "CLAUDE_CODE_USE_ANTHROPIC_AWS",
+        "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+        "CLAUDE_CODE_USE_MANTLE",
+        "CLAUDE_CODE_USE_GATEWAY",
+        *(f"ANTHROPIC_DEFAULT_{alias.upper()}_MODEL" for alias in aliases),
+    ]
+    return variables, clear
+
+
+FOUNDRY: "FoundryRecipe" = {
+    "config_file": "settings.json",
+    "config_error": FOUNDRY_ERROR,
+    "render_config": foundry_settings,
+    "environment": foundry_environment,
+}
 
 
 def describe_profile(file: Path, contents: str | None, tool: "ToolDescriptor") -> tuple[bytes | None, list[str], list[str]]:
@@ -92,7 +166,7 @@ def plan(request: dict) -> dict:
         "--verbose",
         *resume,
     ]
-    return {"args": args, "stdin": "brief", "fallback": request["report"] + ".stdout.md"}
+    return {"args": args, "stdin": "brief", "fallback": request["report"] + ".stdout.md", **({"session": request["resume"]} if resume else {})}
 
 
 if __name__ == "__main__":

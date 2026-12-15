@@ -18,9 +18,8 @@ from legion.core._settings_models import Agent, ChannelDescriptor, ToolDescripto
 from legion.core._validate import load_descriptors
 from legion.services.accounts._accounts import get_tool
 from legion.services.accounts._launchers import LauncherError, command_prefix, target
-from legion.services.foundry import recipe
+from legion.services.foundry import ProviderFile, launch
 from legion.services.foundry._az import AzAccessToken, check_token
-from legion.services.foundry._types import ProviderFile
 
 
 def _empty_directory(folder: Path, home: Path, *, mode: int = 0o777) -> None:
@@ -41,7 +40,7 @@ class AccountCommand:
     set_env: dict[str, str]
     tool: ToolDescriptor
     clear_env: list[str] = field(default_factory=list[str])
-    provider_file: Optional[tuple[Path, ProviderFile]] = None
+    provider_file: ProviderFile | None = None
     notice: Optional[str] = None
     home: Path | None = None
 
@@ -90,5 +89,5 @@ def account_command(agent: Agent, home: Path, *, channels: Mapping[str, Path] | 
     if agent.provider is None:
         folder = full_path(home_path(agent.config_dir, home))
         return AccountCommand(program, prefix, {tool.config_env: str(folder), **environment}, tool, clear, home=home)
-    launch = recipe(agent).launch(agent, home, token_check())
-    return AccountCommand(program, prefix, launch.set | environment, tool, [*clear, *launch.clear], launch.provider_file, launch.notice, home)
+    variables, removed, file, notice = launch(agent, home, tool, token_check)
+    return AccountCommand(program, prefix, variables | environment, tool, [*clear, *removed], file, notice, home)
