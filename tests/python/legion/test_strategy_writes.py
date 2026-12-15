@@ -27,9 +27,10 @@ from strategy_fixtures import (
     write_scaffold,
 )
 
-from legion.core._run import run_command
+from legion.core._run import RunResult, run_command
 from legion.core._strategy_models import TITLE_LIMIT
 from legion.mcp.server import build
+from legion.services.repository import _repository
 from legion.services.strategy import (
     StrategyError,
     Target,
@@ -245,6 +246,29 @@ def test_codex_mcp_write_without_thread_metadata(shared_repo: Path, monkeypatch:
         mcp_refuse(repo, "backlog_write", "lease belongs to another session: codex owner. Stop overseer work.", **arguments)
     else:
         assert mcp_write(repo, "backlog_write", **arguments)["item"]["title"] == "Follow up"
+
+
+def test_strategy_mcp_falls_back_to_shell_conversation(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    repo = plain_repo(tmp_path)
+
+    def git_read(command: str, arguments: list[str], **_options: object) -> RunResult:
+        assert command == "git"
+        assert "rev-parse" in arguments or "ls-files" in arguments
+        return RunResult(exit_code=0, output=f"{repo}\n" if "rev-parse" in arguments else "", error="", timed_out=False)
+
+    monkeypatch.setattr(_repository.shutil, "which", lambda name: name if name == "git" else None)
+    monkeypatch.setattr(_repository, "run_command", git_read)
+    write_lease(repo, launchId="a" * 32, session="holder-thread")
+    monkeypatch.setenv("LEGION_LAUNCH_ID", "a" * 32)
+    arguments = {"action": "reorder", "target": {"kind": "goal", "order": [GOAL]}}
+    assert mcp_write(repo, "goals_write", **arguments)["skip"] == "already done"
+    monkeypatch.setenv("CODEX_THREAD_ID", "holder-thread")
+    assert mcp_write(repo, "goals_write", **arguments)["skip"] == "already done"
+    failed, result = call(repo, "goals_write", arguments, meta={"threadId": "other-thread"})
+    assert failed
+    assert "lease belongs to another session" in result
+    monkeypatch.setenv("CODEX_THREAD_ID", "other-thread")
+    mcp_refuse(repo, "goals_write", "lease belongs to another session", **arguments)
 
 
 @pytest.mark.integration

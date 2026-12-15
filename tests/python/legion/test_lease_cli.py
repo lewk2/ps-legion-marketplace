@@ -5,7 +5,7 @@ from pathlib import Path
 import pytest
 
 from cli_runner import run
-from lease_fakes import register_launch
+from lease_fakes import register_launch, write_lease
 from legion.services.repository import _lease
 from legion.services.repository._lease import lease_path
 
@@ -35,6 +35,18 @@ def test_other_launch_with_same_codex_thread_cannot_release(tmp_path: Path, monk
     assert run(["lease", "release", *repo]) == 1
     assert "another session" in capsys.readouterr().err
     assert lease_file(tmp_path)["launchId"] == launch
+
+
+def test_unlisted_tool_cannot_claim_its_lease(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    launch = register_launch(tmp_path, "unlisted-tool")
+    monkeypatch.setenv("LEGION_HOME", str(tmp_path))
+    monkeypatch.setenv("LEGION_LAUNCH_ID", launch)
+    path = write_lease(tmp_path, tool="unlisted-tool", launchId=launch)
+    for command in ("status", "release"):
+        assert run(["lease", command, "--repo", str(tmp_path)]) == 1
+        assert "unlisted-tool" in (message := capsys.readouterr().err)
+        assert "run legion update" in message
+    assert path.is_file()
 
 
 @pytest.fixture

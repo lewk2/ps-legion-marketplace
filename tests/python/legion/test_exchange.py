@@ -60,6 +60,7 @@ def test_collect_removes_a_local_run_with_read_only_hardlinks(tmp_path: Path, mo
     id, token, session = "task-1", "a" * 32, "13131313-1313-1313-1313-131313131313"
     write_lease(tmp_path / "repo", launchId="b" * 32, session=session)
     monkeypatch.setenv(LAUNCH_ID, "b" * 32)
+    monkeypatch.setenv("CODEX_THREAD_ID", session)
     output = tmp_path / "wt/.legion/temp"
     output.mkdir(parents=True)
     assert reserve(tmp_path, id, launch={"worker": "local", "run_token": token, "remote": "pending"}, streams=_exchange.stream_destinations(str(output / "report.md.log")))
@@ -81,7 +82,7 @@ def test_collect_removes_a_local_run_with_read_only_hardlinks(tmp_path: Path, mo
         original.chmod(stat.S_IREAD)
         report.chmod(stat.S_IREAD)
         result.chmod(stat.S_IREAD)
-        assert collect(tmp_path, id, codex_thread=session) == f"collected: dispatch {id}"
+        assert collect(tmp_path, id) == f"collected: dispatch {id}"
         assert (output / "report.md").read_bytes() == content
         assert not run.exists()
         if outside:

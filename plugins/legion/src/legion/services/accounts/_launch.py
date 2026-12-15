@@ -7,7 +7,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable, Mapping
-from contextlib import nullcontext, suppress
+from contextlib import ExitStack, nullcontext, suppress
 from dataclasses import dataclass
 from itertools import takewhile
 from pathlib import Path
@@ -17,7 +17,6 @@ from uuid import uuid4
 import psutil
 
 from legion.core import _process, _settings_io, _stop_event
-from legion.core._home import full_path
 from legion.core._launch_record import LAUNCH_ID, launch_path, publish_launch
 from legion.core._line_stream import LineStream
 from legion.core._run import (
@@ -25,12 +24,12 @@ from legion.core._run import (
     is_member,
 )
 from legion.core._settings_models import Agent
-from legion.core._session_id import reported_session_id, valid_session_id
-from legion.core._skill_limits import OutputReader, load_output_stream
+from legion.core._session_id import valid_session_id
+from legion.core._skill_limits import OutputReader, load_output_stream, load_skill
 from legion.services.accounts._account_command import account_command
 from legion.services.accounts._launchers import LauncherError
+from legion.services.foundry import provider_file
 from legion.services.foundry._az import AzAccessToken, check_token
-from legion.services.foundry.copilot import write_provider
 
 
 # True when this process is in the terminal's foreground group: a Ctrl+C typed there reached the account's program too.
@@ -56,14 +55,14 @@ class LaunchResult:
 
 
 # Copies what the account's program prints to ours unchanged, and keeps the first session id it printed.
-def _copy(stream: IO[bytes], sink: IO[bytes], session: list[str], stdout_reader: OutputReader | None) -> None:
+def _copy(stream: IO[bytes], sink: IO[bytes], session: list[str], stdout_reader: OutputReader | None, reported_session_id: Callable[[str], str | None] | None) -> None:
     if stdout_reader is not None:
         LineStream(stream, lambda line: stdout_reader.read((line,), sink)).copy(final=True)
         return
     for line in stream:
         sink.write(line)
         sink.flush()
-        if not session and (session_id := reported_session_id(line.decode("utf-8", errors="replace"))):
+        if reported_session_id and not session and (session_id := reported_session_id(line.decode("utf-8", errors="replace"))):
             session.append(session_id)
 
 
@@ -103,39 +102,26 @@ def _wait(child: "subprocess.Popen[bytes]") -> int:
 
 def _launch_settings(tool: str, arguments: list[str], child_env: dict[str, str], home: Path, *, overseer: bool, member: bool, launch_id: str) -> tuple[list[str], Path | None]:
     child_env.pop(LAUNCH_ID, None)
+    if member:
+        return arguments, None
+    plan = load_skill(tool, "plan.py", "INTERACTIVE_MODES", "NONINTERACTIVE_MODES")
     mode = arguments[0].partition("=")[0] if arguments else ""
-    interactive_modes = {
-        "claude": ("--resume", "-r", "--continue", "-c"),
-        "codex": ("resume", "--"),
-        "copilot": ("--resume", "--continue", "-i", "--interactive"),
-    }[tool]
-    noninteractive = {"--help", "-h", "--version", "-V"}
-    noninteractive.update(("app-server", "mcp-server", "exec", "review") if tool == "codex" else ("--print", "-p"))
     options = takewhile(lambda word: word != "--", arguments)
-    if member or not (overseer or not mode or mode in interactive_modes) or noninteractive.intersection(options):
+    if not (overseer or not mode or mode in plan.INTERACTIVE_MODES) or plan.NONINTERACTIVE_MODES.intersection(options):
         return arguments, None
     child_env[LAUNCH_ID] = launch_id or uuid4().hex
-    if tool == "codex":
-        # The app server may have been started by a different client.
-        child_env["LEGION_HOME"] = str(full_path(home))
-        # The shell policy does not apply to MCP. The per-launch config takes precedence over the plugin declaration.
-        overrides = {
-            **{f"shell_environment_policy.set.{name}": child_env[name] for name in (LAUNCH_ID, "LEGION_HOME")},
-            "mcp_servers.legion.command": "legion",
-            "mcp_servers.legion.args": ["mcp"],
-            **{f"mcp_servers.legion.env.{name}": child_env[name] for name in (LAUNCH_ID, "LEGION_HOME")},
-        }
-        settings = [word for key, value in overrides.items() for word in ("-c", f"{key}={json.dumps(value, ensure_ascii=False)}")]
-        arguments = [*settings, *arguments]
+    if templates := getattr(plan, "LAUNCH_OVERRIDES", ()):
+        values = {name: json.dumps(child_env[name], ensure_ascii=False) for name in (LAUNCH_ID, "LEGION_HOME")}
+        arguments = [*(template.format_map(values) for template in templates), *arguments]
     return arguments, launch_path(home, child_env[LAUNCH_ID])
 
 
-def _finish_session(child: "subprocess.Popen[bytes]", stdout_reader: OutputReader | None, *, private: bool) -> tuple[int, str | None]:
+def _finish_session(child: "subprocess.Popen[bytes]", stdout_reader: OutputReader | None, reported_session_id: Callable[[str], str | None] | None, *, private: bool) -> tuple[int, str | None]:
     session: list[str] = []
     readers: list[threading.Thread] = []
     for stream, sink in ((child.stdout, sys.stdout), (child.stderr, sys.stderr)):
         if stream is not None:
-            reader = threading.Thread(target=_copy, args=(stream, sink.buffer, session, stdout_reader if sink is sys.stdout else None), daemon=True)
+            reader = threading.Thread(target=_copy, args=(stream, sink.buffer, session, stdout_reader if sink is sys.stdout else None, reported_session_id), daemon=True)
             reader.start()
             readers.append(reader)
     code = _wait(child)
@@ -148,7 +134,9 @@ def _finish_session(child: "subprocess.Popen[bytes]", stdout_reader: OutputReade
             sys.stdout.buffer.write((result if result.endswith("\n") else result + "\n").encode("utf-8"))
             sys.stdout.buffer.flush()
         reported = stdout_reader.session_id
-        session_id = reported if reported and (not private or valid_session_id(reported)) else None
+        session_id = reported
+    if private and session_id and not valid_session_id(session_id):
+        session_id = None
     if session_id:
         print(f"legion: session id {session_id}", file=sys.stderr, flush=True)
     return code, session_id
@@ -196,7 +184,7 @@ def run_account_result(
     registration = (agent.tool, agent.id, "member") if member else (agent.tool, agent.id)
     reader = load_output_stream(agent.tool) if member else None
     stdout_reader = reader.for_arguments(arguments) if reader else None
-    path = command.provider_file[0] if command.provider_file else None
+    reported_session_id = getattr(load_skill(agent.tool, "plan.py"), "reported_session_id", None)
     ready = threading.Event()
     identity: psutil.Process | None = None
     stop_lock = threading.Lock()
@@ -223,10 +211,9 @@ def run_account_result(
 
     tracking = nullcontext() if guardian else _stop_event.registered(home, account=registration, launch_id="" if member else launch_id)
     try:
-        with tracking, _stop_event.watching(home, stop_after_start, wait_for_stop=True):
+        with tracking, _stop_event.watching(home, stop_after_start, wait_for_stop=True), ExitStack() as scope:
             try:
-                if command.provider_file:
-                    write_provider(*command.provider_file)
+                scope.enter_context(provider_file(command.provider_file))
                 if command.notice:
                     print(command.notice, flush=True)
                 words = command.words(arguments)
@@ -247,10 +234,8 @@ def run_account_result(
                     identity = psutil.Process(child.pid)
             finally:
                 ready.set()
-            code, session_id = _finish_session(child, stdout_reader, private=child_env.get("LEGION_PRIVATE_CHECKOUT") == "1")
+            code, session_id = _finish_session(child, stdout_reader, reported_session_id, private=child_env.get("LEGION_PRIVATE_CHECKOUT") == "1")
         return LaunchResult(code, session_id, stop_reason)
     finally:
         if launch is not None and not guardian:
             launch.unlink(missing_ok=True)
-        if path is not None:
-            path.unlink(missing_ok=True)

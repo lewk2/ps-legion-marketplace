@@ -11,8 +11,10 @@
   "identityEnvironment": {"prefixes": ["SAMPLE_LOGIN_"], "configVariable": "SAMPLE_LOGIN_DIR", "directory": "sample-login"},
   "plugin": {
     "installedRoot": "extensions",
-    "marketplaceListing": {"format": "json", "nameField": "name", "collectionField": "marketplaces"},
-    "listing": {"format": "json", "idField": "name", "enabledField": "active", "collectionField": "extensions"},
+    "manifestPath": "metadata/extension.json",
+    "rootEnv": "SAMPLE_EXTENSION_ROOT",
+    "marketplaceListing": {"format": "json", "nameField": "name", "collectionField": "workspace.marketplaces"},
+    "listing": {"format": "json", "idField": "name", "enabledField": "active", "collectionField": "workspace.extensions"},
     "list": ["extension", "show", "--json"],
     "install": ["extension", "get", "legion"],
     "uninstall": ["extension", "drop", "legion"],
@@ -23,7 +25,12 @@
     "marketplaceList": ["source", "show", "--json"],
     "marketplaceUpdate": ["source", "refresh", "ps-legion-marketplace"]
   },
-  "hooks": {"hint": "Set up the Sample Studio startup hook."},
+  "hooks": {
+    "hint": "Set up the Sample Studio startup hook.",
+    "threadEnv": "SAMPLE_ROOM",
+    "threadMeta": "roomKey",
+    "turnEnd": ["hook_event_name", "workspaceOpened", "room"]
+  },
   "install": {
     "check": ["sample-cli", "--version"],
     "hint": "Use the offline sample fixture",

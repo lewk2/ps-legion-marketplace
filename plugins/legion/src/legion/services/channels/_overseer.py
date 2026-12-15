@@ -46,6 +46,7 @@ from legion.core._settings_models import (
     PersonalisationSettings,
     resolve_worker,
 )
+from legion.core._skill_limits import load_skill
 from legion.services.accounts import _launchers
 from legion.services.accounts._accounts import get_tool
 from legion.services.accounts._launch import run_account
@@ -60,7 +61,6 @@ from legion.services.repository import _lease, _repository
 WINDOWS = sys.platform == "win32"
 SETUP_QUESTION = "This repository is not set up. Set it up (private)? [Y/n]"
 PARENT_VARIABLES = {"NO_COLOR", "TERM", "LEGION_ROLE", "LEGION_TASK"}
-CONVERSATION_ID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 CHANNEL_CHANGED = "channel settings changed since this launch was prepared; run legion again"
 
 
@@ -179,42 +179,24 @@ def _default_channel(settings: PersonalisationSettings, agent: Agent, guardian: 
     return tuple(channel.id for channel in settings.channels if channel.guardian == guardian and agent.tool in _channel._descriptor(channel.kind).launch)
 
 
-def _session(saved_session: str, agent: Agent, home: Path) -> tuple[str, bool]:
-    if agent.tool in ("codex", "copilot") and CONVERSATION_ID.fullmatch(saved_session):
-        return saved_session, True
-    if agent.tool != "claude":
-        return "", False
-    projects = _home.home_path(agent.config_dir, home) / "projects"
-    # Compare names rather than interpolating the session into a wildcard pattern.
-    if saved_session and projects.is_dir() and any((folder / f"{saved_session}.jsonl").is_file() for folder in projects.iterdir()):
-        return saved_session, True
-    return str(uuid.uuid4()), False
-
-
-def _resume_arguments(tool: str, session: str) -> list[str]:
-    if tool == "claude":
-        return ["--resume", session]
-    if tool == "copilot":
-        return [f"--resume={session}"]
-    return ["resume", session]
-
-
 def _launch(
     settings: PersonalisationSettings,
     agent: Agent,
     channels: tuple[str, ...],
     arguments: tuple[str, ...],
-    session: str,
-    resume: bool,
+    saved_session: str,
     home: Path,
     *,
     repo: Path,
     guardian: str,
     pairing: tuple[str, str] | None = None,
-) -> Launch:
+) -> tuple[Launch, str, bool]:
     tool = get_tool(agent.tool)
+    session_plan = getattr(load_skill(agent.tool, "plan.py"), "overseer_session", None)
+    session, session_args = session_plan(saved_session, _home.home_path(agent.config_dir, home), tool) if session_plan else ("", [])
+    resume = bool(session_args and saved_session and session == saved_session)
     full_home = str(_home.full_path(home))
-    launch = Launch(account=agent.id, tool=agent.tool, home=full_home, arguments=[], guardian=guardian, environment={"LEGION_HOME": full_home}, pairing=pairing)
+    launch = Launch(account=agent.id, tool=agent.tool, home=full_home, arguments=session_args, guardian=guardian, environment={"LEGION_HOME": full_home}, pairing=pairing)
     channel_args: list[str] = []
     if channels and agent.provider is not None:
         raise OverseerError(f"account '{agent.id}' runs through Foundry: channels are not available on third-party providers")
@@ -227,10 +209,6 @@ def _launch(
         channel_args.extend(descriptor.launch[agent.tool])
     if pairing is not None:
         channel_args.extend(_channel._descriptor(pairing[0]).launch["claude"])
-    if resume:
-        launch.arguments.extend(_resume_arguments(agent.tool, session))
-    elif agent.tool == "claude" and session:
-        launch.arguments.extend(["--session-id", session])
     name_args = tool.overseer_name_args
     if name_args is not None and (not resume or name_args.on_resume):
         name = f"{guardian} · {repo.name}" if guardian else repo.name
@@ -239,7 +217,7 @@ def _launch(
     if agent.tool == "claude" and "--channels" in launch.arguments:
         launch.arguments.append("--")
     launch.arguments.append("continue as the overseer")
-    return launch
+    return launch, "" if tool.hooks.thread_env else session, resume
 
 
 def _token_path(folder: Path, state: ChannelState, home: Path) -> Path:
@@ -559,20 +537,6 @@ def _create_pairing_folder(kind: str, token: Path, pairing_command: str) -> None
         click.echo(step.format(token_path=token, command=pairing_command))
 
 
-def _save_codex_thread(repo: Path, home: Path, launch: Launch) -> None:
-    saved = load_last(repo, home)
-    if saved is None or saved.launch_id != launch.launch_id:
-        return
-    lease = _lease.state(repo).lease
-    thread = ""
-    if lease is not None and lease.launch_id == launch.launch_id:
-        thread = lease.session or ""
-    if not CONVERSATION_ID.fullmatch(thread):
-        thread = ""
-    if saved.session != thread:
-        save_last(repo, home, saved.model_copy(update={"session": thread}), only_if_current=True)
-
-
 def _launch_command(repo: Path, serialized: str) -> list[str]:
     payload = base64.urlsafe_b64encode(serialized.encode("utf-8")).decode("ascii")
     return [sys.executable, "-m", "legion.services.channels._overseer", str(repo), payload]
@@ -633,10 +597,7 @@ def start_launch(repo: Path, launch: Launch, *, in_place: bool = False, pairing_
                 _create_pairing_folder(kind, token, pairing_command)
                 return 0
             registration.enter_context(_stop_event.registered(home, account=(agent.tool, agent.id), launch_id=launch.launch_id, guardian=guardian, repo=repo_key(repo)))
-            receipt = launch_path(home, launch.launch_id)
             channel_kind, channel = next(iter(launch.channels.items()), ("", ""))
-            publish_launch(receipt, agent.tool, agent.id, guardian=guardian, repo=repo, channel=channel, channel_kind=channel_kind)
-            registration.callback(receipt.unlink, missing_ok=True)
         context = GuardianLaunch(Lease(agent.tool, agent.id, launch.launch_id), guardian, _home.resolve_directory(repo), channel, channel_kind)
         _announce_context_size(home, context, launch.pairing)
         if launch.saved is not None:
@@ -644,11 +605,16 @@ def start_launch(repo: Path, launch: Launch, *, in_place: bool = False, pairing_
         with ExitStack() as receivers:
 
             def prepare_session(environment: dict[str, str]) -> None:
+                if not (launch_id := environment.get(LAUNCH_ID)):
+                    return
+                receipt = launch_path(home, launch_id)
+                publish_launch(receipt, agent.tool, agent.id, guardian=guardian, repo=repo, channel=channel, channel_kind=channel_kind)
+                registration.callback(receipt.unlink, missing_ok=True)
                 if launch.pairing is not None:
-                    kind, channel = launch.pairing
+                    kind, pairing_channel = launch.pairing
                     environment[PAIRING_KIND] = kind
-                    environment[PAIRING] = channel
-                    click.echo(f"starting pairing for channel {channel} on {launch.account}")
+                    environment[PAIRING] = pairing_channel
+                    click.echo(f"starting pairing for channel {pairing_channel} on {launch.account}")
                 else:
                     _refresh_telegram_menu(launch.channels.get("telegram"), home)
                 _start_receivers(launch, repo, home, settings, folders, environment, receivers)
@@ -664,10 +630,12 @@ def start_launch(repo: Path, launch: Launch, *, in_place: bool = False, pairing_
                 channels=folders,
                 before_start=prepare_session,
             )
-        if agent.tool == "codex":
-            _save_codex_thread(repo, home, launch)
-        elif code and launch.saved is not None and not _stop_event.stop_raised(home):
-            save_last(repo, home, launch.saved.model_copy(update={"session": ""}), only_if_current=True)
+        if (saved := launch.saved) is not None:
+            records_conversation = bool(get_tool(agent.tool).hooks.thread_env)
+            lease = _lease.state(repo).lease if records_conversation else None
+            session = (lease.session or "") if lease and lease.matches_launch(context.lease) else ""
+            if saved.session != session and (records_conversation or (code and not _stop_event.stop_raised(home))):
+                save_last(repo, home, saved.model_copy(update={"session": session}), only_if_current=True)
         return code
 
 
@@ -858,8 +826,7 @@ def run(
         _check_pairing_rows(settings, pairing_kind, pair, guardian)
         eligible = settings.model_copy(update={"agents": pairing_agents})
         selected = _select(eligible, account, "claude", (), None, guardian)
-        session, _ = _session("", selected, home)
-        launch = _launch(settings, selected, (), arguments, session, False, home, repo=repo, guardian=guardian, pairing=(pairing_kind, pair))
+        launch, _, _ = _launch(settings, selected, (), arguments, "", home, repo=repo, guardian=guardian, pairing=(pairing_kind, pair))
         launch.assign, launch.profile = assign, profile
         return _start_pairing(repo, home, launch, needs_setup=needs_setup, pairing_command=pairing_command)
     if needs_setup and not interactive():
@@ -906,15 +873,14 @@ def _select_launch(
         saved_session = last.session
     if not no_channel:
         channels = tuple(dict.fromkeys((*channels, *_default_channel(settings, selected, guardian))))
-    session, resume = _session(saved_session, selected, home)
-    launch = _launch(settings, selected, channels, arguments, session, resume, home, repo=repo, guardian=guardian)
+    launch, session, resume = _launch(settings, selected, channels, arguments, saved_session, home, repo=repo, guardian=guardian)
     launch.saved = LastLaunch(
         account=selected.id,
         guardian=guardian,
         launch_id=launch.launch_id,
         channels=list(channels),
         arguments=list(arguments),
-        session="" if selected.tool == "codex" else session,
+        session=session,
     )
     return launch, resume
 

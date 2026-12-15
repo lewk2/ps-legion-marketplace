@@ -12,6 +12,8 @@ The Copilot skill recognizes monthly quota exhaustion and unavailable-model erro
 
 Use `request.resume` only when `legion wait` reports a session ID. Legion retains the ID after successful settlement, including a completed build import. A failure, quota hit, stop or late collection calls for a fresh dispatch. If the session folder is missing, Legion refuses the resume before starting the member and asks for a fresh dispatch.
 
+The interactive launcher also checks the exact saved session folder before reopening an overseer conversation. If the folder is missing, the launcher starts a fresh conversation.
+
 For the Judge, read-only reviews and reviewer follow-ups, dispatch with `request.mode` set to `review` and follow the [frozen review route](../../legion-overseer/references/reviews.md#frozen-review-route). The reviewer may run repository gates there and writes its report under ignored scratch. The brief governs reviewer conduct.
 
 For interactive overseer launches with explicit account/model/argument choices and selected channels, use the [launcher guide](../../legion-personalisation/references/launcher.md), then follow [takeover](../../legion-overseer/references/takeover.md) to take the lease. Install and account login steps stay in [accounts.md](accounts.md).

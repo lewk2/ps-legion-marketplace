@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "copilot", "command": "copilot", "configEnv": "COPILOT_HOME",
   "signinArgs": ["login", "--device-code"], "loginFiles": {"link": "config.json"},
-  "foundry": {"deploymentPrefix": "claude", "aliases": []},
+  "foundry": {"deploymentPrefix": "claude", "aliases": [], "preferredToken": "sol"},
   "overseerArgs": ["-i"],
   "overseerNameArgs": {"arguments": ["--name={name}"]},
   "memberResume": {"directory": "session-state", "argumentPrefix": "--resume="},
@@ -31,7 +31,7 @@
     "list": ["plugin", "list", "--json"],
     "listing": {"format": "json", "idField": "name", "marketplaceField": "marketplace", "enabledField": "enabled"}
   },
-  "hooks": {"hint": ""},
+  "hooks": {"hint": "", "turnEnd": ["stopReason", "end_turn"]},
   "install": {
     "container": true,
     "check": ["copilot", "--version"], "hint": "npm install -g @github/copilot",

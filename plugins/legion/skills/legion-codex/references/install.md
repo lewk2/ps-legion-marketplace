@@ -8,7 +8,7 @@ If winget is unavailable or fails, follow the [method choice](../../legion-overs
 
 Codex CLI supports local and container accounts and SSH accounts on Windows, Linux and macOS.
 
-Legion reads installed plugin state with `codex plugin list --json --marketplace <marketplace>`. It uses `ps-legion-marketplace` for Legion and the pinned marketplace for the knowledge plugin.
+Legion reads installed plugin state with `codex plugin list --json --marketplace <marketplace>`. It uses `ps-legion-marketplace` for Legion and the pinned marketplace for the knowledge plugin. Legion checks the listed marketplace origin and reads its registered ref from `config.toml` when the listing omits it.
 
 ## Platform methods and integrity
 

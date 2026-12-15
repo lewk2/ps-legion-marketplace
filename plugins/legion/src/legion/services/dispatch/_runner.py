@@ -388,11 +388,11 @@ def _abandon(home: Path, id: str, placement: Placement, row: _journal.Row) -> st
     return f"abandoned: dispatch {id}; {placement.cleanup_label} not confirmed"
 
 
-def collect(home: Path, id: str, *, abandon: bool = False, codex_thread: str | None = None) -> str:
+def collect(home: Path, id: str, *, abandon: bool = False, conversation: _lease.Conversation = None) -> str:
     with _exchange.settlement_lock(home, id) as directory:
         repo = _repo(_row(home, id))
         with _lease.guard(repo):
-            _require_lease(repo, codex_thread, "collect")
+            _require_lease(repo, conversation, "collect")
             _journal.reconcile(home, recover_contained=False, dispatch_id=id)
             row = _row(home, id)
         launch = json.loads(row["launch"])
@@ -415,7 +415,7 @@ def collect(home: Path, id: str, *, abandon: bool = False, codex_thread: str | N
                 raise CollectError(f"the outcome of dispatch {id} on {placement.location} cannot be known; legion collect {id} --abandon gives it up.")
 
         with _lease.guard(repo):
-            _require_lease(repo, codex_thread, "collect")
+            _require_lease(repo, conversation, "collect")
             if phase == "pending" and abandon:
                 return _abandon(home, id, placement, row)
             return _settle(home, id, directory, row, placement)

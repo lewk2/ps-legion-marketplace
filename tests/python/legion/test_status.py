@@ -581,18 +581,16 @@ def test_installed_versions_use_descriptor_root_and_semantic_order(tmp_path: Pat
     assert _targets.installed_version(tmp_path, tool) == "0.10.0"
 
 
-@pytest.mark.parametrize("registration", ["directory", "disabled-value", "not-enabled", "remote", "broken", "missing-manifest"])
+@pytest.mark.parametrize("registration", ["directory", "disabled-value", "not-enabled", "remote", "broken", "missing-manifest", "wrong-root"])
 def test_copilot_local_marketplace_takes_precedence(tmp_path: Path, registration: str) -> None:
     tool = next(tool for tool in _validate.load_descriptors(ToolDescriptor, "tool.json") if tool.id == "copilot")
     assert tool.plugin.installed_root is not None
     write(tmp_path / tool.plugin.installed_root / "cached/plugin.json", '{"name":"legion","version":"9.0.0"}')
     marketplace = tmp_path / "local marketplace"
-    write(
-        marketplace / ".claude-plugin/marketplace.json",
-        '{"name":"ps-legion-marketplace","plugins":[{"name":"other","source":{"source":"github","repo":"example/other"}},{"name":"legion","source":"./plugins/legion"}]}',
-    )
+    plugin_path = "other/legion" if registration == "wrong-root" else "plugins/legion"
+    write(marketplace / ".claude-plugin/marketplace.json", json.dumps({"name": "ps-legion-marketplace", "plugins": [{"name": "legion", "source": plugin_path}]}))
     if registration != "missing-manifest":
-        write(marketplace / "plugins/legion/plugin.json", '{"name":"legion","version":"0.7.0"}')
+        write(marketplace / plugin_path / "plugin.json", '{"name":"legion","version":"0.7.0"}')
     enabled = {} if registration == "not-enabled" else {"legion@ps-legion-marketplace": registration != "disabled-value"}
     data = {
         "enabledPlugins": enabled,
@@ -602,7 +600,7 @@ def test_copilot_local_marketplace_takes_precedence(tmp_path: Path, registration
         },
     }
     write(tmp_path / "settings.json", "{" if registration == "broken" else json.dumps(data))
-    expected = None if registration == "missing-manifest" else "0.7.0" if registration in ("directory", "disabled-value") else "9.0.0"
+    expected = None if registration in ("missing-manifest", "wrong-root") else "0.7.0" if registration in ("directory", "disabled-value") else "9.0.0"
     assert _targets.installed_version(tmp_path, tool) == expected
 
 

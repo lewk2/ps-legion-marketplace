@@ -15,7 +15,7 @@ legion account models --id <id> --standard
 
 `--standard` uses discovered deployments. Optional `--deployment` limits it to selected discovered names. Do not combine it with `--alias` or `--default`. Explicit choices still use the commands in the tool's account guide.
 
-The [Claude](../../legion-claude/tool.json), [Codex](../../legion-codex/tool.json) and [Copilot](../../legion-copilot/tool.json) tool descriptors list the Foundry deployment families and permitted aliases. Let Legion apply the automatic selection and default rules. Matching uses separate, case-insensitive tokens split on hyphens, underscores, dots and spaces. Versions compare numeric tokens left to right, using the model when the deployment name has none. Missing trailing numbers count as zero.
+Each tool descriptor lists its deployment family, permitted aliases and preferred deployment token. Legion uses that token to choose the default among deployment matches. Matching uses separate, case-insensitive tokens split on hyphens, underscores, dots and spaces. Versions compare numeric tokens left to right, using the model when the deployment name has none. Missing trailing numbers count as zero. For provider requirements, see the account guide for [Claude](../../legion-claude/references/accounts.md), [Codex](../../legion-codex/references/accounts.md) or [Copilot](../../legion-copilot/references/accounts.md).
 
 A missing match or a tie at the newest version stops before writing files. The message names the unresolved alias and candidates. Ask the owner about that alias only. Keep resolved choices, resolve any further missing aliases, then save the full selection with explicit flags. If discovery failed, resolve discovery first.
 

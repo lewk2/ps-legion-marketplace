@@ -937,7 +937,7 @@ else:
     remote = data["agents"][-1]
     remote.update(worker="container", configDir=str(dispatch.home / "elsewhere"))
     path.write_text(json.dumps(data), encoding="utf-8")
-    collect_run(dispatch.home, "remote", codex_thread=SESSION)
+    collect_run(dispatch.home, "remote")
     assert "remote" not in dict(journal_rows(dispatch))["remote"]
     assert containers.calls() == before
 
@@ -1106,7 +1106,7 @@ def test_attachment_copy_allows_competing_admission(
     (snapshot,) = dispatch.snapshots()
     assert [path.name for path in (snapshot / "inbox").iterdir()] == [winner_source.name]
     assert dispatch.wait("same", CONTAINED_WAIT).returncode == 0
-    assert close_run(dispatch.home, "same", codex_thread=SESSION).splitlines()[0] == "closed: dispatch same"
+    assert close_run(dispatch.home, "same").splitlines()[0] == "closed: dispatch same"
     assert not dispatch.snapshots()
 
 
@@ -1161,7 +1161,7 @@ def test_contained_build_delivers_attachment_snapshot(
     assert dispatch.admit("boxed", account="claude-g", attachments=[note, binary]).warning == receipt.warning
     (snapshot,) = dispatch.snapshots()
     assert list(snapshot.iterdir()) == [snapshot / "inbox"]
-    assert close_run(dispatch.home, "boxed", codex_thread=SESSION).splitlines()[0] == "closed: dispatch boxed"
+    assert close_run(dispatch.home, "boxed").splitlines()[0] == "closed: dispatch boxed"
     assert not snapshot.exists()
 
 
@@ -1184,15 +1184,15 @@ def test_contained_attachment_transfer_failure_is_sanitized_and_discards_the_arc
     assert all(private not in output for private in (str(source), source.name, "private attachment sentinel"))
     assert not (containers.state / "member.json").exists()
     with pytest.raises(CollectError, match="Docker has not confirmed Contained cleanup"):
-        collect_run(dispatch.home, "boxed", codex_thread=SESSION)
+        collect_run(dispatch.home, "boxed")
     assert len(list(containers.state.glob("*.container"))) == 1
     fail_remove.unlink()
-    collect_run(dispatch.home, "boxed", codex_thread=SESSION)
+    collect_run(dispatch.home, "boxed")
     assert not list(containers.state.glob("*.container"))
     assert not list(dispatch.temp.rglob("input.tar"))
     (snapshot,) = dispatch.snapshots()
     assert list(snapshot.iterdir()) == [snapshot / "inbox"]
-    assert close_run(dispatch.home, "boxed", codex_thread=SESSION).splitlines()[0] == "closed: dispatch boxed"
+    assert close_run(dispatch.home, "boxed").splitlines()[0] == "closed: dispatch boxed"
     assert not snapshot.exists()
 
 
@@ -1545,16 +1545,16 @@ def test_contained_retries_removal_of_only_the_recorded_container(dispatch: Disp
     foreign.write_text(json.dumps(record | {"Id": foreign.stem}), encoding="utf-8")
     before = len(containers.calls())
     with pytest.raises(CollectError, match="Docker has not confirmed Contained cleanup"):
-        collect_run(dispatch.home, "boxed", codex_thread=SESSION)
+        collect_run(dispatch.home, "boxed")
     assert dict(journal_rows(dispatch))["boxed"]["container_pending"]
     assert not any(call[3:4] == ["rm"] for call in containers.calls()[before:])
     foreign.unlink()
 
-    assert collect_run(dispatch.home, "boxed", codex_thread=SESSION) == "skip: dispatch boxed (already collected)"
+    assert collect_run(dispatch.home, "boxed") == "skip: dispatch boxed (already collected)"
     assert not original.exists()
     assert "container_pending" not in dict(journal_rows(dispatch))["boxed"]
     assert not any(call[3:4] in (["cp"], ["stop"]) for call in containers.calls()[before:])
-    assert close_run(dispatch.home, "boxed", codex_thread=SESSION).splitlines()[0] == "closed: dispatch boxed"
+    assert close_run(dispatch.home, "boxed").splitlines()[0] == "closed: dispatch boxed"
 
 
 def second_worktree(bench: DispatchBench) -> Path:
@@ -1777,7 +1777,7 @@ def test_contained_codex_review_uses_guest_paths_and_can_resume(
     assert str(refused.value) == "cannot resume empty; use a dispatch with a session on the same account, worker and worktree"
     assert containers.calls() == calls
     for id in ("review", "again", "empty"):
-        close_run(dispatch.home, id, codex_thread=SESSION)
+        close_run(dispatch.home, id)
     assert not dispatch.snapshots()
 
 
@@ -1883,7 +1883,7 @@ def test_contained_stop_failure_prevents_host_collection(dispatch: DispatchBench
     assert git(dispatch.worktree, "log", "-1", "--format=%s") == "initial"
     assert len(list(containers.state.glob("*.container"))) == 1
     (containers.state / "fail-stop").unlink()
-    assert collect_run(dispatch.home, "boxed", codex_thread=SESSION) == "collected: dispatch boxed"
+    assert collect_run(dispatch.home, "boxed") == "collected: dispatch boxed"
     assert (dispatch.temp / "boxed.md").read_text(encoding="utf-8") == "guest report\n"
 
 
@@ -1923,12 +1923,12 @@ def test_contained_collect_recovers_after_host_runner_dies(dispatch: DispatchBen
         wait_for_guest_file(containers.state / "stop-completed")
     if pause == "absent":
         with pytest.raises(CollectError, match="the Contained run has no verified container"):
-            collect_run(dispatch.home, "boxed", codex_thread=SESSION)
+            collect_run(dispatch.home, "boxed")
         assert not (dispatch.temp / "boxed.md").exists()
         assert not spool.exists()
-        assert collect_run(dispatch.home, "boxed", abandon=True, codex_thread=SESSION) == "abandoned: dispatch boxed; Docker cleanup done"
+        assert collect_run(dispatch.home, "boxed", abandon=True) == "abandoned: dispatch boxed; Docker cleanup done"
         return
-    assert collect_run(dispatch.home, "boxed", codex_thread=SESSION) == "collected: dispatch boxed"
+    assert collect_run(dispatch.home, "boxed") == "collected: dispatch boxed"
     assert (dispatch.temp / "boxed.md").read_text(encoding="utf-8") == "guest report\n"
     row = _journal.get(dispatch.home, "boxed")
     assert row is not None
@@ -1986,7 +1986,7 @@ def test_contained_engine_loss_preserves_result_and_recovery(dispatch: DispatchB
     offline.touch()
     try:
         with pytest.raises(CollectError, match="engine is unavailable") as unreachable:
-            collect_run(dispatch.home, "boxed", codex_thread=SESSION)
+            collect_run(dispatch.home, "boxed")
         assert unreachable.value.exit_code == 4
         assert not (dispatch.temp / "boxed.md").exists()
     finally:
@@ -1995,12 +1995,12 @@ def test_contained_engine_loss_preserves_result_and_recovery(dispatch: DispatchB
     replacement.touch()
     try:
         with pytest.raises(CollectError, match="engine has changed"):
-            collect_run(dispatch.home, "boxed", codex_thread=SESSION)
+            collect_run(dispatch.home, "boxed")
         assert not any(call[3:4] == ["cp"] for call in containers.calls())
     finally:
         replacement.unlink()
         (containers.state / "fail-stop").unlink()
-    assert collect_run(dispatch.home, "boxed", codex_thread=SESSION) == "collected: dispatch boxed"
+    assert collect_run(dispatch.home, "boxed") == "collected: dispatch boxed"
     assert sum(call[3:4] == ["cp"] for call in containers.calls()) == 1
 
 
@@ -2137,7 +2137,7 @@ def test_contained_runner_loss_during_up_keeps_the_cleanup_obligation(dispatch: 
         hold.unlink(missing_ok=True)
     wait_for_guest_file(containers.state / "up-created")
     eventually(lambda: list(_home.run_folder(dispatch.home).glob("*/up.json")), "contained startup receipt")
-    assert "abandoned:" in collect_run(dispatch.home, "boxed", abandon=True, codex_thread=SESSION)
+    assert "abandoned:" in collect_run(dispatch.home, "boxed", abandon=True)
 
     def reconciled() -> bool:
         _journal.reconcile(dispatch.home)
@@ -2195,11 +2195,11 @@ def test_contained_update_stops_the_guest_and_requires_daemon_confirmation(dispa
             assert containers.calls() == calls
         assert dispatch.wait("boxed", CONTAINED_WAIT).returncode == 3
         if engine_gone:
-            assert "abandoned:" in collect_run(dispatch.home, "boxed", abandon=True, codex_thread=SESSION)
+            assert "abandoned:" in collect_run(dispatch.home, "boxed", abandon=True)
         else:
             with pytest.raises(CollectError, match="has a result ready"):
-                collect_run(dispatch.home, "boxed", abandon=True, codex_thread=SESSION)
-            assert collect_run(dispatch.home, "boxed", codex_thread=SESSION) == "collected: dispatch boxed"
+                collect_run(dispatch.home, "boxed", abandon=True)
+            assert collect_run(dispatch.home, "boxed") == "collected: dispatch boxed"
             assert dispatch.wait("boxed", CONTAINED_WAIT).returncode == 3
             assert git(dispatch.worktree, "log", "-1", "--format=%s") == "initial"
         _uv_tool.stop_running(dispatch.home, updating=True)

@@ -82,7 +82,8 @@ def add_marketplace(tool: str, operands: list[str], markets: dict[str, str | dic
     location, *ref = operands
     checkout = os.environ.get("FAKE_CLI_MARKETPLACE_CHECKOUT")
     registration = None
-    if checkout and location in ("BlackGad/ps-legion-marketplace#stable", "BlackGad/ps-legion-marketplace#main", "BlackGad/ps-legion-marketplace"):
+    repo = os.environ.get("FAKE_CLI_MARKETPLACE_REPO", "BlackGad/ps-legion-marketplace")
+    if checkout and location in (f"{repo}#stable", f"{repo}#main", repo):
         assert not ref or (tool == "codex" and ref in (["--ref", "stable"], ["--ref", "main"]))
         repo, _, branch = location.partition("#")
         registration = {"repo": repo, "ref": ref[-1] if ref else branch}

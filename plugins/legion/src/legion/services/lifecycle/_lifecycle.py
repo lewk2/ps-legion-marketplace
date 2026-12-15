@@ -670,7 +670,7 @@ def _profile_add_steps(changes: Plan, home: Path, settings: PersonalisationSetti
 
             action = f"Create account folder {folder}" + (f" and record {account} {location}" if existing is None else "") + "."
             prepare = Step(action, account, folder, partial(record_account, prepare_local))
-        changes.steps.extend(_profile_steps(home, agent, entry, origin, [], offer_install=True, needs_plugin=_profile_plugin_copy(home, agent, entry) is None, prepare=prepare))
+        changes.steps.extend(_profile_steps(home, agent, entry, origin, [], offer_install=True, needs_plugin=_profile_plugin_copy(home, agent, entry, origin) is None, prepare=prepare))
         _knowledge_steps(changes, home, catalog.tools, settings, [agent], catalog.wiki, settings.knowledge_enabled, only_changes=True, include_hub=False)
 
     if not changes.steps:
@@ -744,7 +744,7 @@ def _setup_steps(
         if key in seen:
             continue
         seen.add(key)
-        copy = _profile_plugin_copy(home, agent, entry)
+        copy = _profile_plugin_copy(home, agent, entry, source)
         if copy is not None:
             roots.append(copy)
         steps = _profile_steps(home, agent, entry, source, roots, offer_install=entry.id not in missing_tools, needs_plugin=copy is None, notices=changes.notices)
@@ -755,12 +755,12 @@ def _setup_steps(
     return pending_plugin
 
 
-def _profile_plugin_copy(home: Path, agent: Agent, entry: CatalogTool) -> Copy | None:
+def _profile_plugin_copy(home: Path, agent: Agent, entry: CatalogTool, source: _plugins.Source) -> Copy | None:
     command = _targets.account_command(home, entry, agent.command)
     if command is None:
         return None
     try:
-        return _plugins.registered_copy(entry.model_copy(update={"command": command}), _targets.account_folder(home, agent))
+        return _plugins.registered_copy(entry.model_copy(update={"command": command}), _targets.account_folder(home, agent), source=source)
     except ERRORS:
         return None  # The account step reports the listing failure during apply.
 
@@ -818,7 +818,7 @@ def _setup_account(
         for notice in notices:
             say(f"skip: {notice} (already done)")
     entry = entry.model_copy(update={"command": command})
-    copy = _plugins.registered_copy(entry, folder)
+    copy = _plugins.registered_copy(entry, folder, source=source)
     if copy:
         roots.append(copy)
         say(f"skip: legion in {folder} (already done)")

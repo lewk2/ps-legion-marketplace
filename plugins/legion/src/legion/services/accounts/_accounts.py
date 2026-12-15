@@ -26,7 +26,12 @@ from legion.core._settings_models import (
 )
 from legion.core._skill_limits import tool_label
 from legion.core._validate import load_tool_descriptor, settings_issues
-from legion.services.foundry import RECIPES, _discovery, recipe
+from legion.services.foundry import (
+    FoundryRecipe,
+    _discovery,
+    configure,
+    recipe,
+)
 from legion.services.workers import UNENROLLED, WorkerError, _setup
 
 if TYPE_CHECKING:
@@ -296,8 +301,9 @@ def prepare_foundry(
 ) -> list[str] | Callable[[], list[str]]:
     _check_id(account)
     tool = get_tool(tool_id)
-    if tool.foundry is None or tool_id not in RECIPES:
+    if tool.foundry is None:
         raise AccountError(f"tool '{tool_id}' does not support Foundry")
+    foundry = recipe(tool.id)
     endpoint = _discovery.endpoint_url(endpoint)
     before = _settings_io.load_or_empty(home)
     existing = _find(before, account)
@@ -319,17 +325,17 @@ def prepare_foundry(
             folder.mkdir(parents=True, exist_ok=True)
             agent = Agent.model_validate({"id": account, "tool": tool_id, "configDir": str(folder), "provider": provider.model_dump(by_alias=True, exclude_none=True)})
             settings.agents.append(agent)
-            _save_foundry_locked(home, settings, agent)
+            _save_foundry_locked(home, settings, agent, foundry)
         return [f"Start it with 'legion --account {account}'; it signs in to Azure through az when needed."]
 
     return save
 
 
-def _save_foundry_locked(home: Path, settings: PersonalisationSettings, agent: Agent) -> None:
+def _save_foundry_locked(home: Path, settings: PersonalisationSettings, agent: Agent, foundry: FoundryRecipe) -> None:
     issues = settings_issues(settings)
     if issues:
         raise _settings_io.SettingsError("; ".join(issues))
-    recipe(agent).configure(agent, home)
+    configure(agent, home, foundry)
     _settings_io.save_locked(home, settings)
 
 
@@ -341,6 +347,7 @@ def models(home: Path, account: str, names: list[str], default: Optional[str], a
     if agent.provider is None or agent.provider.kind != "foundry":
         raise AccountError(f"account '{account}' is not a Foundry agent")
     tool = get_tool(agent.tool)
+    foundry = recipe(tool.id)
     discovery = _discovery.discover(agent.provider.endpoint, tool)
     if list_only:
         return [_discovery.listing(discovery, agent.provider.deployments).model_dump_json(indent=2)]
@@ -357,7 +364,7 @@ def models(home: Path, account: str, names: list[str], default: Optional[str], a
         if agent.provider == provider:
             return [f"skip: models {account} (no changes)"]
         agent.provider = provider
-        _save_foundry_locked(home, settings, agent)
+        _save_foundry_locked(home, settings, agent, foundry)
     return []
 
 
