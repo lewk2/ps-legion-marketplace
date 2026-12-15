@@ -6,3 +6,5 @@ A self-hosted provider with a base URL and no configured credential sources repo
 A built-in local provider such as `ollama` or `lmstudio` selected by name alone, without a `[model_providers.X]` block, reports unknown quota.
 
 Legion uses the email, plan and workspace account ID from `account/read` to recognize accounts that may share one subscription. When the workspace account ID is unavailable, grouping uses the email and plan.
+
+For a run, the skill reads quota hits and unavailable-model errors from the final nonempty stderr line. Legion reports the reset in UTC when the skill can resolve the emitting process's clock.

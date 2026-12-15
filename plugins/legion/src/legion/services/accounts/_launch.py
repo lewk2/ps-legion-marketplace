@@ -9,7 +9,7 @@ import threading
 from collections.abc import Callable, Mapping
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass
-from itertools import pairwise, takewhile
+from itertools import takewhile
 from pathlib import Path
 from typing import IO, Optional
 from uuid import uuid4
@@ -19,17 +19,18 @@ import psutil
 from legion.core import _process, _settings_io, _stop_event
 from legion.core._home import full_path
 from legion.core._launch_record import LAUNCH_ID, launch_path, publish_launch
+from legion.core._line_stream import LineStream
 from legion.core._run import (
     _cmd_line,
     is_member,
 )
 from legion.core._settings_models import Agent
 from legion.core._session_id import reported_session_id, valid_session_id
+from legion.core._skill_limits import OutputReader, load_output_stream
 from legion.services.accounts._account_command import account_command
 from legion.services.accounts._launchers import LauncherError
 from legion.services.foundry._az import AzAccessToken, check_token
 from legion.services.foundry.copilot import write_provider
-from legion.core._limit_hit import ClaudeStream
 
 
 # True when this process is in the terminal's foreground group: a Ctrl+C typed there reached the account's program too.
@@ -55,30 +56,15 @@ class LaunchResult:
 
 
 # Copies what the account's program prints to ours unchanged, and keeps the first session id it printed.
-def _copy(stream: IO[bytes], sink: IO[bytes], session: list[str]) -> None:
+def _copy(stream: IO[bytes], sink: IO[bytes], session: list[str], stdout_reader: OutputReader | None) -> None:
+    if stdout_reader is not None:
+        LineStream(stream, lambda line: stdout_reader.read((line,), sink)).copy(final=True)
+        return
     for line in stream:
         sink.write(line)
         sink.flush()
         if not session and (session_id := reported_session_id(line.decode("utf-8", errors="replace"))):
             session.append(session_id)
-
-
-# A terminal stays attached to the program itself; a redirected stream passes through legion, which reads the session id from it.
-def _start_readers(
-    child: "subprocess.Popen[bytes]",
-    session: list[str],
-    read_claude: Callable[[IO[bytes], IO[bytes]], None] | None,
-) -> list[threading.Thread]:
-    readers: list[threading.Thread] = []
-    for stream, sink in ((child.stdout, sys.stdout), (child.stderr, sys.stderr)):
-        if stream is not None:
-            if sink is sys.stdout and read_claude is not None:
-                reader = threading.Thread(target=read_claude, args=(stream, sink.buffer), daemon=True)
-            else:
-                reader = threading.Thread(target=_copy, args=(stream, sink.buffer, session), daemon=True)
-            reader.start()
-            readers.append(reader)
-    return readers
 
 
 # The stop event ends the account's process tree by pid.
@@ -144,19 +130,24 @@ def _launch_settings(tool: str, arguments: list[str], child_env: dict[str, str],
     return arguments, launch_path(home, child_env[LAUNCH_ID])
 
 
-def _finish_session(child: "subprocess.Popen[bytes]", claude_stream: ClaudeStream | None, *, private: bool) -> tuple[int, str | None]:
+def _finish_session(child: "subprocess.Popen[bytes]", stdout_reader: OutputReader | None, *, private: bool) -> tuple[int, str | None]:
     session: list[str] = []
-    readers = _start_readers(child, session, claude_stream.read if claude_stream else None)
+    readers: list[threading.Thread] = []
+    for stream, sink in ((child.stdout, sys.stdout), (child.stderr, sys.stderr)):
+        if stream is not None:
+            reader = threading.Thread(target=_copy, args=(stream, sink.buffer, session, stdout_reader if sink is sys.stdout else None), daemon=True)
+            reader.start()
+            readers.append(reader)
     code = _wait(child)
     for reader in readers:
         reader.join(READER_SECONDS)
     session_id = session[0] if session else None
-    if claude_stream:
-        if claude_stream.result:
-            result = claude_stream.result
+    if stdout_reader:
+        if stdout_reader.result:
+            result = stdout_reader.result
             sys.stdout.buffer.write((result if result.endswith("\n") else result + "\n").encode("utf-8"))
             sys.stdout.buffer.flush()
-        reported = claude_stream.session_id
+        reported = stdout_reader.session_id
         session_id = reported if reported and (not private or valid_session_id(reported)) else None
     if session_id:
         print(f"legion: session id {session_id}", file=sys.stderr, flush=True)
@@ -203,8 +194,8 @@ def run_account_result(
     member = is_member(child_env)
     arguments, launch = _launch_settings(agent.tool, arguments, child_env, home, overseer=bool(guardian), member=member, launch_id=launch_id)
     registration = (agent.tool, agent.id, "member") if member else (agent.tool, agent.id)
-    stream_json = "--output-format=stream-json" in arguments or ("--output-format", "stream-json") in pairwise(arguments)
-    claude_stream = ClaudeStream() if member and agent.tool == "claude" and stream_json else None
+    reader = load_output_stream(agent.tool) if member else None
+    stdout_reader = reader.for_arguments(arguments) if reader else None
     path = command.provider_file[0] if command.provider_file else None
     ready = threading.Event()
     identity: psutil.Process | None = None
@@ -241,7 +232,7 @@ def run_account_result(
                 words = command.words(arguments)
                 batch = sys.platform == "win32" and command.program.suffix.lower() in (".cmd", ".bat")
                 line = _cmd_line(words) if batch else words
-                stdout = None if sys.stdout.isatty() and claude_stream is None else subprocess.PIPE
+                stdout = None if sys.stdout.isatty() and stdout_reader is None else subprocess.PIPE
                 stderr = None if sys.stderr.isatty() and not (member and agent.provider is None) else subprocess.PIPE
                 if launch is not None and not guardian:
                     publish_launch(launch, agent.tool, agent.id, guardian="", repo=cwd, channel="")
@@ -256,7 +247,7 @@ def run_account_result(
                     identity = psutil.Process(child.pid)
             finally:
                 ready.set()
-            code, session_id = _finish_session(child, claude_stream, private=child_env.get("LEGION_PRIVATE_CHECKOUT") == "1")
+            code, session_id = _finish_session(child, stdout_reader, private=child_env.get("LEGION_PRIVATE_CHECKOUT") == "1")
         return LaunchResult(code, session_id, stop_reason)
     finally:
         if launch is not None and not guardian:

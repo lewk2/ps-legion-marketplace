@@ -162,7 +162,7 @@ def test_container_info_projects_current_images_without_writing(tmp_path: Path, 
         "Container analysis: locked.",
     ):
         assert item in pending
-    for tool, label in _contained.TOOLS.items():
+    for tool, label in (("claude", "Claude"), ("codex", "Codex"), ("copilot", "Copilot")):
         assert f"{label} Dockerfile: {_contained.tool_dockerfile(tool)}" in pending
     assert f"Fixed Dockerfile: {_contained.DEFINITION / 'Dockerfile'}" in pending
     codex = _contained.preflight(home=home, tool="codex", name="analysis", repo=repo)

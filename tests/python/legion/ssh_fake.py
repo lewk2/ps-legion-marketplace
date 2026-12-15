@@ -5,6 +5,7 @@ import json
 import os
 import re
 import shlex
+import shutil
 import stat
 import subprocess
 import sys
@@ -13,7 +14,10 @@ from pathlib import Path
 from typing import Any, Literal
 
 import pytest
+from fake_cli import write_shim
 from fake_log import append_json_line
+
+from legion.core import _validate
 
 if sys.platform == "win32":
     from distlib.scripts import ScriptMaker
@@ -46,7 +50,7 @@ FORWARDINGS = ("localforward", "remoteforward", "dynamicforward")
 BOOLEAN_NAMES = ("controlmaster", "updatehostkeys", "requesttty")
 OMITTED_WHEN_NONE = ("controlpath", "remotecommand")
 ECHO_LEGION = "import json, sys\nprint(json.dumps(sys.argv[1:]))\n"
-COPILOT = """
+_COPILOT = """
 import json, os, sys
 from pathlib import Path
 
@@ -88,6 +92,24 @@ else:
 """
 REJECTED = 2
 FAILURE_LOG = "failure.txt"
+
+
+def proven_copilot_plugin(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    source = _validate.PLUGIN_ROOT
+    plugin = home / "proven-plugin"
+    shutil.copytree(source / "skills", plugin / "skills")
+    shutil.copyfile(source / "tools.json", plugin / "tools.json")
+    descriptor = plugin / "skills/legion-copilot/tool.json"
+    data = json.loads(descriptor.read_bytes())
+    data["install"]["sshSystems"] = [SYSTEM]
+    descriptor.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setattr(_validate, "PLUGIN_ROOT", plugin)
+
+
+def write_copilot_shim(folder: Path) -> None:
+    script = folder / "copilot.py"
+    script.write_text(_COPILOT, encoding="utf-8")
+    write_shim(folder / "bin", "copilot", script)
 
 
 def seed_worker_identity(home: Path) -> str:

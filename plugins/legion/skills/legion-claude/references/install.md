@@ -6,6 +6,8 @@ If installation reports a new terminal is needed for PATH, ask the owner to open
 
 If winget is unavailable or fails, follow the [method choice](../../legion-overseer/references/tools.md).
 
+Claude Code supports local and container accounts and SSH accounts on Windows, Linux and macOS.
+
 For Teams, use the [Teams installation guide](../../legion-teams/references/install.md) to prepare the Claude account and its organization policy.
 
 ## Platform methods and integrity

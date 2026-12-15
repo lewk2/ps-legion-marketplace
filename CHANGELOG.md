@@ -1,5 +1,43 @@
 # Changelog
 
+## [0.47.0](https://github.com/BlackGad/ps-legion-marketplace/compare/v0.46.0...v0.47.0) (2026-12-14)
+
+
+### Features
+
+* **container:** admit Copilot in containers ([#331](https://github.com/BlackGad/ps-legion-marketplace/issues/331)) ([00e6c92](https://github.com/BlackGad/ps-legion-marketplace/commit/00e6c92e9005f6b445530f4877bd6459671321f8))
+* **container:** Copilot image ([#325](https://github.com/BlackGad/ps-legion-marketplace/issues/325)) ([f3662ea](https://github.com/BlackGad/ps-legion-marketplace/commit/f3662eadb90e95cc542a5d96e137e516d62e817b))
+* **copilot:** login check and identity pin ([#323](https://github.com/BlackGad/ps-legion-marketplace/issues/323)) ([89162cb](https://github.com/BlackGad/ps-legion-marketplace/commit/89162cb69ef55935b6796c02fb50f3d46e3da9d2))
+* **copilot:** name and reopen the exact session locally ([#329](https://github.com/BlackGad/ps-legion-marketplace/issues/329)) ([8730c66](https://github.com/BlackGad/ps-legion-marketplace/commit/8730c6631278ea2b7b4c31fdf41b59edf3ec747f))
+* **copilot:** require CLI 1.0.125 and filter the environment ([#322](https://github.com/BlackGad/ps-legion-marketplace/issues/322)) ([4c18d21](https://github.com/BlackGad/ps-legion-marketplace/commit/4c18d21408eda0b79a84ef0dc9fa98a6456e7215))
+* **overseer:** name Claude sessions after the Guardian and repository ([#321](https://github.com/BlackGad/ps-legion-marketplace/issues/321)) ([edb519d](https://github.com/BlackGad/ps-legion-marketplace/commit/edb519d751bb603ecf92e2e8a9aa6b40c92f8e8a))
+* **remote:** Copilot sign-in, login check and reopen on SSH, refused until proven ([#330](https://github.com/BlackGad/ps-legion-marketplace/issues/330)) ([536c4e0](https://github.com/BlackGad/ps-legion-marketplace/commit/536c4e045a476800722a7c4fe55653add8d535a0))
+* **remote:** deploy Copilot with --tool copilot ([#326](https://github.com/BlackGad/ps-legion-marketplace/issues/326)) ([7100fd5](https://github.com/BlackGad/ps-legion-marketplace/commit/7100fd5abceed6761f164239b2544ab62e790ef3))
+* **remote:** exchange protocol 5 with Copilot inventory ([#324](https://github.com/BlackGad/ps-legion-marketplace/issues/324)) ([9398083](https://github.com/BlackGad/ps-legion-marketplace/commit/93980830ff132dc3c08804834574f0170eeea053))
+
+
+### Fixes
+
+* **accounts:** add a container account from the home folder ([#317](https://github.com/BlackGad/ps-legion-marketplace/issues/317)) ([79c4f9e](https://github.com/BlackGad/ps-legion-marketplace/commit/79c4f9ea286d45f7a8c161989fa092a752f83618))
+* **copilot:** grant the run folder with --add-dir ([#318](https://github.com/BlackGad/ps-legion-marketplace/issues/318)) ([afcc1cc](https://github.com/BlackGad/ps-legion-marketplace/commit/afcc1cc46a314dcaee8821e9cdf318698af5b413))
+* **dispatch:** say when a model is not available ([#319](https://github.com/BlackGad/ps-legion-marketplace/issues/319)) ([cb91cb6](https://github.com/BlackGad/ps-legion-marketplace/commit/cb91cb62f4d8d01b60b4cdc93d8c3d4b1d753ae2))
+* **goals:** refuse an unreadable task folder before finishing ([#315](https://github.com/BlackGad/ps-legion-marketplace/issues/315)) ([c90bf49](https://github.com/BlackGad/ps-legion-marketplace/commit/c90bf49b31f802834ca6bc18ffb27e1248da0583))
+* **remote:** restore the process tests after the Copilot login check ([#332](https://github.com/BlackGad/ps-legion-marketplace/issues/332)) ([95ea525](https://github.com/BlackGad/ps-legion-marketplace/commit/95ea52579f7c8b5e593f685ff59e1a18a1441dcc))
+* **tests:** resolve leftover merge markers in the account tests ([#328](https://github.com/BlackGad/ps-legion-marketplace/issues/328)) ([b9e4479](https://github.com/BlackGad/ps-legion-marketplace/commit/b9e4479feb0e065a772b5dfacfee01855bc472f7))
+
+
+### Documentation
+
+* **design:** Copilot in every placement ([#320](https://github.com/BlackGad/ps-legion-marketplace/issues/320)) ([1d2b2d6](https://github.com/BlackGad/ps-legion-marketplace/commit/1d2b2d6fb0528c72b1c12ed6b9981ffe69e3785b))
+* **skills:** members run tracked checks ([#316](https://github.com/BlackGad/ps-legion-marketplace/issues/316)) ([051e0fc](https://github.com/BlackGad/ps-legion-marketplace/commit/051e0fca25056cf0b55ec122ab24425f69800de4))
+
+
+### Refactoring
+
+* **container:** read the account variable from configEnv; Copilot guest probe ([#327](https://github.com/BlackGad/ps-legion-marketplace/issues/327)) ([0e76b62](https://github.com/BlackGad/ps-legion-marketplace/commit/0e76b62a45f1c67c53726eaf7a48dc35dc4b1d92))
+* **copilot:** keep Copilot rules in its skill ([#333](https://github.com/BlackGad/ps-legion-marketplace/issues/333)) ([329817f](https://github.com/BlackGad/ps-legion-marketplace/commit/329817facbfcc07e9d8e816b9bf736aafa23f016))
+* simplify the field reports changes ([#313](https://github.com/BlackGad/ps-legion-marketplace/issues/313)) ([4ba9ed7](https://github.com/BlackGad/ps-legion-marketplace/commit/4ba9ed703f91562094ec67252ac2390f6081582e))
+
 ## [0.46.0](https://github.com/BlackGad/ps-legion-marketplace/compare/v0.45.0...v0.46.0) (2026-12-13)
 
 

@@ -619,6 +619,8 @@ def test_broken_inputs_preserve_the_rest_of_status(tmp_path: Path, monkeypatch: 
         source = REPO / "plugins/legion/skills"
         for path in source.glob("legion-*/*.json"):
             write(root / "skills" / path.parent.name / path.name, path.read_text(encoding="utf-8"))
+            write(root / "skills" / path.parent.name / "SKILL.md", "# Test skill\n")
+        write(root / "tools.json", (source.parent / "tools.json").read_text(encoding="utf-8"))
         file = "legion-claude/tool.json" if broken == "tool" else "legion-telegram/channel.json"
         write(root / "skills" / file, "{")
         monkeypatch.setattr(_validate, "PLUGIN_ROOT", root)

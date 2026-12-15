@@ -1281,7 +1281,7 @@ def test_add_remote_refusals_call_nothing(home: Path, transport: Transport) -> N
     save_settings(home, stored(home).model_copy(update={"agents": [Agent.model_validate({"id": "claude-a", "tool": "claude", "configDir": str(home / "a")})]}))
     unsupported = ssh_add(home, "copilot-remote", "--yes", tool="copilot")
     assert unsupported.exit_code == 1
-    assert "Copilot sign-in storage has not been verified on SSH workers running linux." in unsupported.output
+    assert "Copilot CLI does not support SSH workers running linux; its skill lists: none." in unsupported.output
     conflict = ssh_add(home, "claude-a", "--yes")
     assert conflict.exit_code == 1
     assert "account 'claude-a' already exists" in conflict.output

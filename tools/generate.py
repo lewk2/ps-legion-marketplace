@@ -9,6 +9,7 @@ from pydantic_core import from_json
 
 from legion.core import _schemas
 from legion.core._atomic_write import atomic_write_bytes
+from legion.core._home import owner_path_safe
 from legion.core._settings_models import (
     ChannelDescriptor,
     HelpersCatalog,
@@ -82,6 +83,8 @@ def render_tools_index(skills: Path) -> str:
     skill_error: Optional[ValueError] = None
     for path in _descriptor_paths(skills, "tool.json"):
         try:
+            if not all(owner_path_safe(file, skills.parent) for file in (path, path.with_name("SKILL.md"))):
+                raise ValueError("linked tool skill")
             source = from_json(read_text(path))
             tool = ToolDescriptor.model_validate(source)
         except ValueError as error:

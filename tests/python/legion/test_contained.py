@@ -19,6 +19,7 @@ import psutil
 import pytest
 from click.testing import CliRunner
 from container_fakes import FAKE_DOCKER, Containers, _script
+from conftest import REPO
 from dispatch_fakes import hold_attachment_open, reserve
 from launcher_fakes import only_on_path
 from ssh_fake import Workers
@@ -464,7 +465,7 @@ def test_cached_copilot_image_without_its_version_label_is_rebuilt(tmp_path: Pat
 
 def test_image_carries_the_hooks_and_the_code_they_import() -> None:
     dockerfile = (_contained.DEFINITION / "Dockerfile").read_text(encoding="utf-8")
-    for destination in ("/opt/legion/plugin/hooks", "/opt/legion/plugin/plugin.json", "/opt/legion/plugin/src/legion"):
+    for destination in ("/opt/legion/plugin/hooks", "/opt/legion/plugin/plugin.json", "/opt/legion/plugin/tools.json", "/opt/legion/plugin/src/legion"):
         assert f" {destination}\n" in dockerfile + "\n"
     # The hook entry resolves the package beside it exactly as the image lays it out.
     assert "src" in (PLUGIN_ROOT / "hooks" / "session_start.py").read_text(encoding="utf-8")
@@ -1250,7 +1251,7 @@ sys.argv = [helper, action, *args]
 main(base)
 """
     return subprocess.run(
-        [*prefix, sys.executable, "-I", "-B", "-c", driver, str(packaged_guest), str(root.parent), str(uid), action, root.name, *args],
+        [*prefix, sys.executable, "-I", "-B", "-c", driver, str(packaged_guest), str(root.parent), str(uid), action, *(() if action == "check" else (root.name,)), *args],
         input=archive,
         capture_output=True,
         timeout=20,
@@ -1358,7 +1359,7 @@ def pack_guest_commit(tmp_path: Path) -> tuple[str, bytes]:
 
 
 def test_packaged_guest_stages_checks_out_and_starts_once(packaged_guest: Path, tmp_path: Path) -> None:
-    check = subprocess.run([sys.executable, "-I", "-B", str(packaged_guest), "check"], capture_output=True, timeout=10, creationflags=hidden_creation_flags(), check=False)
+    check = run_stock_helper(packaged_guest, "check", tmp_path / GUEST_TOKEN)
     assert (check.returncode, check.stdout, check.stderr) == (0, b"", b"")
     commit, objects = pack_guest_commit(tmp_path)
     root = tmp_path / GUEST_TOKEN
@@ -1375,8 +1376,8 @@ def test_packaged_guest_stages_checks_out_and_starts_once(packaged_guest: Path, 
     assert git(root / "repo", "rev-list", "HEAD") == commit
     assert (root / "repo/tracked.txt").read_text() == "code\n"
     assert (root / "out").is_dir()
-    for action in ("start", "supervise"):
-        result = run_stock_helper(packaged_guest, action, root, "gemini")
+    for action, tool in (("start", "gemini"), ("start", "fixture"), ("check", "fixture")):
+        result = run_stock_helper(packaged_guest, action, root, tool)
         assert result.returncode != 0
         assert b"unsupported Contained tool" in result.stderr
         assert not (root / "started").exists()
@@ -1423,6 +1424,7 @@ def test_packaged_copilot_guest_requires_the_exact_session_folder(packaged_guest
         ("checkout", 0, ("b" * 40,)),
         ("start", 0, ("codex",)),
         ("supervise", 1001, ("codex",)),
+        ("check", 0, ()),
         ("stage-inputs", 1000, (GUEST_TOKEN,)),
     ],
 )
@@ -1810,7 +1812,7 @@ def test_contained_inspection_mismatch_removes_the_owned_container_without_exec(
 @pytest.mark.parametrize("missing_tool", ["claude", "codex"])
 def test_contained_checks_only_the_selected_guest_tool(dispatch: DispatchBench, containers: Containers, missing_tool: str) -> None:
     configure_guest(dispatch)
-    (containers.state / "missing-guest-tool").write_text(f"/usr/local/bin/{missing_tool}", encoding="utf-8")
+    (containers.state / "missing-guest-tool").write_text(missing_tool, encoding="utf-8")
     dispatch.start("boxed", account="claude-g")
     result = dispatch.wait("boxed", CONTAINED_WAIT)
     if missing_tool == "claude":
@@ -2339,17 +2341,24 @@ def packaged_guest(tmp_path_factory: pytest.TempPathFactory) -> Path:
     files = _contained._fixed_files(PLUGIN_ROOT / "containment")
     for bundled_tool in ("claude", "codex", "copilot"):
         assert f"skills/legion-{bundled_tool}/limits.py" in files
+    assert "skills/legion-claude/stream.py" in files
     for name, content in files.items():
         if name == "guest.py":
             path = image / name
         elif name.startswith("legion/"):
             path = image / "plugin/src" / name
-        elif name.startswith("skills/") and name.endswith(("/limits.py", "/tool.json")):
+        elif name == "tools.json" or (name.startswith("skills/") and name.endswith(("/SKILL.md", "/limits.py", "/stream.py", "/tool.json"))):
             path = image / "plugin" / name
         else:
             continue
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_bytes(content)
+    fixture = image / "plugin/skills/legion-fixture"
+    shutil.copytree(REPO / "tests/fixtures/tools/legion-fixture", fixture)
+    catalog = image / "plugin/tools.json"
+    data = json.loads(catalog.read_bytes())
+    data["tools"].append({"id": "fixture"})
+    catalog.write_text(json.dumps(data), encoding="utf-8")
     return image / "guest.py"
 
 

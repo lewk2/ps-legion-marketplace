@@ -1,8 +1,8 @@
 # Codex CLI accounts
 
-Create an account with `legion account add codex` using the [add guide](../../legion-personalisation/references/create.md). For local accounts, `legion account signin <id>` starts `codex` with `CODEX_HOME` set to the account folder. For container and SSH accounts, the same command opens sign-in where the account runs. The owner runs the command to log in and handles credential files.
+Create an account with `legion account add codex` using the [add guide](../../legion-personalisation/references/create.md). For local accounts, `legion account signin <id>` starts `codex` with `CODEX_HOME` set to the account folder. For container and SSH accounts, the same command opens sign-in where the account runs. The owner runs the command to log in and handles credential files. Container sign-in reports the presence of the expected login file.
 
-If container sign-in asks for a file-store setting, have the owner set `cli_auth_credentials_store = "file"` above the first table header in the named `config.toml` and repeat the printed sign-in command.
+Container and SSH setup use file storage for the dedicated profile. Legion initializes a missing or empty `config.toml` and preserves an existing file with the required setting. If sign-in asks for the file-store setting, have the owner set `cli_auth_credentials_store = "file"` above the first table header in the named file and repeat the printed sign-in command.
 
 ## Foundry agent
 

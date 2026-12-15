@@ -264,7 +264,8 @@ elif args[:1] == ["run"] and args[-1:] == ["--version"]:
     mismatch = state / "version-mismatch"
     version = mismatch.read_text(encoding="utf-8") if mismatch.is_file() else candidate["Version"]
     banners = {"codex": f"codex-cli {version}", "copilot": f"GitHub Copilot CLI {version}.", "claude": f"{version} (Claude Code)"}
-    print(banners[args[-2].rsplit("/", 1)[-1]])
+    program = next(word for word in args if word.startswith("/usr/local/bin/"))
+    print(banners[program.rsplit("/", 1)[-1]])
 elif args[:1] == ["run"] and "--tty" in args:
     assert args.count("--mount") == 1
     assert "--pull=never" in args
@@ -316,9 +317,9 @@ elif args[:1] == ["rm"]:
     (state / f"{args[-1]}.container").unlink()
     if (state / args[-1][:8]).is_dir():
         shutil.rmtree(state / args[-1][:8], onexc=remove_readonly)
-elif args[:1] == ["exec"] and "/bin/sh" in args:
+elif args[:1] == ["exec"] and args[-2] == "check":
     missing = state / "missing-guest-tool"
-    raise SystemExit(1 if missing.is_file() and missing.read_text(encoding="utf-8") in args else 0)
+    raise SystemExit(1 if missing.is_file() and missing.read_text(encoding="utf-8") == args[-1] else 0)
 elif args[:1] in (["run"], ["exec"]) and "/opt/legion/guest.py" in args and "probe" in args:
     from docker_guest_fake import probe
 

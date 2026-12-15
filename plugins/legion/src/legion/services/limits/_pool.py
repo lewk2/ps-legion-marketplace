@@ -69,7 +69,7 @@ def _fingerprint(home: Path, tool: str, identity: Sequence[str], *, create_key: 
     return hmac.digest(key, message, "sha256").hex()[:16].encode("ascii")
 
 
-def enroll_identity(home: Path, agent: Agent, worker: ResolvedWorker, identity: tuple[str, str] | None) -> bool:
+def enroll_identity(home: Path, agent: Agent, worker: ResolvedWorker, identity: tuple[str, ...] | None) -> bool:
     with suppress(OSError, UnknownWorkerError, _settings_io.SettingsError), _settings_io.writer(home):
         if not matches_account_binding(home, agent, worker.identity):
             return False
@@ -84,7 +84,7 @@ def enroll_identity(home: Path, agent: Agent, worker: ResolvedWorker, identity: 
     return False
 
 
-def pinned_identity_matches(home: Path, agent: Agent, worker: ResolvedWorker, identity: tuple[str, str]) -> bool | None:
+def pinned_identity_matches(home: Path, agent: Agent, worker: ResolvedWorker, identity: tuple[str, ...]) -> bool | None:
     path = _identity_path(home, agent, worker)
     if not owner_path_safe(path, home):
         raise ValueError("unsafe identity pin path")

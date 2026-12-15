@@ -107,6 +107,8 @@ def test_every_schema_problem_is_one_framed_line_with_its_location() -> None:
 def test_a_broken_descriptor_is_one_framed_line(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     skill = tmp_path / "skills" / "legion-broken"
     skill.mkdir(parents=True)
+    (tmp_path / "tools.json").write_text('{"schemaVersion":1,"tools":[{"id":"broken"}]}', encoding="utf-8")
+    (skill / "SKILL.md").touch()
     (skill / "tool.json").write_text('{"schemaVersion": 1}', encoding="utf-8")
     monkeypatch.setattr(_validate, "PLUGIN_ROOT", tmp_path)
     (issue,) = _validate.validate("personalisation", OWNER)
@@ -337,7 +339,7 @@ def test_remote_account_must_name_a_known_worker_and_a_supported_tool() -> None:
 def test_copilot_worker_settings_refuse_an_unproven_system(system: str) -> None:
     remote = {"id": "copilot-a", "tool": "copilot", "worker": "build-box"}
     assert worker_issues([remote], workers=[WORKER_SETTINGS["workers"][0] | {"os": system}]) == [
-        f"agents: account 'copilot-a': Copilot sign-in storage has not been verified on SSH workers running {system}."
+        f"agents: account 'copilot-a': Copilot CLI does not support SSH workers running {system}; its skill lists: none."
     ]
 
 

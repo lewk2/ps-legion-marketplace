@@ -10,14 +10,15 @@ from types import SimpleNamespace
 
 import pytest
 from ssh_fake import (
-    COPILOT,
     ECHO_LEGION,
     NATIVE_PROGRAM,
     PROGRAMS,
     SYSTEM,
     Workers,
+    proven_copilot_plugin,
     seed_worker_identity,
     windows_executable,
+    write_copilot_shim,
 )
 
 from fake_cli import plugin_root, write_shim
@@ -70,21 +71,22 @@ OVERRIDDEN = [
 def test_copilot_signin_enrolls_only_a_saved_login(ssh_fake: Workers, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, declined: bool) -> None:
     if administrator():
         pytest.skip("worker success requires an unelevated login")
-    monkeypatch.setattr(_settings_models, "COPILOT_PROVEN_SSH_SYSTEMS", (SYSTEM,))
     monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
     worker = ssh_fake.add(
         "build-box",
         legion=(
             "import os, sys\n"
             "from pathlib import Path\n"
-            "from legion.core import _settings_models\n"
+            "sys.path.pop(0)  # The fake legion.py must not shadow the installed package.\n"
+            "from legion.core import _validate\n"
             "from legion.services.workers._remote import main\n"
-            f"_settings_models.COPILOT_PROVEN_SSH_SYSTEMS = ({SYSTEM!r},)\n"
+            "_validate.PLUGIN_ROOT = Path('proven-plugin').resolve()\n"
             "for name in ('GH_TOKEN', 'GITHUB_TOKEN', 'COPILOT_GITHUB_TOKEN'):\n"
             "    os.environ[name] = 'fixture-ambient'\n"
             "sys.exit(main(sys.argv[2:], home=Path.cwd()))\n"
         ),
     )
+    proven_copilot_plugin(worker, monkeypatch)
     identity = seed_worker_identity(worker)
     host = tmp_path / "host"
     account = "copilot-a"
@@ -94,9 +96,7 @@ def test_copilot_signin_enrolls_only_a_saved_login(ssh_fake: Workers, tmp_path: 
     shutil.copyfile(_plugin.PLUGIN_ROOT / "plugin.json", cache / "plugin.json")
     if declined:
         (folder / "decline").touch()
-    script = worker.parent / "copilot.py"
-    script.write_text(COPILOT, encoding="utf-8")
-    write_shim(worker.parent / "bin", "copilot", script)
+    write_copilot_shim(worker.parent)
     for root, placement in [(host, {"worker": "build-box"}), (worker, {"configDir": f"~/.legion/agents/{account}"})]:
         settings = _home.settings_path(root)
         settings.parent.mkdir(parents=True, exist_ok=True)

@@ -173,6 +173,7 @@ def test_fast_start_adds_teams_alongside_telegram_without_a_client(pairing: Pair
 def test_pair_teams_without_a_coding_account_or_settings(pairing: Pairing) -> None:
     plugin = pairing.home.parent / "plugin"
     shutil.copytree(_validate.PLUGIN_ROOT / "skills", plugin / "skills")
+    shutil.copy2(_validate.PLUGIN_ROOT / "tools.json", plugin / "tools.json")
     path = plugin / "skills/legion-teams/channel.json"
     descriptor = json.loads(path.read_bytes())
     del descriptor["state"]

@@ -24,7 +24,7 @@ from legion.services.repository._repository import (
 from legion.services.installation import _knowledge_hub, _uv_tool
 from legion.services.strategy import StrategySummary, summary
 from legion.services.lifecycle import _targets
-from legion.core._plugin import DEFAULT_SOURCE
+from legion.core._plugin import DEFAULT_SOURCE, PackagedToolsError
 from legion.services.lifecycle._catalog import load_catalog
 from legion.core._home import (
     legion_home,
@@ -312,8 +312,12 @@ def _container_login_file(home: Path, agent: Agent, settings: PersonalisationSet
 def status(repo: Path, home: Optional[Path] = None) -> StatusReport:
     home = legion_home(home)
     settings_state, settings = read_settings_state(home)
+    warnings = []
     try:
         tools = load_descriptors(ToolDescriptor, "tool.json")
+    except PackagedToolsError as error:
+        tools = []
+        warnings.append(str(error))
     except (OSError, ValueError):
         tools = []
     accounts = []
@@ -340,7 +344,7 @@ def status(repo: Path, home: Optional[Path] = None) -> StatusReport:
     outlanders = [
         OutlanderStatus(tool=tool.id, config_dir=str(target[0]), legion_version=_targets.installed_version(target[0], tool)) for tool in tools if (target := _targets.outlander(home, tool)) is not None
     ]
-    warnings = channel_token_warnings(home, settings)
+    warnings.extend(channel_token_warnings(home, settings))
     handover_failure = _uv_tool.handover_failure(home)
     if handover_failure:
         warnings.append(handover_failure)

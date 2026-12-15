@@ -2,8 +2,15 @@
   "schemaVersion": 1,
   "id": "codex", "command": "codex", "configEnv": "CODEX_HOME",
   "signinArgs": ["login", "--device-auth"], "loginFiles": {"ready": "auth.json"},
+  "versionBanner": "codex-cli {version}(?:\\r?\\n)?",
   "foundry": {"deploymentPrefix": "gpt", "aliases": []},
   "overseerArgs": [],
+  "identityEnvironment": {
+    "localPresenceOnly": true,
+    "prefixes": ["CODEX_", "OPENAI_", "AZURE_OPENAI_"],
+    "reserved": ["OPENAI_BASE_URL"],
+    "clearOnLaunch": ["CODEX_THREAD_ID"]
+  },
   "plugin": {
     "defaultConfigDir": "~/.codex",
     "installedRoot": "plugins/cache/ps-legion-marketplace/legion",
@@ -21,6 +28,8 @@
   },
   "hooks": {"hint": "Codex: approve the legion hooks once with /hooks in a Codex session."},
   "install": {
+    "container": true,
+    "sshSystems": ["windows", "linux", "macos"],
     "check": ["codex", "--version"], "hint": "irm https://chatgpt.com/codex/install.ps1 | iex",
     "windows": {
       "wingetId": "OpenAI.Codex", "portableCommand": "codex.exe",

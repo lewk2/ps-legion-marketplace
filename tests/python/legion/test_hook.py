@@ -10,7 +10,7 @@ import pytest
 from lease_fakes import register_launch
 
 from legion.hook import _hook
-from legion.core import _knowledge_index
+from legion.core import _knowledge_index, _plugin
 from legion.core._lease_record import lease_path
 from legion.hook._hook import (
     FAILURE,
@@ -140,13 +140,18 @@ def test_context_write_failure_keeps_session_start_guidance(repo: Path, tmp_path
     assert mode_text(repo, env).startswith(f"legion: read {context / 'pack.md'}")
 
 
-def test_context_build_failure_keeps_session_start_guidance(repo: Path, tmp_path: Path) -> None:
+@pytest.mark.parametrize("catalog_stale", [False, True])
+def test_context_build_failure_keeps_guidance(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, catalog_stale: bool) -> None:
     home = tmp_path / "home"
-    launch = register_launch(home, tool="unsupported", repo=repo)
-    write_lease(repo, tool="unsupported", account="owner", launchId=launch)
+    tool = "claude" if catalog_stale else "unsupported"
+    launch = register_launch(home, tool=tool, repo=repo)
+    write_lease(repo, tool=tool, account="owner", launchId=launch)
+    if catalog_stale:
+        monkeypatch.setattr(_plugin, "PLUGIN_ROOT", tmp_path)
     text = mode_text(repo, {"LEGION_HOME": str(home), "LEGION_LAUNCH_ID": launch})
-    assert text.startswith(ORCHESTRATED + " An overseer lease names `unsupported/owner`.")
+    assert text.startswith(ORCHESTRATED + f" An overseer lease names `{tool}/owner`.")
     assert "You are Guardian fixture-guardian" in text
+    assert ("update Legion and restart the session" in text) is catalog_stale
     assert not (home / ".legion/run" / f"{launch}.context").exists()
 
 

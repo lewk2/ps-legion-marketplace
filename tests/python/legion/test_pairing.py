@@ -199,6 +199,7 @@ def test_kind_without_pairing_refuses_in_one_line_and_leaves_nothing(
     home, repo, record = session
     plugin = tmp_path / "plugin"
     shutil.copytree(_validate.PLUGIN_ROOT / "skills", plugin / "skills")
+    shutil.copyfile(_validate.PLUGIN_ROOT / "tools.json", plugin / "tools.json")
     fixture = plugin / "skills/legion-fixture/channel.json"
     fixture.parent.mkdir()
     fixture.write_text('{"schemaVersion":1,"id":"fixture","launch":{"codex":[]}}', encoding="utf-8")
@@ -297,6 +298,7 @@ def test_fast_start_uses_pairing_kind_and_steps_from_a_second_descriptor(
     home, _repo, record = session
     plugin = tmp_path / "plugin"
     shutil.copytree(_validate.PLUGIN_ROOT / "skills", plugin / "skills")
+    shutil.copyfile(_validate.PLUGIN_ROOT / "tools.json", plugin / "tools.json")
     fixtures = Path(__file__).resolve().parents[2] / "fixtures/channels"
     for kind in ("fixture-channel", "fixture-chat"):
         shutil.copytree(fixtures / f"legion-{kind}", plugin / "skills" / f"legion-{kind}")
@@ -608,6 +610,7 @@ def test_fast_start_console_choice_keeps_the_owned_channel(
     home, _repo, record = session
     plugin = tmp_path / "plugin"
     shutil.copytree(_validate.PLUGIN_ROOT / "skills", plugin / "skills")
+    shutil.copyfile(_validate.PLUGIN_ROOT / "tools.json", plugin / "tools.json")
     fixture = Path(__file__).resolve().parents[2] / "fixtures/channels/legion-fixture-chat"
     shutil.copytree(fixture, plugin / "skills" / fixture.name)
     monkeypatch.setattr(_validate, "PLUGIN_ROOT", plugin)

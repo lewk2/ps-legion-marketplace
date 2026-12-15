@@ -198,6 +198,7 @@ def renamed_channel(home: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch)
     plugin = tmp_path / "plugin"
     skills = plugin / "skills"
     shutil.copytree(_validate.PLUGIN_ROOT / "skills", skills)
+    shutil.copyfile(_validate.PLUGIN_ROOT / "tools.json", plugin / "tools.json")
     fixture = Path(__file__).resolve().parents[2] / "fixtures/channels/legion-fixture-renamed"
     shutil.copytree(fixture, skills / fixture.name)
     settings = _settings_io.load(home)
@@ -1410,6 +1411,7 @@ def test_overseer_name_arguments_follow_the_tool_descriptor(
 ) -> None:
     plugin = tmp_path / "plugin"
     shutil.copytree(_validate.PLUGIN_ROOT / "skills", plugin / "skills")
+    shutil.copyfile(_validate.PLUGIN_ROOT / "tools.json", plugin / "tools.json")
     path = plugin / "skills" / f"legion-{tool}" / "tool.json"
     descriptor = json.loads(path.read_bytes())
     descriptor["overseerNameArgs"] = {"arguments": ["--fixture-title={name}"], "onResume": True}
@@ -1588,9 +1590,11 @@ def test_bare_launch_uses_the_guardians_channel_descriptor(home: Path, repo: Pat
     skills = plugin / "skills"
     shutil.copytree(_validate.PLUGIN_ROOT / "skills", skills)
     fourth = skills / "legion-fourth"
-    fourth.mkdir()
-    fixture = Path(__file__).resolve().parents[2] / "fixtures/tools/legion-fourth/tool.json"
-    (fourth / "tool.json").write_bytes(fixture.read_bytes())
+    fixture = Path(__file__).resolve().parents[2] / "fixtures/tools/legion-fourth"
+    shutil.copytree(fixture, fourth)
+    index = json.loads((_validate.PLUGIN_ROOT / "tools.json").read_bytes())
+    index["tools"].append({"id": "fourth"})
+    (plugin / "tools.json").write_text(json.dumps(index), encoding="utf-8")
     extra = skills / "legion-fixture"
     extra.mkdir()
     literals = ["--channels", "second value", "", "2026-11-19", "semi;literal", "quote'value"]

@@ -11,7 +11,7 @@ import stat
 import subprocess
 import sys
 import time
-from contextlib import closing
+from contextlib import closing, suppress
 from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
@@ -20,15 +20,23 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Sequence
 
+    from legion.services.accounts._account_command import AccountCommand
     from legion.services.limits._models import LimitRow
     from legion.services.limits.limit_probes._shared import Measurement
     from legion.services.limits.limit_probes._stdio import Stdio
 
 CONFIG_ENV = "CLAUDE_CONFIG_DIR"
+LABEL, TITLE, ICON = "Claude", "Claude Code", "🟠"
+_SESSION = ("5h", "five_hour", "session")
+_WEEKLY = ("7d", "seven_day", "weekly", "weekly_all")
+BAR_WINDOWS = (_SESSION, _WEEKLY, None)
+BAR_SCOPES = {"account": None, "session": _SESSION, "weekly": _WEEKLY}
 ARGUMENTS = ("-I", __file__)
 RENEWAL_ARGUMENTS = ("-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config")
 AUTH_STATUS_ARGUMENTS = ("auth", "status")
 FRAMED = False
+OUTPUT_STREAM = "stream.py"
+PROBE_IDENTITY_PREFIXES = ("CLAUDE_CODE_",)
 MAX_BODY = 64 * 1024
 
 
@@ -92,12 +100,12 @@ def _request(token: str, deadline: float) -> dict[str, object]:
     except OSError:
         return {"error": "check offline"}
     except http.client.HTTPException:
-        return {"error": "check failed"}
+        return {"error": "unreadable reply"}
     try:
         if len(body) <= MAX_BODY:
             return {"status": 200, "body": body.decode("utf-8")}
     except UnicodeDecodeError:
-        return {"error": "check failed"}
+        return {"error": "unreadable reply"}
     return {"error": "no limit readout"}
 
 
@@ -131,10 +139,14 @@ def _renew_login(config: str, deadline: float, command: str | Sequence[str]) -> 
             check=False,
             creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
         )
-        if result.returncode == 0:
-            return _login(config, deadline)
+    except FileNotFoundError:
+        raise
     except (OSError, RecursionError, ValueError):
         pass
+    else:
+        if result.returncode == 0:
+            with suppress(OSError, RecursionError, ValueError):
+                return _login(config, deadline)
     return {}
 
 
@@ -147,12 +159,17 @@ def read_usage(config: str, deadline: float, renewal_command: str | Sequence[str
         if token is None:
             return {"error": "account identity unavailable"}
         if _expired(login):
-            login = _renew_login(config, deadline, renewal_command)
+            try:
+                login = _renew_login(config, deadline, renewal_command)
+            except FileNotFoundError:
+                return {"error": "tool missing"}
             token = _token(login)
             if token is None or _expired(login):
                 return {"error": "account login expired"}
     except subprocess.TimeoutExpired:
         return {"error": "check timed out"}
+    except FileNotFoundError:
+        return {"error": "not signed in"}
     except (OSError, RecursionError, ValueError):
         return {"error": "account identity unavailable"}
     scopes = login.get("scopes")
@@ -201,6 +218,14 @@ def probe_arguments(deadline: float, renewal_command: str | Sequence[str], statu
     return [*ARGUMENTS, str(deadline), json.dumps(renewal_command), json.dumps(status_command)]
 
 
+def probe_command(command: AccountCommand, deadline: float) -> list[str]:
+    from legion.core._run import _native_command  # noqa: PLC0415
+
+    renewal = _native_command(str(command.program), [*command.prefix, *RENEWAL_ARGUMENTS])
+    status = _native_command(str(command.program), [*command.prefix, *AUTH_STATUS_ARGUMENTS])
+    return [sys.executable, *probe_arguments(deadline, renewal, status)]
+
+
 def probe_guest(program: str, seconds: float) -> None:
     from legion.core._skill_limits import CLEANUP_SECONDS  # noqa: PLC0415
 
@@ -218,16 +243,26 @@ def _usage(data: dict[str, object]) -> dict[str, object]:
         response_error(data)
     reason = data.get("error")
     if reason is not None:
-        if isinstance(reason, str) and reason in ("account identity unavailable", "account login expired", "check access denied", "check offline", "check timed out", "no limit readout"):
+        if isinstance(reason, str) and reason in (
+            "account identity unavailable",
+            "account login expired",
+            "check access denied",
+            "check offline",
+            "check timed out",
+            "no limit readout",
+            "unreadable reply",
+            "tool missing",
+            "not signed in",
+        ):
             raise ProbeError(reason)
-        raise ProbeError("check failed")
+        raise ProbeError("unreadable reply")
     body = data.get("body")
     if data.get("status") != 200 or not isinstance(body, str):
-        raise ProbeError("check failed")
+        raise ProbeError("unreadable reply")
     try:
         return object_fields(json.loads(body, parse_float=Decimal))
     except (ArithmeticError, RecursionError, ValueError):
-        raise ProbeError("check failed") from None
+        raise ProbeError("unreadable reply") from None
 
 
 def _money(value: object) -> tuple[str, Decimal] | None:

@@ -6,9 +6,11 @@ Standard library only. It never starts the tool and never sees credentials.
 
 import json
 import sys
+from pathlib import Path
 from uuid import uuid4
 
 TEXT_FIELDS = ("brief", "report", "worktree", "run")
+PROFILE = None
 
 
 def read_request() -> dict:
@@ -33,11 +35,16 @@ def read_request() -> dict:
 def plan(request: dict) -> dict:
     resume = request["resume"]
     session = resume or str(uuid4())
-    session_arg = f"--resume={session}" if resume else f"--session-id={session}"
+    if resume:
+        descriptor = json.loads(Path(__file__).with_name("tool.json").read_bytes())
+        session_arg = descriptor["memberResume"]["argumentPrefix"] + session
+    else:
+        session_arg = f"--session-id={session}"
     model = ["--model", request["model"]] if request["model"] else []
     words = f"Read and follow the task in {request['brief']}. If a read is refused, name the refused path in the report at {request['report']}."
     args = [session_arg, *model, "-p", words, "-s", "--allow-all-tools", "--deny-tool=shell(git push)", f"--add-dir={request['run']}"]
     return {"args": args, "stdin": "none", "fallback": request["report"] + ".stdout.md", "session": session}
 
 
-print(json.dumps(plan(read_request())))
+if __name__ == "__main__":
+    print(json.dumps(plan(read_request())))

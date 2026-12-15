@@ -29,10 +29,16 @@ from mcp_protocol_fake import Connection
 from ssh_fake import Workers
 
 from legion.cli import main
-from legion.core import _home, _stop_event
+from legion.core import (
+    _home,
+    _settings_io,
+    _stop_event,
+    _validate,
+)
 from legion.core._exchange_archive import EXCHANGE_PROTOCOL
 from legion.core._pack import build_member_pack
 from legion.core._plugin import PLUGIN_ROOT
+from legion.core._settings_models import PersonalisationSettings
 from legion.core._stop_event import stop_path
 from legion.services.dispatch import (
     DispatchError,
@@ -1746,6 +1752,57 @@ def test_remote_admission_records_the_plan_and_repeats_without_ssh(dispatch: Dis
     remote_dispatch.mark("down-build-box")
     assert start(dispatch.home, request, codex_thread=SESSION).skip
     assert remote_dispatch.calls() == calls
+
+
+@pytest.mark.parametrize(
+    ("case", "reason", "verbs"),
+    [
+        ("unknown-system", "run legion remote deploy build-box once", []),
+        ("old-version", "Codex 1.0.0 is older than 2.0.0", ["hello", "versions"]),
+        ("changed-evidence", "Codex does not support SSH workers running macos", []),
+    ],
+)
+def test_remote_admission_checks_placement_before_the_minimum_version(
+    dispatch: DispatchBench, remote_dispatch: Workers, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str, reason: str, verbs: list[str]
+) -> None:
+    plugin = tmp_path / "plugin"
+    shutil.copytree(PLUGIN_ROOT / "skills", plugin / "skills")
+    shutil.copyfile(PLUGIN_ROOT / "tools.json", plugin / "tools.json")
+    descriptor = plugin / "skills/legion-codex/tool.json"
+    data = json.loads(descriptor.read_bytes())
+    data["minimumMemberVersion"] = "2.0.0"
+    descriptor.write_text(json.dumps(data), encoding="utf-8")
+    monkeypatch.setattr(_validate, "PLUGIN_ROOT", plugin)
+    if case == "unknown-system":
+        path = _home.settings_path(dispatch.home)
+        settings = json.loads(path.read_bytes())
+        del settings["workers"][0]["os"]
+        path.write_text(json.dumps(settings), encoding="utf-8")
+    elif case == "changed-evidence":
+        load = _settings_io.load
+
+        def load_before_evidence_changes(home: Path) -> PersonalisationSettings:
+            settings = load(home)
+            data["install"]["sshSystems"] = ["windows"]
+            descriptor.write_text(json.dumps(data), encoding="utf-8")
+            return settings
+
+        monkeypatch.setattr(_settings_io, "load", load_before_evidence_changes)
+    hello = {
+        "protocol": EXCHANGE_PROTOCOL,
+        "os": "macos",
+        "root": "/worker/remote",
+        "identity": "a" * 32,
+        "version": plugin_version(PLUGIN_ROOT),
+        "programs": {"claude": False, "codex": True, "copilot": False, "git": True},
+    }
+    replies = {"hello": hello, "versions": {"codex": "1.0.0"}}
+    remote_dispatch.add("build-box", legion=f"import json, sys\nprint(json.dumps({replies!r}[sys.argv[2]]))\n")
+    request = Request.model_validate(dispatch.arguments("remote", account="codex-one"))
+    with pytest.raises(DispatchError, match=re.escape(reason)):
+        start(dispatch.home, request, codex_thread=SESSION)
+    assert [argv[argv.index("--") + 4] for argv in remote_dispatch.remote_calls()] == verbs
+    assert _journal.get(dispatch.home, "remote") is None
 
 
 @pytest.mark.parametrize(

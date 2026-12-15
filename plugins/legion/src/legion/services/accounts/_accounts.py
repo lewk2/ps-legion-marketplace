@@ -24,7 +24,8 @@ from legion.core._settings_models import (
     resolve_worker,
     ssh_selector,
 )
-from legion.core._validate import load_descriptors, settings_issues
+from legion.core._skill_limits import tool_label
+from legion.core._validate import load_tool_descriptor, settings_issues
 from legion.services.foundry import RECIPES, _discovery, recipe
 from legion.services.workers import UNENROLLED, WorkerError, _setup
 
@@ -46,10 +47,10 @@ class OccupiedContainerFolderError(Exception):
 
 
 def get_tool(tool_id: str) -> ToolDescriptor:
-    matches = [descriptor for descriptor in load_descriptors(ToolDescriptor, "tool.json") if descriptor.id == tool_id]
-    if not matches:
+    tool = load_tool_descriptor(tool_id)
+    if tool is None:
         raise AccountError(f"unknown tool '{tool_id}'")
-    return matches[0]
+    return tool
 
 
 def _check_id(account: str) -> None:
@@ -226,7 +227,7 @@ def remote_add_plan(home: Path, settings: PersonalisationSettings, tool: ToolDes
     mismatch = f"account {name} on {alias} is not a stock {tool.id} account in its own folder; choose another id."
     if before == "mismatch":
         raise AccountError(mismatch)
-    tool_name = _setup.TOOL_NAMES[tool.id]
+    tool_name = tool_label(tool.id, full=True)
     changes.notices.append(f"Add {tool_name} account {name} on SSH worker {alias} ({system}).")
     binding.extend(target.binding())
     binding.extend([identity or "", existing.model_dump_json() if existing else "", before])

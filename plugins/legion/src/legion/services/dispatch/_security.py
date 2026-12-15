@@ -14,7 +14,6 @@ from legion.core._settings_models import (
 from legion.services.accounts._accounts import get_tool
 from legion.services.repository._repository import PROJECT_FILE
 
-HOST_TOOL_FOLDERS = (".claude", ".codex", ".copilot")
 # Folders of the owner's home that hold credentials; no account folder may be or sit in one.
 OWNER_SECRETS = (".ssh", ".gnupg", ".aws", ".azure", ".kube", ".docker")
 
@@ -63,13 +62,15 @@ def _owner_homes(home: Path) -> list[Path]:
 
 
 def _refuse_owner_data(folder: Path, home: Path) -> None:
+    tool_folders = [tool.plugin.default_config_dir for tool in _validate.load_descriptors(ToolDescriptor, "tool.json") if tool.plugin.default_config_dir]
     for owner in _owner_homes(home):
         if _home.same_path(folder, owner) or _home.is_under(owner, folder):
             raise SecurityError(f"{folder} holds the owner's home; use a folder made for the container")
         legion = owner / ".legion"
         if _home.is_under(folder, legion, allow_equal=True) and not _home.is_under(folder, legion / "agents"):
             raise SecurityError(f"{folder} is in the owner's Legion state; use a folder under {legion / 'agents'} or elsewhere")
-        if any(_overlap(folder, owner / name) for name in (*OWNER_SECRETS, *HOST_TOOL_FOLDERS)):
+        protected = [*(owner / name for name in OWNER_SECRETS), *(_home.home_path(path, owner) for path in tool_folders)]
+        if any(_overlap(folder, _home.resolve_directory(path)) for path in protected):
             raise SecurityError(f"{folder} overlaps a host tool or credential folder of the owner; use a folder made for the container")
 
 
@@ -99,9 +100,9 @@ def login_file_present(folder: Path, filename: str) -> bool:
     return not _home.is_reparse(login) and login.is_file()
 
 
-def require_unlinked_login_config(folder: Path, tool: ToolDescriptor) -> None:
-    for filename in tool.login_files.values():
-        if _home.is_reparse(folder / filename):
+def require_unlinked_login_config(folder: Path, tool: ToolDescriptor, *, include_ready: bool = True) -> None:
+    for kind, filename in tool.login_files.items():
+        if (include_ready or kind != "ready") and _home.is_reparse(folder / filename):
             raise SecurityError("The login file is linked; move the link out of the account folder")
 
 

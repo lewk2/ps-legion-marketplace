@@ -37,8 +37,9 @@ from legion.core import (
 )
 from legion.core._detach import DetachError, spawn_detached
 from legion.core._launch_record import LAUNCH_ID, read_guardian_launch
-from legion.core._plugin import PLUGIN_ROOT
+from legion.core._plugin import PackagedToolsError, tool_file
 from legion.core._run import hidden_creation_flags, is_member, launch_environment
+from legion.core._session_id import valid_session_id
 from legion.core._settings_models import (
     NAME_PATTERN,
     Agent,
@@ -46,36 +47,34 @@ from legion.core._settings_models import (
     ResolvedWorker,
     WorkerSystem,
     container_name,
-    copilot_ssh_refusal,
     resolve_worker,
 )
+from legion.core._validate import placement_refusal
 from legion.services import workers
-from legion.core._session_id import valid_session_id
 from legion.services.accounts._accounts import AccountError, get_tool
 from legion.services.accounts._launchers import LauncherError, target
 from legion.services.dispatch import (
     _attachments,
     _brief_paths,
     _contained,
-    _target_git,
     _exchange,
     _journal,
     _security,
+    _target_git,
     container_environments,
 )
-from legion.services.dispatch._container_base import BaseEngine
 from legion.services.dispatch._attention import attention
 from legion.services.dispatch._contained_engine import guest_layout, placement_directories
+from legion.services.dispatch._container_base import BaseEngine
 from legion.services.dispatch._journal import DispatchError
 from legion.services.dispatch._remote_run import probe_worker_account
 from legion.services.dispatch._security import SecurityError
-from legion.services.dispatch._tool_version import require_copilot_version, require_local_copilot_version
+from legion.services.dispatch._tool_version import require_local_member_version, require_member_version
 from legion.services.limits._summary import limit_summary
 from legion.services.repository import _lease
 from legion.services.runs._entry import RunLayout, RunRefusalError, run_layout
 from legion.services.workers._setup import DIFFERENT_MACHINE, read_hello, refusal
 from legion.services.workers._ssh import FAILURES, require_system
-
 
 DispatchId = Annotated[str, Field(pattern=f"^{NAME_PATTERN}$", max_length=64)]
 AccountName = Annotated[str, Field(pattern=f"^{NAME_PATTERN}$")]
@@ -203,7 +202,6 @@ def fingerprint(home: Path, agent: Agent, worker: ResolvedWorker | None = None) 
 def member_environment(brief: Path, inbox: Path | None = None) -> dict[str, str]:
     environment = launch_environment()
     environment.pop(LAUNCH_ID, None)
-    environment.pop("CODEX_THREAD_ID", None)
     environment.pop("LEGION_PRIVATE_CHECKOUT", None)
     environment.pop("LEGION_INBOX", None)
     environment.update(LEGION_ROLE="member", LEGION_TASK=str(brief))
@@ -224,9 +222,10 @@ def _normalize(request: Request) -> Request:
 
 
 def _plan(agent: Agent, request: Request, session: str | None, layout: RunLayout) -> _Plan:
-    script = PLUGIN_ROOT / "skills" / f"legion-{agent.tool}" / "plan.py"
-    if not script.is_file():
-        raise _RefusalError(f"{agent.tool} plan is missing")
+    try:
+        script = tool_file(agent.tool, "plan.py")
+    except PackagedToolsError as error:
+        raise _RefusalError(str(error)) from None
     environment = {}
     if sys.platform == "win32" and "SYSTEMROOT" in os.environ:
         environment["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
@@ -255,7 +254,7 @@ def _plan(agent: Agent, request: Request, session: str | None, layout: RunLayout
         raise _RefusalError(f"{failure}: {detail}")
     try:
         plan = _Plan.model_validate_json(result.stdout)
-        if agent.tool == "copilot":
+        if get_tool(agent.tool).member_resume is not None:
             if plan.session is None or not valid_session_id(plan.session) or (session is not None and plan.session != session):
                 raise ValueError
         elif "session" in plan.model_fields_set:
@@ -768,7 +767,8 @@ def _preflight_remote(agent: Agent, worker: str, identity: str, system: WorkerSy
         system = require_system(worker, system)
     except workers.WorkerError as error:
         raise _RefusalError(str(error)) from None
-    if reason := copilot_ssh_refusal(agent.tool, system):
+    tool = get_tool(agent.tool)
+    if reason := placement_refusal(tool, "ssh", system):
         raise _RefusalError(reason)
     deadline = time.monotonic() + REMOTE_ADMISSION_SECONDS
     hello = _remote_reply(worker, system, "hello", deadline=deadline)
@@ -784,9 +784,9 @@ def _preflight_remote(agent: Agent, worker: str, identity: str, system: WorkerSy
     path = PureWindowsPath(root) if os_name == "windows" else PurePosixPath(root)
     if not path.is_absolute() or ".." in path.parts:
         raise _RefusalError(f"worker {worker}: invalid hello reply. Dispatch again when it is fixed.")
-    if agent.tool == "copilot":
-        version = _remote_reply(worker, system, "versions", identity, deadline=deadline).get("copilot")
-        require_copilot_version(version if isinstance(version, str) else None, f"worker {worker}")
+    if tool.minimum_member_version is not None:
+        version = _remote_reply(worker, system, "versions", identity, deadline=deadline).get(tool.id)
+        require_member_version(tool, version if isinstance(version, str) else None, f"worker {worker}")
     account = _remote_reply(worker, system, "account", identity, agent.id, deadline=deadline)
     if account.get("state") != "ok" or account.get("tool") != agent.tool:
         raise _RefusalError(f"account {agent.id} on {worker} is not ready; run legion account add {agent.tool} {agent.id} --remote {worker}.")
@@ -849,9 +849,10 @@ def _admit(home: Path, request: Request, *, codex_thread: str | None, copy_progr
                         _check_resume(home, request, session, worker, bound_account, remote)
                         layout = remote.layout
                     else:
-                        program = target(agent, get_tool(agent.tool), home, worker=worker)
-                        if agent.tool == "copilot":
-                            require_local_copilot_version(program)
+                        tool = get_tool(agent.tool)
+                        program = target(agent, tool, home, worker=worker)
+                        if tool.minimum_member_version is not None:
+                            require_local_member_version(tool, program)
                         layout = run_layout(_exchange.local_run_base(home), token)
                 plan = _plan(agent, request, session, layout)
                 if destination == "container":

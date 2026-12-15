@@ -44,12 +44,12 @@ from legion.services.limits.limit_probes import (
 )
 from legion.services.limits import (
     AccountLimits,
-    CopilotLogin,
+    LoginStatus,
     account_limits,
     bars_lines,
     check_account,
-    check_copilot_login,
-    copilot_login_refusal,
+    check_login,
+    login_refusal,
     limits,
     report_lines,
 )
@@ -151,7 +151,7 @@ def test_limits_returns_rows_per_account_in_requested_order(bench: Bench) -> Non
     write_settings(bench.home, ACCOUNTS)
     reports = limits(bench.home, ["copilot-a", "claude-a"])
     assert [(item.account, item.tool) for item in reports] == [("copilot-a", "copilot"), ("claude-a", "claude")]
-    assert [item.reason for item in reports] == ["check failed", "account identity unavailable"]
+    assert [item.reason for item in reports] == ["unreadable reply", "not signed in"]
     assert [len(bench.calls(name)) for name in ("claude", "codex", "copilot", "az")] == [0, 0, 1, 0]
 
 
@@ -369,6 +369,7 @@ def test_cli_limits_displays_bars_for_the_selected_pools(bench: Bench, capsys: p
         "   ↳ shared by linux, third",
         "⚫ personal   —         —       ░░░░░ 0",
         "   ↳ paid: █████ 91",
+        "🟠 Claude · 🔵 Codex · ⚫ Copilot",
     ]
 
 
@@ -377,7 +378,7 @@ def test_cli_limits_displays_unknown_windows_and_running_members(bench: Bench, c
     reports = [
         AccountLimits(account="codex-b", tool="codex", running=1, pool=pool, state="unknown", rows=[LimitRow()], reason="worker unreachable"),
         AccountLimits(account="codex-a", tool="codex", running=2, pool=pool, state="unknown", rows=[LimitRow()], reason="check timed out"),
-        AccountLimits(account="copilot-a", tool="copilot", running=0, state="unknown", rows=[LimitRow()], reason="check failed"),
+        AccountLimits(account="copilot-a", tool="copilot", running=0, state="unknown", rows=[LimitRow()], reason="unreadable reply"),
     ]
     bench.monkeypatch.setattr(limit_service, "limits", lambda *_args, **_kwargs: reports)
     assert run(["--home", str(bench.home), "limits", "--id", "codex-b", "--id", "codex-a", "--id", "copilot-a"]) == 0
@@ -387,7 +388,8 @@ def test_cli_limits_displays_unknown_windows_and_running_members(bench: Bench, c
         "   ↳ shared by a",
         "   ↳ worker unreachable",
         "⚫ a          ?         ?         ?",
-        "   ↳ check failed",
+        "   ↳ unreadable reply",
+        "🟠 Claude · 🔵 Codex · ⚫ Copilot",
     ]
 
 
@@ -401,6 +403,7 @@ def test_cli_limits_uses_the_first_current_reading_in_a_pool(bench: Bench, capsy
     assert capsys.readouterr().out.splitlines()[1:] == [
         "🔵 b        ███░░ 60    — ▶3",
         "   ↳ shared by a, c",
+        "🟠 Claude · 🔵 Codex · ⚫ Copilot",
     ]
 
 
@@ -428,6 +431,7 @@ def test_cli_limits_wraps_between_account_names(bench: Bench, capsys: pytest.Cap
         "              —       ████░ 80",
         "   ↳ shared by alpha-one, beta-two,",
         "     gamma-three",
+        "🟠 Claude · 🔵 Codex · ⚫ Copilot",
     ]
 
 
@@ -446,6 +450,7 @@ def test_cli_limits_shows_when_an_account_block_ends_in_local_time(bench: Bench,
     assert capsys.readouterr().out.splitlines()[1:] == [
         "🔵 a        ░░░░░ 0     —",
         f"   ↳ out until {reset.astimezone():%H:%M}",
+        "🟠 Claude · 🔵 Codex · ⚫ Copilot",
     ]
 
 
@@ -649,7 +654,7 @@ def test_codex_changes_only_the_bucket_returned_by_each_call(bench: Bench) -> No
         assert [(row.limit_id, row.used) for row in result.rows] == [("codex", "12%"), ("fast", f"{used}%"), (None, "unknown")]
         assert result.blocks == ({"fast": datetime.fromtimestamp(reset, UTC)} if used == 100 else {})
     bench.metadata("codex", codex_replies({"error": {"code": -32000}}))
-    with pytest.raises(ProbeError, match=r"^check failed$"):
+    with pytest.raises(ProbeError, match=r"^check rejected by the tool$"):
         direct_probe(bench, 1)
 
 
@@ -853,11 +858,11 @@ def test_copilot_timeout_reports_the_shared_reason(bench: Bench, method: str) ->
 @pytest.mark.parametrize(
     ("reply", "reason"),
     [
-        ("bogus-json", "check failed"),
+        ("bogus-json", "unreadable reply"),
         ({"error": {"code": -32000, "data": {"status": 401}}}, "check unauthorized"),
         ({"error": {"code": 403, "message": "private diagnostic"}}, "check access denied"),
         ({"result": {"rateLimits": []}}, "no limit readout"),
-        ("X" * (257 * 1024), "check failed"),
+        ("X" * (257 * 1024), "unreadable reply"),
     ],
 )
 def test_explicit_failed_reply_is_unknown_with_its_reason(bench: Bench, capsys: pytest.CaptureFixture[str], reply: object, reason: str) -> None:
@@ -873,7 +878,7 @@ def test_explicit_failed_reply_is_unknown_with_its_reason(bench: Bench, capsys: 
 def test_explicit_codex_does_not_read_quota_without_bound_identity(bench: Bench, capsys: pytest.CaptureFixture[str], account: object) -> None:
     write_settings(bench.home, ACCOUNTS)
     bench.metadata("codex", codex_replies({}, account={"result": {"account": account}}))
-    assert explicit_limits(bench, capsys, "codex-a")["reason"] == "account identity unavailable"
+    assert explicit_limits(bench, capsys, "codex-a")["reason"] == ("not signed in" if account is None else "account identity unavailable")
     assert [request["method"] for request in bench.requests("codex")] == ["initialize", "initialized", "account/read"]
 
 
@@ -983,7 +988,7 @@ def test_failed_limits_check_is_unknown_without_private_diagnostics(bench: Bench
     output = capsys.readouterr().out
     assert "private diagnostic" not in output
     [result] = json.loads(output)
-    assert result["reason"] == "check failed"
+    assert result["reason"] == "unreadable reply"
     assert (result["state"], result["observed_at"], result["rows"][0]["left"]) == ("unknown", None, "unknown")
     assert not (bench.home / ".legion/temp/limits").exists()
 
@@ -992,11 +997,26 @@ def measurement(used: str, blocked_until: datetime | None = None) -> Measurement
     return Measurement([LimitRow(window="5h", used=used, reset_at=blocked_until)], time.time(), {None: blocked_until} if blocked_until else {})
 
 
+@pytest.mark.parametrize(
+    ("scope", "seconds", "blocked"),
+    [(None, 3600, True), ("requested-model", 3600, True), ("other-model", 3600, False), (None, -3600, False), (None, None, False)],
+    ids=["account-wide", "exact-model", "unrelated-model", "expired", "unknown-reset"],
+)
+def test_limit_snapshot_only_blocks_on_a_relevant_future_reset(bench: Bench, scope: str | None, seconds: int | None, blocked: bool) -> None:
+    agent = Agent.model_validate(ACCOUNTS[1])
+    now = datetime.now(UTC)
+    reset = now + timedelta(seconds=seconds) if seconds is not None else None
+    quota = Measurement([LimitRow(window="5h", used="100%", reset_at=reset)], now.timestamp(), {scope: reset} if reset else {})
+    reading = check_account(bench.home, agent, model="requested-model", guest_probe=lambda _deadline: quota)
+    assert reading.reset_at == (reset if blocked else None)
+    assert reading.reason is None
+
+
 def test_every_check_is_its_own_live_answer_and_leaves_no_saved_capacity(bench: Bench) -> None:
     write_settings(bench.home, ACCOUNTS)
     agent = Agent.model_validate(ACCOUNTS[1])
     reset = datetime.now(UTC) + timedelta(hours=1)
-    answers: list[Measurement | Exception] = [measurement("100%", reset), measurement("20%"), ProbeError("check failed"), measurement("100%", datetime.now(UTC) - timedelta(seconds=1))]
+    answers: list[Measurement | Exception] = [measurement("100%", reset), measurement("20%"), ProbeError("unreadable reply"), measurement("100%", datetime.now(UTC) - timedelta(seconds=1))]
     seen = []
     for answer in answers:
 
@@ -1007,7 +1027,7 @@ def test_every_check_is_its_own_live_answer_and_leaves_no_saved_capacity(bench: 
 
         result = check_account(bench.home, agent, guest_probe=guest_probe)
         seen.append((result.state, result.reset_at, result.rows[0].left, result.reason))
-    assert seen == [("current", reset, "0%", None), ("current", None, "80%", None), ("unknown", None, "unknown", "check failed"), ("current", None, "0%", None)]
+    assert seen == [("current", reset, "0%", None), ("current", None, "80%", None), ("unknown", None, "unknown", "unreadable reply"), ("current", None, "0%", None)]
     assert not (bench.home / ".legion/temp/limits").exists()
 
 
@@ -1329,11 +1349,16 @@ def test_copilot_pool_matches_login_and_distinguishes_host(bench: Bench) -> None
         assert limits(bench.home, ["copilot-mate"])[0].pool == expected
 
 
-def test_copilot_login_compares_only_the_enrolled_identity(bench: Bench) -> None:
+@pytest.fixture
+def copilot_pin_account(bench: Bench) -> tuple[Agent, ResolvedWorker]:
     write_settings(bench.home, [ACCOUNTS[2]])
     settings = load(bench.home)
     [agent] = settings.agents
-    worker = resolve_worker(settings, agent.worker)
+    return agent, resolve_worker(settings, agent.worker)
+
+
+def test_copilot_login_compares_only_the_enrolled_identity(bench: Bench, copilot_pin_account: tuple[Agent, ResolvedWorker]) -> None:
+    agent, worker = copilot_pin_account
     identity = ("github.com", "sample-user")
     save_retry_deadline(bench.home, agent, time.time() + 60)
     retry_at = retry_deadline(bench.home, agent)
@@ -1344,17 +1369,17 @@ def test_copilot_login_compares_only_the_enrolled_identity(bench: Bench) -> None
         assert before + 30 <= deadline <= time.monotonic() + 30
         return identity
 
-    assert check_copilot_login(bench.home, agent, worker, login) == "no pin"
-    assert check_copilot_login(bench.home, agent, worker, lambda _: None) == "signed out"
+    assert check_login(bench.home, agent, worker, login) == "no pin"
+    assert check_login(bench.home, agent, worker, lambda _: None) == "signed out"
     assert enroll_identity(bench.home, agent, worker, identity)
-    assert check_copilot_login(bench.home, agent, worker, login) == "pinned"
+    assert check_login(bench.home, agent, worker, login) == "pinned"
     for other in [("github.example.test", identity[1]), (identity[0], "other-user")]:
-        assert check_copilot_login(bench.home, agent, worker, lambda _, other=other: other) == "other identity"
+        assert check_login(bench.home, agent, worker, lambda _, other=other: other) == "other identity"
 
     def failed(_: float) -> tuple[str, str]:
         raise ThrottledError(time.time() + 120)
 
-    assert check_copilot_login(bench.home, agent, worker, failed) == "failed"
+    assert check_login(bench.home, agent, worker, failed) == "failed"
     assert retry_deadline(bench.home, agent) == retry_at
     storage = bench.home / ".legion/temp/limits"
     [pin] = (storage / "identity").iterdir()
@@ -1367,20 +1392,17 @@ def test_copilot_login_compares_only_the_enrolled_identity(bench: Bench) -> None
     replacement = ("github.com", "other-user")
     assert enroll_identity(bench.home, agent, worker, replacement)
     assert key_path.read_bytes() == key
-    assert check_copilot_login(bench.home, agent, worker, login) == "other identity"
-    assert check_copilot_login(bench.home, agent, worker, lambda _: replacement) == "pinned"
+    assert check_login(bench.home, agent, worker, login) == "other identity"
+    assert check_login(bench.home, agent, worker, lambda _: replacement) == "pinned"
     pin.write_bytes(b"invalid fingerprint")
-    assert check_copilot_login(bench.home, agent, worker, lambda _: replacement) == "failed"
+    assert check_login(bench.home, agent, worker, lambda _: replacement) == "failed"
     assert not enroll_identity(bench.home, agent, worker, None)
     assert not pin.exists()
-    assert check_copilot_login(bench.home, agent, worker, login) == "no pin"
+    assert check_login(bench.home, agent, worker, login) == "no pin"
 
 
-def test_enrolling_copilot_identity_reports_a_malformed_pool_key(bench: Bench) -> None:
-    write_settings(bench.home, [ACCOUNTS[2]])
-    settings = load(bench.home)
-    [agent] = settings.agents
-    worker = resolve_worker(settings, agent.worker)
+def test_enrolling_copilot_identity_reports_a_malformed_pool_key(bench: Bench, copilot_pin_account: tuple[Agent, ResolvedWorker]) -> None:
+    agent, worker = copilot_pin_account
     storage = bench.home / ".legion/temp/limits"
     storage.mkdir(parents=True)
     key_path = storage / "pool-key"
@@ -1393,11 +1415,8 @@ def test_enrolling_copilot_identity_reports_a_malformed_pool_key(bench: Bench) -
     assert not (storage / "identity").exists()
 
 
-def test_enrolling_copilot_identity_refuses_a_linked_pool_key(bench: Bench) -> None:
-    write_settings(bench.home, [ACCOUNTS[2]])
-    settings = load(bench.home)
-    [agent] = settings.agents
-    worker = resolve_worker(settings, agent.worker)
+def test_enrolling_copilot_identity_refuses_a_linked_pool_key(bench: Bench, copilot_pin_account: tuple[Agent, ResolvedWorker]) -> None:
+    agent, worker = copilot_pin_account
     storage = bench.home / ".legion/temp/limits"
     target = bench.home / "outside-limits"
     target.mkdir()
@@ -1418,8 +1437,8 @@ def test_enrolling_copilot_identity_refuses_a_linked_pool_key(bench: Bench) -> N
         ("failed", "could not verify Copilot sign-in for account copilot-a"),
     ],
 )
-def test_copilot_login_refusals(result: CopilotLogin, description: str | None) -> None:
-    assert copilot_login_refusal("copilot-a", result) == (f"{description}; run legion account signin copilot-a" if description else None)
+def test_login_refusals(result: LoginStatus, description: str | None) -> None:
+    assert login_refusal(Agent.model_validate(ACCOUNTS[2]), result) == (f"{description}; run legion account signin copilot-a" if description else None)
 
 
 @pytest.mark.integration
@@ -1545,7 +1564,7 @@ def test_self_hosted_codex_limits(bench: Bench, placement: str, capsys: pytest.C
         "------- ----  ------- ---- ------ ---- --------- ------",
         "codex-a codex 0       -    -      -    -         local · no limit",
     ]
-    assert bars_lines([reading]) == ["            5 hours   week      month", "🔵 a        local · no limit"]
+    assert bars_lines([reading]) == ["            5 hours   week      month", "🔵 a        local · no limit", "🟠 Claude · 🔵 Codex · ⚫ Copilot"]
     result = explicit_limits(bench, capsys, "codex-a")
     assert (result["state"], result["rows"][0]["status"], result["pool"], result["plan"]) == ("unlimited", "local · no limit", None, None)
     assert not bench.calls("codex")

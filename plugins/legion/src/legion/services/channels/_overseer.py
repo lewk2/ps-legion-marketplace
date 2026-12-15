@@ -2,7 +2,6 @@
 # Hand-built, reason: Legion's launch/resume policy is application behavior; no library supplies it.
 
 import base64
-import fnmatch
 import os
 import re
 import shutil
@@ -25,15 +24,6 @@ from pydantic import (
     TypeAdapter,
 )
 
-from legion.services.channels import (
-    _bridge,
-    _channel,
-    _receivers,
-    _teams,
-    _teams_pairing,
-    _telegram,
-)
-from legion.services.repository import _lease, _repository
 from legion.core import (
     _home,
     _run,
@@ -52,22 +42,31 @@ from legion.core._launch_record import (
     publish_launch,
 )
 from legion.core._lease_record import Lease
-from legion.services.accounts import _launchers
-from legion.services.accounts._accounts import get_tool
-from legion.services.accounts._launch import run_account
 from legion.core._settings_models import (
+    NAME_PATTERN,
     Agent,
     Channel,
     ChannelDescriptor,
     ChannelState,
-    NAME_PATTERN,
     PersonalisationSettings,
     resolve_worker,
 )
+from legion.services.accounts import _launchers
+from legion.services.accounts._accounts import get_tool
+from legion.services.accounts._launch import run_account
+from legion.services.channels import (
+    _bridge,
+    _channel,
+    _receivers,
+    _teams,
+    _teams_pairing,
+    _telegram,
+)
+from legion.services.repository import _lease, _repository
 
 WINDOWS = sys.platform == "win32"
 SETUP_QUESTION = "This repository is not set up. Set it up (private)? [Y/n]"
-PARENT_VARIABLES = ("NO_COLOR", "TERM", "CLAUDECODE", "CLAUDE_CODE_*", "LEGION_ROLE", "LEGION_TASK")
+PARENT_VARIABLES = {"NO_COLOR", "TERM", "LEGION_ROLE", "LEGION_TASK"}
 CONVERSATION_ID = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 CHANNEL_CHANGED = "channel settings changed since this launch was prepared; run legion again"
 
@@ -342,7 +341,7 @@ def _check_launch_vault(launch: Launch, *, console_fallback: bool = False) -> No
 
 
 def _environment(launch: Launch) -> dict[str, str]:
-    environment = {name: value for name, value in _run.launch_environment().items() if not any(fnmatch.fnmatchcase(name.upper(), pattern) for pattern in PARENT_VARIABLES)}
+    environment = {name: value for name, value in _run.launch_environment().items() if name.upper() not in PARENT_VARIABLES}
     return environment | launch.environment
 
 

@@ -6,6 +6,8 @@ If installation reports a new terminal is needed for PATH, ask the owner to open
 
 If winget is unavailable or fails, follow the [method choice](../../legion-overseer/references/tools.md).
 
+Codex CLI supports local and container accounts and SSH accounts on Windows, Linux and macOS.
+
 Legion reads installed plugin state with `codex plugin list --json --marketplace <marketplace>`. It uses `ps-legion-marketplace` for Legion and the pinned marketplace for the knowledge plugin.
 
 ## Platform methods and integrity

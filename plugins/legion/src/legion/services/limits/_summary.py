@@ -6,6 +6,7 @@ from pathlib import Path
 
 from legion.core._atomic_write import atomic_write_bytes
 from legion.core._home import owner_path_safe
+from legion.core._plugin import PackagedToolsError
 from legion.core._settings_io import SettingsError
 from legion.core._settings_models import Agent, ResolvedWorker
 from legion.services.limits import LimitsError, check_account
@@ -49,8 +50,10 @@ def limit_summary(home: Path, agent: Agent, worker: ResolvedWorker, *, guest_pro
         reading = _reading(home, agent, worker, guest_probe, progress)
     except LimitsError:
         return f"{agent.id}: unknown (worker unreachable)"
+    except PackagedToolsError as error:
+        return f"{agent.id}: {error}"
     except (OSError, RuntimeError, SettingsError, ValueError):
-        return f"{agent.id}: unknown (check failed)"
+        return f"{agent.id}: unknown (could not read limit status)"
     if reading.state == "unlimited":
         return f"{agent.id}: unlimited"
 
@@ -77,6 +80,6 @@ def limit_summary(home: Path, agent: Agent, worker: ResolvedWorker, *, guest_pro
     if reading.reset_at is not None and reading.reset_at > now:
         windows.append(f"out until {reset_label(reading.reset_at)}")
     if not windows:
-        reason = reading.reason or ("pay per use" if agent.provider else "no limit readout")
+        reason = reading.display_reason or ("pay per use" if agent.provider else "no limit readout")
         windows.append(f"unknown ({reason})")
     return f"{agent.id}: {' | '.join(windows)}"

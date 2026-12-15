@@ -38,7 +38,7 @@ from legion.core._home import (
     same_path,
     settings_path,
 )
-from legion.core._plugin import DEFAULT_SOURCE, PLUGIN_ROOT
+from legion.core._plugin import DEFAULT_SOURCE, PLUGIN_ROOT, PackagedToolsError
 from legion.core._settings_models import (
     Agent,
     CatalogTool,
@@ -46,16 +46,16 @@ from legion.core._settings_models import (
     PluginPin,
     ToolDescriptor,
     ToolsCatalog,
-    CONTAINER_TOOLS,
-    REMOTE_TOOLS,
     NAME_PATTERN,
     container_name,
     parse_worker,
     resolve_worker,
 )
-from legion.core._validate import read_text
-from legion.services.channels import _teams
+from legion.core._skill_limits import tool_label
+from legion.core._validate import placement_refusal
 from legion.services.accounts import _accounts, _launchers
+from legion.services.accounts._profile import Profile, account_profile
+from legion.services.channels import _teams
 from legion.services.installation import (
     _knowledge_hub,
     _tool_install,
@@ -102,6 +102,7 @@ ERRORS = (
     FootprintError,
     OSError,
 )
+SETUP_ERRORS = (*ERRORS, PackagedToolsError, SecurityError)
 
 
 @contextmanager
@@ -212,8 +213,7 @@ def _update_target(home: Path, entry: CatalogTool, folder: Path, settings: Perso
         None,
     )
     name = f"{account} ({folder})" if account else str(folder)
-    tool = {"claude": "Claude", "codex": "Codex", "copilot": "Copilot"}.get(entry.id, entry.id)
-    return _plugins.UpdateTarget(tool, name, click.echo)
+    return _plugins.UpdateTarget(tool_label(entry.id), name, click.echo)
 
 
 def _failed_check(changes: Plan, target: _plugins.UpdateTarget, error: Exception) -> None:
@@ -496,16 +496,13 @@ def _command_step(
 
 
 def add_account(home: Path, tool_id: str, account: str | None, worker: str, *, yes: bool, source: str | None, legion: str = "legion", approval: str | None = None) -> int:
-    errors = (*ERRORS, WorkerError, DispatchError, SecurityError, ValueError)
+    errors = (*SETUP_ERRORS, WorkerError, DispatchError, ValueError)
     options = f" --source {_generated.owner_shell_literal(source)}" if source is not None else ""
 
     def operand(value: str) -> str:
         return value if re.fullmatch(NAME_PATTERN, value) else _generated.owner_shell_literal(value)
 
     destination, alias = parse_worker(worker)
-    if (destination == "container" and tool_id not in CONTAINER_TOOLS) or (destination == "ssh" and tool_id not in REMOTE_TOOLS):
-        click.echo(f"{' '.join(tool_id.split()).capitalize()} runs on this machine only for now.", err=True)
-        return 1
     placement_flag = ""
     if alias is not None:
         placement_flag = f" --remote {operand(alias)}"
@@ -522,6 +519,8 @@ def add_account(home: Path, tool_id: str, account: str | None, worker: str, *, y
     try:
         with saved_path():
             tool = _accounts.get_tool(tool_id)
+            if alias is None and (reason := placement_refusal(tool, destination)):
+                raise LifecycleError(reason)
             settings = _settings_io.load_or_empty(home)
             if alias is not None:
                 if source is not None:
@@ -666,12 +665,11 @@ def _profile_add_steps(changes: Plan, home: Path, settings: PersonalisationSetti
         if prerequisites:
             changes.steps.append(Step("Verify container prerequisites and apply the listed steps.", "container prerequisites", home, partial(_provision_container, prerequisites)))
             changes.notices.extend(prerequisite.hint for prerequisite in prerequisites)
-        if existing is None or not folder.is_dir() or (tool.id == "codex" and not (folder / "config.toml").is_file()):
-            action = f"Create dedicated account folder {folder}"
-            if tool.id == "codex":
-                action += " and set Codex to save its login there"
-            if existing is None:
-                action = f"Record {account} {location}. {action}"
+        profile = account_profile(home, folder, tool, worker=True)
+        if existing is None or not folder.is_dir() or (profile is not None and not profile.path.is_file()):
+            prefix = f"Record {account} {location}. " if existing is None else ""
+            edits, _ = profile.changes("preview") if profile is not None else ([], [])
+            action = " and ".join([f"{prefix}Create dedicated account folder {folder}", *edits])
 
             def check_container() -> None:
                 if not prerequisites:
@@ -740,61 +738,6 @@ def _initialize_notes(home: Path, notes: Path, say: Say) -> str:
             return "already done"
         _generated.write_generated(notes, NOTES_TEMPLATE.read_text(encoding="utf-8-sig"), executable=False)
     return "created"
-
-
-def _account_settings_changes(folder: Path, tool: ToolDescriptor) -> tuple[dict[str, object], bool, list[str]]:
-    file = folder / "settings.json"
-    try:
-        data = json.loads(read_text(file)) if file.exists() else {}
-    except ValueError as error:
-        raise LifecycleError(f"cannot read {file}: {error}") from error
-    if not isinstance(data, dict):
-        raise LifecycleError(f"cannot read {file}: not a JSON object")
-
-    rules = tool.allow_rules or []
-    needs_rules = bool(rules) and _add_permission_rules(file, data, rules)
-    changed = []
-    for key, defaults in (tool.account_settings or {}).items():
-        if key not in data:
-            data[key] = defaults.copy()
-            changed.append(key)
-        elif isinstance(current := data[key], dict):
-            missing = {name: value for name, value in defaults.items() if name not in current}
-            if missing:
-                current.update(missing)
-                changed.append(key)
-    return data, needs_rules, changed
-
-
-def _add_permission_rules(file: Path, data: dict[str, object], rules: list[str]) -> bool:
-    permissions = data.get("permissions")
-    if permissions is None:
-        permissions = data["permissions"] = {}
-    if not isinstance(permissions, dict):
-        raise LifecycleError(f"cannot read {file}: permissions is not an object")
-    current = permissions.get("allow")
-    if current is None:
-        current = []
-    if isinstance(current, str):
-        current = [current]
-    if not isinstance(current, list):
-        raise LifecycleError(f"cannot read {file}: permissions.allow is not a list or a rule")
-    missing = [rule for rule in rules if rule not in current]
-    if not missing:
-        return False
-    permissions["allow"] = [*[rule for rule in current if rule], *missing]
-    return True
-
-
-def _pending_account_settings(folder: Path, tool: ToolDescriptor) -> tuple[bool, list[str]]:
-    if not (tool.allow_rules or tool.account_settings):
-        return False, []
-    try:
-        _, needs_rules, missing_settings = _account_settings_changes(folder, tool)
-    except (OSError, ValueError):
-        # Report the account settings error when applying the plan.
-        return bool(tool.allow_rules), list(tool.account_settings or {})
-    return needs_rules, missing_settings
 
 
 def _install_cli(home: Path, entry: CatalogTool, say: Say) -> str:
@@ -871,16 +814,13 @@ def _profile_steps(
     if prepare is not None:
         steps.append(prepare)
     tool = _accounts.get_tool(agent.tool)
-    needs_rules, missing_settings = _pending_account_settings(folder, tool)
-    actions: list[str] = []
-    if needs_plugin:
-        actions.append(f"Install legion for {entry.id} in {folder}")
-    if needs_rules:
-        actions.append(f"Allow {', '.join(tool.allow_rules or [])} in {folder / 'settings.json'}")
-    if missing_settings:
-        actions.append(f"Set defaults for {', '.join(missing_settings)} in {folder / 'settings.json'}")
+    profile = account_profile(home, folder, tool)
+    actions = [f"Install legion for {entry.id} in {folder}"] if needs_plugin else []
+    if profile is not None:
+        pending, _ = profile.changes("preview")
+        actions.extend(pending)
     if actions:
-        action = partial(_setup_account, home, agent, entry, tool, source, roots, needs_plugin)
+        action = partial(_setup_account, home, agent, entry, profile, source, roots, needs_plugin)
         steps.append(Step(" and ".join(actions), agent.id, folder, action))
     elif notices is not None:
         notices.extend(f"skip: {key} in {folder} (already done)" for key in tool.account_settings or {})
@@ -891,7 +831,7 @@ def _setup_account(
     home: Path,
     agent: Agent,
     entry: CatalogTool,
-    tool: ToolDescriptor,
+    profile: Profile | None,
     source: _plugins.Source,
     roots: list[Copy],
     needs_plugin: bool,
@@ -901,15 +841,10 @@ def _setup_account(
     command = _targets.account_command(home, entry, agent.command)
     if command is None:
         raise LifecycleError(f"{entry.id} command is missing; install it or repair the configured command.")
-    if tool.allow_rules or tool.account_settings:
-        data, needs_rules, changed = _account_settings_changes(folder, tool)
-        if needs_rules or changed:
-            _generated.write_generated(folder / "settings.json", json.dumps(data, indent=2, ensure_ascii=False) + "\n", executable=False)
-        if tool.allow_rules and not needs_rules:
-            say(f"skip: permission rules in {folder} (already done)")
-        for key in tool.account_settings or {}:
-            if key not in changed:
-                say(f"skip: {key} in {folder} (already done)")
+    if profile is not None:
+        _, notices = profile.changes("apply")
+        for notice in notices:
+            say(f"skip: {notice} (already done)")
     entry = entry.model_copy(update={"command": command})
     copy = _plugins.registered_copy(entry, folder)
     if copy:
@@ -1087,7 +1022,7 @@ def first_run(home: Path, *, setup_completed: bool = False) -> None:
                 changes.notices.clear()
                 changes.name = "finish"
                 changes.source_label = None
-                result = apply(changes, yes=True, errors=ERRORS) if changes.steps else None
+                result = apply(changes, yes=True, errors=SETUP_ERRORS) if changes.steps else None
                 if pending:
                     if not changes.steps:
                         click.echo("Finish plan:")
@@ -1101,7 +1036,7 @@ def first_run(home: Path, *, setup_completed: bool = False) -> None:
             _generated.write_generated(stamp, version + "\n", executable=False)
     except _settings_io.OldChannelRowsError:
         return
-    except ERRORS as error:
+    except SETUP_ERRORS as error:
         if setup_completed:
             raise
         click.echo(f"First-run check: {' '.join(str(error).split())}", err=True)
