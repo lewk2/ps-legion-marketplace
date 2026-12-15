@@ -874,7 +874,7 @@ def _report_worker(context: click.Context, change: Callable[[], list[str]]) -> N
     _report_lines(context, change, (WorkerError, SettingsError, ValueError, OSError))
 
 
-@account.command("add", help="Add a new claude, codex or copilot account. Omit placement options for a local account.")
+@account.command("add", help="Add a claude, codex or copilot account or register a local agy reviewer. Omit placement options for a local account.")
 @click.argument("tool")
 @click.option("--yes", is_flag=True, help="Apply without asking.")
 @click.argument("account_id", required=False, metavar="[ID]")
@@ -1088,7 +1088,7 @@ def run_command(context: click.Context, account: str, arguments: tuple[str, ...]
         context.exit(1)
 
 
-@account.command("rename", help="Give an account a new id; its folder stays")
+@account.command("rename", help="Give an account a new id and keep any existing folder")
 @click.argument("account_id", metavar="ID")
 @click.argument("new_id")
 @click.pass_context
@@ -1098,7 +1098,7 @@ def account_rename(context: click.Context, account_id: str, new_id: str) -> None
     _report_account(context, lambda: _accounts.rename(_home.legion_home(context.obj), account_id, new_id))
 
 
-@account.command("remove", help="Remove an account (its folder is kept)")
+@account.command("remove", help="Remove an account and keep any existing folder")
 @click.argument("account_id", metavar="ID")
 @click.option("--forget", is_flag=True, help="Forget the account here even if its worker cannot be reached (it stays set up on the worker).")
 @click.pass_context

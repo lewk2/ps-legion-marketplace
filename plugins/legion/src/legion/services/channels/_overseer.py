@@ -56,6 +56,7 @@ from legion.core._settings_models import (
     NAME_PATTERN,
     PersonalisationSettings,
     resolve_worker,
+    worker_only_tools,
 )
 
 WINDOWS = sys.platform == "win32"
@@ -147,7 +148,7 @@ def _select(settings: PersonalisationSettings, account: Optional[str], tool: Opt
         if tool and selected.tool != tool:
             raise OverseerError(f"account '{account}' is a {selected.tool} account, not {tool}")
         return selected
-    eligible = [agent for agent in settings.agents if resolve_worker(settings, agent.worker).kind == "local" and (not tool or agent.tool == tool)]
+    eligible = [agent for agent in settings.agents if agent.tool not in worker_only_tools() and resolve_worker(settings, agent.worker).kind == "local" and (not tool or agent.tool == tool)]
     for channel_id in channels:
         channel = _owned_channel(settings, channel_id, guardian)
         supported = _channel._descriptor(channel.kind).launch
@@ -893,7 +894,7 @@ def _select_launch(
     pick: bool,
 ) -> tuple[Launch, bool]:
     bare = not (account or tool or channels or arguments)
-    known = {agent.id for agent in settings.agents}
+    known = {agent.id for agent in settings.agents if agent.tool not in worker_only_tools()}
     last = load_last(repo, home)
     saved_account = last.account if last is not None and last.guardian == guardian and last.account in known else None
     if bare and not pick:

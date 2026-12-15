@@ -11,7 +11,7 @@ from jsonschema import Draft7Validator
 from pydantic import ValidationError
 
 from legion.core import _home, _validate
-from legion.core._settings_models import ToolDescriptor
+from legion.core._settings_models import PersonalisationSettings, ToolDescriptor
 
 if sys.platform == "win32":
     import _winapi
@@ -23,6 +23,34 @@ OWNER = FIXTURES / "personalisation" / "valid-owner.json"
 FOUNDRY = FIXTURES / "personalisation" / "valid-foundry.json"
 SUFFIX = "; run legion setup to update your settings"
 OLD_CHANNEL_ROWS = "Replace accounts in each channel row with its guardian in personalisation.json, then run legion validate."
+
+
+def test_agy_rejects_second_registration() -> None:
+    first = {"id": "reviewer", "tool": "agy", "configDir": "~/first"}
+    second = {"id": "another", "tool": "agy", "configDir": "~/second"}
+    data = {"schemaVersion": 1, "agents": [first, second], "channels": []}
+    with pytest.raises(ValidationError, match="only one agy"):
+        PersonalisationSettings.model_validate(data)
+    assert "only one agy" in _validate.validate_text("personalisation", json.dumps(data))[0]
+
+
+@pytest.mark.parametrize(
+    "options",
+    [
+        {"command": "custom"},
+        {"provider": {"kind": "foundry", "endpoint": "https://example.org", "deployments": [{"name": "model"}], "default": "model"}},
+        {"worker": "container"},
+        {"worker": "build-box"},
+    ],
+)
+def test_agy_requires_stock_local_registration(options: dict[str, Any]) -> None:
+    agent = {"id": "reviewer", "tool": "agy", **options}
+    if options.get("worker") != "build-box":
+        agent["configDir"] = "~/reviewer"
+    data = {"schemaVersion": 1, "agents": [agent], "channels": []}
+    assert _validate.validate_text("personalisation", json.dumps(data), references=False)
+    schema = json.loads((REPO / "plugins/legion/schemas/personalisation.schema.json").read_bytes())
+    assert not Draft7Validator(schema).is_valid(data)
 
 
 def test_agy_discovery_rejects_duplicate_ids(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

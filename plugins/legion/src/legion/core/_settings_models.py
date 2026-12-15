@@ -1,5 +1,7 @@
 import re
 from dataclasses import dataclass
+from functools import cache
+from pathlib import Path
 from typing import (
     Annotated,
     Literal,
@@ -24,6 +26,8 @@ from pydantic import (
 from pydantic.alias_generators import to_camel
 from pydantic.json_schema import JsonSchemaValue
 from pydantic_core import InitErrorDetails, PydanticCustomError
+
+from legion.core._plugin import PLUGIN_ROOT
 
 DEFAULT_REREAD_HOURS = 2
 
@@ -198,10 +202,21 @@ def ssh_selector(alias: str) -> str:
     return f"ssh:{alias}" if alias in _HOST_WORKERS else alias
 
 
+@cache
+def worker_only_tools() -> frozenset[str]:
+    return frozenset(tool.id for tool in read_descriptors(PLUGIN_ROOT, ToolDescriptor, "tool.json") if tool.plugin is None)
+
+
 def _agent_schema(schema: JsonSchemaValue, model: type[SettingsModel]) -> None:
     _settings_schema(schema, model)
     schema["required"] = [name for name in schema["required"] if name != "configDir"]
     del schema["properties"]["configDir"]["default"]
+    schema["allOf"] = [
+        {
+            "if": {"properties": {"tool": {"enum": sorted(worker_only_tools())}}},
+            "then": {"properties": {"worker": {"const": "local"}, "command": False, "provider": False}},
+        }
+    ]
     schema["if"] = {"required": ["worker"], "properties": {"worker": {"not": {"anyOf": [{"const": "local"}, {"pattern": _CONTAINER_PATTERN}]}}}}
     schema["then"] = {"properties": {to_camel(name): False for name in _REMOTE_REFUSED}}
     schema["else"] = {
@@ -217,7 +232,7 @@ class Agent(SettingsModel):
     id: Name = Field(description="Unique lowercase hyphenated account id.")
     tool: Name = Field(description="CLI provider.")
     # Unset only for a remote account, which the validator below enforces; typed as text so code for accounts on this machine stays simple.
-    config_dir: Text = Field(cast(str, None), description="Concrete account configuration folder. New accounts use ~/.legion/agents/<id>/. A remote account has none: its folder is on the worker.")
+    config_dir: Text = Field(cast(str, None), description="Account folder, normally ~/.legion/agents/<id>/. Worker-only tools reserve the path without creating a folder. SSH accounts omit it.")
     command: Annotated[Optional[Text], Field(description="The account's own CLI program, only when it is not the tool's stock command. Subscription accounts only.")] = None
     provider: Optional[Provider] = None
     worker: Optional[str] = Field(
@@ -273,6 +288,8 @@ class Agent(SettingsModel):
     @model_validator(mode="after")
     def _placement_fields(self) -> Self:
         destination, _ = parse_worker(self.worker)
+        if self.tool in worker_only_tools() and (destination != "local" or self.command is not None or self.provider is not None):
+            raise ValueError(f"tool '{self.tool}' requires a local account without command or provider")
         if destination == "local":
             return self
         refused = _REMOTE_REFUSED if destination == "ssh" else _CONTAINER_REFUSED
@@ -300,6 +317,13 @@ class PersonalisationSettings(SettingsModel):
     workers: Optional[list[Worker]] = None
     knowledge_enabled: Optional[bool] = None
     reread_hours: int = Field(DEFAULT_REREAD_HOURS, alias="reread_hours", ge=0, description="Hours between overseer context rereads. Zero disables periodic rereads.")
+
+    @model_validator(mode="after")
+    def _one_registration_per_worker_tool(self) -> Self:
+        for tool in worker_only_tools():
+            if sum(agent.tool == tool for agent in self.agents) > 1:
+                raise ValueError(f"only one {tool} account can be registered in these settings")
+        return self
 
     @model_validator(mode="before")
     @classmethod
@@ -646,6 +670,20 @@ class ToolDescriptor(ToolModel):
                 if (name in self.identity_environment.model_fields_set) != (self.plugin is not None):
                     raise ValueError("identityEnvironment requires configVariable and directory together for plugin tools only")
         return self
+
+
+def read_descriptors[Descriptor: ToolDescriptor | ChannelDescriptor](root: Path, model: type[Descriptor], file_name: str) -> list[Descriptor]:
+    paths = sorted((root / "skills").glob(f"legion-*/{file_name}"))
+    descriptors = [model.model_validate_json(path.read_text(encoding="utf-8")) for path in paths]
+    seen: set[str] = set()
+    for descriptor in descriptors:
+        if descriptor.id in seen:
+            raise ValueError(f"duplicate {Path(file_name).stem} id '{descriptor.id}'")
+        seen.add(descriptor.id)
+    for path, descriptor in zip(paths, descriptors, strict=True):
+        if path.parent.name != f"legion-{descriptor.id}":
+            raise ValueError(f"descriptor id '{descriptor.id}' does not match its skill directory: {path}")
+    return descriptors
 
 
 class CatalogTool(ToolModel):

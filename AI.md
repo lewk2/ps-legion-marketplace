@@ -26,7 +26,7 @@ curl -fsSL https://raw.githubusercontent.com/BlackGad/ps-legion-marketplace/main
 | Track | `-Ref <release-or-main>` | `--main` selects main |
 | Home folder | `-HomeRoot <home>` | Uses shell `HOME` |
 
-The release track uses `stable`. For an installed CLI, put `--home <home>` before the verb. Use `legion account add <tool> [<id>] [--remote <alias>] [--container <name>] [--yes]` to prepare the selected account, then have the owner sign in using the printed login command. Use `legion setup [--knowledge/--no-knowledge] [--yes]` to finish setup and optionally set the knowledge choice. When setup refreshes the command and creates the run directory, it records the home version in that run. [Installer options](docs/reference.md)
+The release track uses `stable`. For an installed CLI, put `--home <home>` before the verb. Use `legion account add <tool> [<id>] [--remote <alias>] [--container <name>] [--yes]` to prepare the selected account, then pass any printed sign-in command to the owner. Use `legion setup [--knowledge/--no-knowledge] [--yes]` to finish setup and optionally set the knowledge choice. When setup refreshes the command and creates the run directory, it records the home version in that run. [Installer options](docs/reference.md)
 
 The lifecycle plan prints `Apply? [y/N]` when approval is needed. Success, a no-work plan, a successful preview and a declined plan exit 0. A failed lifecycle step exits 1. A plan with no work reports `Nothing to do.` or a more specific line beginning with that text. A completed preview reports `Nothing changed (dry run).` Skipped work can print `skip: <what> (already done)`.
 
@@ -65,8 +65,8 @@ A limit snapshot has `state` (`current`, `unlimited` or `unknown`), `observed_at
 | `legion lease take [--repo <path>]` | Prints the lease result, then a pointer to the rebuilt context pack or `context pack not built: <reason>`. A repeat from the holder skips the lease write and refreshes the pack. A new take requires a Guardian launch receipt for the target repository. |
 | `legion lease release [--repo <path>]` | Releases the calling session's lease. |
 | `legion wait <id> [--timeout <seconds>]` | Reads the journaled result of a dispatch by ID, including after an overseer restart or closure. Reports its state, any recorded failure reason, evidence paths, and session ID when known. Use `--timeout 0` to poll. Exit codes are 0 done, 1 failed, 2 unknown ID or bad usage, 3 stopped, 4 lost, and 5 pending or overdue. |
-| `legion account remove <id> [--forget]` | Removes the account record and keeps the profile. On an unreachable worker it keeps the record unless `--forget` is given. |
-| `legion account rename <id> <new-id>` | Renames an eligible account and keeps the profile. |
+| `legion account remove <id> [--forget]` | Removes the account record and keeps any profile. On an unreachable worker it keeps the record unless `--forget` is given. |
+| `legion account rename <id> <new-id>` | Renames an eligible account and keeps any profile. |
 | `legion remote deploy <alias> [--tool claude\|codex\|copilot]... [--ref main] [--yes]` | Previews worker preparation or update and applies it after owner approval. Pass `--tool` once per tool in any order. The Copilot option prepares the CLI. Copilot account add and dispatch are refused on SSH workers. |
 | `legion remote remove <alias>` | Removes the local enrollment once its accounts are removed. |
 | `legion account signin <id>` | Opens interactive sign-in using the saved placement. |

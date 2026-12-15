@@ -409,7 +409,7 @@ A host and a worker on different protocols refuse each other (`services/workers/
 | Local members use the owner's installed tools | Their checks run on the host setup | They use the owner's host access in a private checkout. Contained can isolate member work in a separate Linux checkout |
 | One-commit exchange for every placement | The same checked import works with a fresh checkout on each run | Tasks that need older history get it from the overseer in their brief |
 | Integer exchange protocol | Host and worker verify the protocol on every exchange command | Wire changes to a released protocol require a new protocol number |
-| One config folder per account | Many logins of one CLI side by side | Each folder is logged in and updated separately |
+| One config folder per plugin account | Many logins of one CLI side by side | Each folder is logged in and updated separately |
 
 ## Working on legion
 

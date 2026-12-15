@@ -28,7 +28,7 @@ The install one-liners are in the [README](../README.md#quick-start). The bootst
 
 ### Install and update targets
 
-Install targets the stock CLI folders (`~/.claude`, `~/.codex`, `~/.copilot`) for commands on PATH and accounts recorded in personalisation. Update and uninstall use the same targets. If no CLI is found, install prints hints. To install a CLI with a local account, run `legion account add <tool>`.
+Install targets the stock CLI folders (`~/.claude`, `~/.codex`, `~/.copilot`) for commands on PATH and plugin accounts recorded in personalisation. Update and uninstall use the same targets. If no CLI is found, install prints hints. To install a CLI with a local account, run `legion account add <tool>`.
 
 - **Install** skips completed steps and preserves hook approval. It can create missing account folders.
 - **Update** refreshes installed copies, including disabled ones, and installs missing copies across accounts and outlanders. With no changes it prints `Nothing to do. Legion is already up to date.`
@@ -175,11 +175,11 @@ legion account add claude
 
 From any directory, use `legion account add <tool> [<id>] [--remote <alias>] [--container <name>]`. Omit both placement flags for local, use `--container default` or `--container <name>` for a container, or use `--remote <alias>` for SSH. See [member placement](#member-placement).
 
-1. Review the selected ID. Adding the same tool again without an explicit ID creates another account. For SSH, Legion verifies the ID at both ends and checks the stock tool on the worker's non-interactive PATH. Supply an existing ID to adopt a matching account.
+1. Review the selected ID. Adding the same plugin tool again without an explicit ID creates another account. For `agy`, see [Register a local Antigravity reviewer](../plugins/legion/skills/legion-agy/references/accounts.md). For SSH, Legion verifies the ID at both ends and checks the stock tool on the worker's non-interactive PATH. Supply an existing ID to adopt a matching account.
 2. Approve the plan when prompted. To apply separately, use the printed command with its ID and approval code. Adding an account can run during an overseer session. The plan names any remote installer it needs.
-3. After setup succeeds, run the printed sign-in command yourself. On failure, use the printed retry command. An occupied container account folder is preserved. Its retry uses the same home and environment and omits the ID.
+3. After setup succeeds, run any printed sign-in command yourself. On failure, use the printed retry command. An occupied container account folder is preserved. Its retry uses the same home and environment and omits the ID.
 
-For a local account, setup installs the missing stock tool, prepares `~/.legion/agents/<id>`, and installs Legion and the optional knowledge plugin before login. It displays plugin commands and output. Run the printed `log in: <command>` outside Legion once. It starts the tool with the account folder variable set.
+For a local plugin account, setup installs the missing stock tool, prepares `~/.legion/agents/<id>`, and installs Legion and the optional knowledge plugin before login. It displays plugin commands and output. Run the printed `log in: <command>` outside Legion once. It starts the tool with the account folder variable set.
 
 If CLI installation fails or needs a new terminal, retry the add when the tool is available. If the account exists but plugin installation failed, run `legion setup`. For command, PATH or whole-home repairs, run setup or update explicitly. Start the overseer with `legion --account <id>` or `legion pick`.
 
@@ -188,7 +188,7 @@ If CLI installation fails or needs a new terminal, retry the add when the tool i
 Install, update, uninstall, setup and `legion account add` show their plans and ask `Apply? [y/N]` once when the plan needs approval. Answer `y` in the terminal or pipe a yes into the command. Pressing Enter or closing input declines. Use `--yes` when you have already approved the plan. Update ends with one result line. The other commands show target results in a table.
 
 - **After a version change.** Launching the overseer, requesting text status, running setup or adding an account checks for pending work. A Finish plan appears only when needed. It applies steps needing no new approval (such as restoring notes) and directs you to `legion setup` for the rest.
-- **What setup checks.** Recorded accounts need a registered marketplace and enabled Legion plugin. The plan shows prerequisite repairs on the `cli` line, including a Node.js executable on PATH that cannot run. A completed plan prints `Nothing to do.` With `legion --home <home> setup`, generated commands carry that home.
+- **What setup checks.** Recorded plugin accounts need a registered marketplace and enabled Legion plugin. The plan shows prerequisite repairs on the `cli` line, including a Node.js executable on PATH that cannot run. A completed plan prints `Nothing to do.` With `legion --home <home> setup`, generated commands carry that home.
 - **Version record.** A successful check records `~/.legion/version`, including during setup when refreshing the command creates the runtime directory. On failure Legion reports the error to stderr, continues the command and retries on the next eligible invocation.
 
 #### Command installation and PATH
@@ -268,12 +268,12 @@ Run `legion help` for the full list.
 
 | Command | What it does |
 | --- | --- |
-| `legion account add <tool> [<id>] [--remote <alias>] [--container <name>] [--yes]` | Prepare an account and print its sign-in command. |
+| `legion account add <tool> [<id>] [--remote <alias>] [--container <name>] [--yes]` | Prepare an account and print its sign-in command when applicable. |
 | `legion account signin <id>` | Sign in interactively where the account was set up. |
 | `legion account add <tool> <id> --provider foundry --endpoint <url> --deployment <name> --default <name> [--yes]` | Plan and ask before creating a Foundry account. Use `--list` for read-only discovery. |
 | `legion account models --id <id> [--deployment <name> --default <name>] [--alias <a>=<b>] [--standard] [--list]` | Show or change a Foundry account's deployments |
-| `legion account rename <id> <new-id>` | Rename an account and keep its folder. |
-| `legion account remove <id> [--forget]` | Remove an account and keep its folder. Removal clears remembered quota pool membership and any saved Copilot identity pin when the binding is known. `--forget` drops the record of an account on a worker that cannot be reached. |
+| `legion account rename <id> <new-id>` | Rename an account and keep any existing folder. |
+| `legion account remove <id> [--forget]` | Remove an account and keep any existing folder. Removal clears remembered quota pool membership and any saved Copilot identity pin when the binding is known. `--forget` drops the record of an account on a worker that cannot be reached. |
 
 #### Run an account's tool directly
 
@@ -592,7 +592,7 @@ Use `progress`, `wait`, `collect` and `dispatch-close` across all placements. Th
 
 ### Member placement
 
-Choose placement per account. A repository can use all three. Only local accounts can lead overseers or own channels. Foundry and custom programs use local placement. Copilot members use local or container placement.
+Choose placement per account. A repository can use all three. Only local plugin accounts can lead overseer sessions or connect to channels. Foundry and custom programs use local placement. Copilot members use local or container placement.
 
 ```mermaid
 flowchart TD

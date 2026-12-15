@@ -52,8 +52,9 @@ from legion.core._settings_models import (
     container_name,
     parse_worker,
     resolve_worker,
+    worker_only_tools,
 )
-from legion.core._validate import read_text
+from legion.core._validate import read_text, settings_issues
 from legion.services.accounts import _accounts, _launchers
 from legion.services.installation import (
     _knowledge_hub,
@@ -508,11 +509,11 @@ def add_account(home: Path, tool_id: str, account: str | None, worker: str, *, y
                 return _apply_account_plan(changes, retry, binding, yes=yes, approval=approval, errors=errors, remote=True)
             account = account or _accounts.next_id(home, settings, tool_id)
             agent = _accounts.profile_request(home, settings, tool_id, account, worker if destination == "container" else None)
+            if tool.plugin is None and agent in settings.agents:
+                click.echo(f"skip: account {account} (already done)")
+                return 0
             binding.append(agent.model_dump_json())
-            _profile_add_steps(changes, home, settings, tool, agent, source)
-            if changes.summary and changes.summary.startswith("Sign in: legion "):
-                changes.summary = changes.summary.replace("Sign in: legion ", f"Sign in: {legion} ", 1)
-            _notes_step(changes, home)
+            _account_add_steps(changes, home, settings, tool, agent, source, legion)
             code = _apply_account_plan(changes, add_command(account), binding, yes=yes, approval=approval, errors=errors)
     except _accounts.OccupiedContainerFolderError as error:
         click.echo(str(error), err=True)
@@ -613,9 +614,30 @@ def _provision_container(prerequisites: list[_container.Prerequisite], _say: Say
     return "verified"
 
 
-def _profile_add_steps(changes: Plan, home: Path, settings: PersonalisationSettings, tool: ToolDescriptor, agent: Agent, source: str | None) -> None:
+def _account_add_steps(changes: Plan, home: Path, settings: PersonalisationSettings, tool: ToolDescriptor, agent: Agent, source: str | None, legion: str) -> None:
     account = agent.id
     existing = next((row for row in settings.agents if row.id == account), None)
+    if existing is None:
+        candidate = settings.model_copy(update={"agents": [*settings.agents, agent]})
+        if issues := settings_issues(candidate):
+            raise _settings_io.SettingsError("; ".join(issues))
+    if tool.plugin is None:
+
+        def check_command() -> None:
+            _launchers.target(agent, tool, home)
+
+        def register(_say: Say) -> str:
+            _accounts.record_profile(home, agent, None, check_command)
+            return "registered"
+
+        changes.steps.append(Step(f"Register {account} as a local {tool.id} reviewer.", account, settings_path(home).parent, register))
+    else:
+        _profile_add_steps(changes, home, settings, tool, agent, source, existing, legion)
+    _notes_step(changes, home)
+
+
+def _profile_add_steps(changes: Plan, home: Path, settings: PersonalisationSettings, tool: ToolDescriptor, agent: Agent, source: str | None, existing: Agent | None, legion: str) -> None:
+    account = agent.id
     is_container = resolve_worker(settings, agent.worker).kind == "container"
     folder = _targets.account_folder(home, agent)
     name = container_name(agent.worker)
@@ -624,7 +646,7 @@ def _profile_add_steps(changes: Plan, home: Path, settings: PersonalisationSetti
     changes.notices.append(f"Add {tool.id.capitalize()} account {account} {where}.")
     file = settings_path(home)
     location = where if file.is_file() else f"{where} in {file}"
-    changes.summary = f"Sign in: legion account signin {account}"
+    changes.summary = f"Sign in: {legion} account signin {account}"
 
     def record_account(before_record: Callable[[], None], _say: Say, *, after_record: Callable[[], None] | None = None) -> str:
         _accounts.record_profile(home, agent, existing, before_record, after_record=after_record)
@@ -659,7 +681,10 @@ def _profile_add_steps(changes: Plan, home: Path, settings: PersonalisationSetti
         catalog = load_catalog(origin.checkout or origin.location, origin.ref)
         entry = catalog_tool(catalog, tool.id)
         if _targets.is_default_folder(home, entry, folder) or any(
-            other.id != account and resolve_worker(settings, other.worker).kind != "ssh" and same_path(resolve_directory(folder), resolve_directory(_targets.account_folder(home, other)))
+            other.id != account
+            and other.tool not in worker_only_tools()
+            and resolve_worker(settings, other.worker).kind != "ssh"
+            and same_path(resolve_directory(folder), resolve_directory(_targets.account_folder(home, other)))
             for other in settings.agents
         ):
             raise LifecycleError(f"account {account} shares {folder}; choose an account with a dedicated folder.")

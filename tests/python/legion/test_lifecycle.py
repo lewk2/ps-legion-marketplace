@@ -31,6 +31,7 @@ from click.testing import CliRunner, Result
 from app_fakes import make_link
 from dispatch_fakes import reserve
 import fake_cli
+import fake_agy
 import fake_uv
 from fake_cli import (
     CONFIG,
@@ -1354,6 +1355,35 @@ with _stop_event.registered(home):
     lifecycle.assert_plugin("claude", folder, lifecycle.version)
     assert not lifecycle.uv.exists()
     assert not lifecycle.outlander("claude").exists()
+
+
+def test_agy_add_repeat_skips(lifecycle: Lifecycle) -> None:
+    fake_agy.install(lifecycle.bin_dir)
+    args = ("account", "add", "agy")
+    preview = lifecycle.invoke(*args, answer="n\n").output
+    ordered(preview, "account add agy agy1 --approval", QUESTION)
+    assert not lifecycle.settings.exists()
+    approval = re.search(r"--approval ([0-9a-f]{64})", preview)
+    assert approval is not None
+    approved = ("--approval", approval[1], "--yes")
+    assert "plan changed" in lifecycle.invoke(*args, "other", *approved, code=1).output
+    assert not lifecycle.settings.exists()
+    lifecycle.invoke(*args, "agy1", *approved)
+    assert "skip: account agy1 (already done)" in lifecycle.invoke(*args, "agy1", *approved).output
+    folder = lifecycle.account("agy")
+    assert read_json(lifecycle.settings)["agents"] == [{"id": "agy1", "tool": "agy", "configDir": str(folder)}]
+    lifecycle.invoke("account", "rename", "agy1", "reviewer")
+    before = lifecycle.settings.read_bytes()
+    for words in (args, (*args, "reviewer")):
+        output = lifecycle.invoke(*words).output
+        assert "skip: account reviewer (already done)" in output
+        assert QUESTION not in output
+    refused = lifecycle.invoke(*args, "other", code=1).output
+    assert "only one agy" in refused
+    assert QUESTION not in refused
+    assert "--approval" not in refused
+    assert lifecycle.settings.read_bytes() == before
+    assert not folder.parent.exists()
 
 
 @pytest.mark.integration

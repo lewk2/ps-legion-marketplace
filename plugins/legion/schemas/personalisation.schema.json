@@ -3,6 +3,28 @@
   "$defs": {
     "Agent": {
       "additionalProperties": false,
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "tool": {
+                "enum": [
+                  "agy"
+                ]
+              }
+            }
+          },
+          "then": {
+            "properties": {
+              "worker": {
+                "const": "local"
+              },
+              "command": false,
+              "provider": false
+            }
+          }
+        }
+      ],
       "else": {
         "if": {
           "properties": {
@@ -62,7 +84,7 @@
           "type": "string"
         },
         "configDir": {
-          "description": "Concrete account configuration folder. New accounts use ~/.legion/agents/<id>/. A remote account has none: its folder is on the worker.",
+          "description": "Account folder, normally ~/.legion/agents/<id>/. Worker-only tools reserve the path without creating a folder. SSH accounts omit it.",
           "minLength": 1,
           "type": "string"
         },

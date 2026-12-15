@@ -2,11 +2,13 @@ import json
 import subprocess
 import sys
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
 import pytest
+import fake_agy
 from cli_runner import run
 from filelock import FileLock
 from launcher_fakes import (
@@ -18,8 +20,9 @@ from legion.services.accounts import _accounts
 from legion.services.accounts._launchers import LauncherError
 from legion.core import _settings_io
 from legion.core._home import settings_path
-from legion.core._settings_models import resolve_worker
+from legion.core._settings_models import Agent, resolve_worker
 from legion.services.limits import _pool
+from legion.services.limits._binding import account_binding
 
 
 class World:
@@ -79,6 +82,54 @@ def add(world: World, account_id: str = "codex-a", tool_id: str = "codex") -> in
 def says(capsys: pytest.CaptureFixture[str]) -> tuple[str, str]:
     captured = capsys.readouterr()
     return captured.out, captured.err
+
+
+def test_agy_add_race_keeps_one_row(world: World) -> None:
+    settings = _settings_io.load_or_empty(world.home)
+    requests = [_accounts.profile_request(world.home, settings, "agy", name, None) for name in ("first", "second")]
+
+    def record(agent: Agent) -> str:
+        try:
+            _accounts.record_profile(world.home, agent, None, lambda: None)
+        except _settings_io.SettingsError as error:
+            return str(error)
+        return "added"
+
+    with ThreadPoolExecutor(max_workers=2) as writers:
+        results = list(writers.map(record, requests))
+    assert results.count("added") == 1
+    assert any("only one agy" in result for result in results)
+    assert len(world.agents()) == 1
+
+
+def test_agy_remove_keeps_login(world: World, capsys: pytest.CaptureFixture[str]) -> None:
+    fake_agy.install(world.tools)
+    folder = world.folder("reviewer")
+    row = {"id": "reviewer", "tool": "agy", "configDir": str(folder)}
+    write_settings(world.home, {"schemaVersion": 1, "agents": [row], "channels": []})
+    assert account(world, "rename", "reviewer", "review") == 0
+    assert world.agents() == [row | {"id": "review"}]
+    assert "folder" not in says(capsys)[0].lower()
+    settings = _settings_io.load(world.home)
+    [agent] = settings.agents
+    worker = resolve_worker(settings, agent.worker)
+    storage = world.home / ".legion/temp/limits"
+    binding = account_binding(world.home, agent, worker)
+    reading = storage / "readings" / f"review-{binding}.json"
+    reading.parent.mkdir(parents=True)
+    reading.touch()
+    _pool.remember(world.home, agent, worker, ["fixture"], plan=None)
+    pool = storage / "pool" / binding
+    assert pool.exists()
+    assert account(world, "remove", "review") == 0
+    output, _ = says(capsys)
+    assert "login" in output
+    assert "folder" not in output.lower()
+    assert world.agents() == []
+    assert not reading.exists()
+    assert not pool.exists()
+    assert not folder.exists()
+    assert not (Path.home() / "fake-agy.log").exists()
 
 
 def test_subscription_creation_writes_the_settings_and_the_folder(world: World) -> None:

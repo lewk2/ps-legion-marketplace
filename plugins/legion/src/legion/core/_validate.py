@@ -14,6 +14,7 @@ from legion.core._settings_models import (
     ToolDescriptor,
     UnknownWorkerError,
     copilot_ssh_refusal,
+    read_descriptors,
     resolve_worker,
 )
 from legion.core._text import decode_text
@@ -48,17 +49,7 @@ def _describe(problem: ErrorDetails) -> str:
 
 
 def load_descriptors[Descriptor: ToolDescriptor | ChannelDescriptor](model: type[Descriptor], file_name: str) -> list[Descriptor]:
-    paths = sorted((PLUGIN_ROOT / "skills").glob(f"legion-*/{file_name}"))
-    descriptors = [model.model_validate_json(path.read_text(encoding="utf-8")) for path in paths]
-    seen: set[str] = set()
-    for descriptor in descriptors:
-        if descriptor.id in seen:
-            raise ValueError(f"duplicate {Path(file_name).stem} id '{descriptor.id}'")
-        seen.add(descriptor.id)
-    for path, descriptor in zip(paths, descriptors, strict=True):
-        if path.parent.name != f"legion-{descriptor.id}":
-            raise ValueError(f"descriptor id '{descriptor.id}' does not match its skill directory: {path}")
-    return descriptors
+    return read_descriptors(PLUGIN_ROOT, model, file_name)
 
 
 def load_tool_descriptor(tool_id: str) -> ToolDescriptor | None:

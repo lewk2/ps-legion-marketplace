@@ -968,6 +968,36 @@ def test_explicit_selection_errors(home: Path, repo: Path, launched: list, accou
     assert not launched
 
 
+@pytest.mark.parametrize("route", ["account", "channel", "tool", "auto", "saved", "lease", "pick"])
+def test_agy_never_selected(home: Path, repo: Path, launched: list, route: str, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    data = json.loads(_home.settings_path(home).read_bytes())
+    reviewer = {"id": "reviewer", "tool": "agy", "configDir": "~/reviewer"}
+    data["agents"] = [reviewer, *data["agents"][: 2 if route == "pick" else 1]]
+    save_settings(home, PersonalisationSettings.model_validate(data))
+    if route == "account":
+        with pytest.raises(_channel.ChannelError, match="cannot lead"):
+            _overseer.run(repo, home, account="reviewer")
+    elif route == "channel":
+        with pytest.raises(_channel.ChannelError, match="cannot lead"):
+            _channel.check(home, "telegram", ["reviewer"])
+    elif route == "tool":
+        with pytest.raises(_overseer.OverseerError, match="no account fits"):
+            _overseer.run(repo, home, tool="agy")
+    else:
+        if route == "saved":
+            write_saved_launch(repo, home, account="reviewer")
+        if route == "lease":
+            lease = _lease.lease_path(repo)
+            lease.parent.mkdir(parents=True)
+            lease.write_text(Lease("agy", "reviewer", "a" * 32).to_json(), encoding="utf-8")
+        if route == "pick":
+            monkeypatch.setattr(_overseer, "interactive", lambda: True)
+            monkeypatch.setattr(_cli.click, "prompt", lambda *_args, **_kwargs: 1)
+        assert _overseer.run(repo, home, pick=route == "pick") == 0
+        assert "reviewer" not in capsys.readouterr().out
+        assert launched[0][1].account == "claude-a"
+
+
 def test_remote_accounts_never_lead(home: Path, repo: Path, launched: list) -> None:
     saved = json.loads(_home.settings_path(home).read_text(encoding="utf-8"))
     saved["workers"] = [{"id": "build-box", "identity": "5b1e" * 8}]
