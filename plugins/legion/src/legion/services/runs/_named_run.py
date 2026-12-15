@@ -397,6 +397,11 @@ def _run(root: Path, prepare: Callable[[Launch], MemberCommand]) -> None:
         admitted = _read(root, STAGED, 65).decode("ascii").strip()
         member = prepare(launch)
         descriptor = load_tool_descriptor(member.tool)
+        cwd = repo
+        if descriptor is not None and descriptor.plugin is None:
+            cwd = _checked_path(root, root / "out")
+            if any(cwd.iterdir()):
+                raise ValueError("output directory is not empty")
     except RunRefusalError as error:
         _seal(root, code=1, failure=str(error))
         return
@@ -431,7 +436,7 @@ def _run(root: Path, prepare: Callable[[Launch], MemberCommand]) -> None:
         (root / exchange.RESULT_STDOUT).open("rb", buffering=0) as stdout,
         (root / exchange.RESULT_STDERR).open("rb", buffering=0) as stderr,
         (root / PROGRESS).open("xb", buffering=0) as progress,
-        _lifetime.own(member.command, cwd=repo, env=member.env, stdin=brief, stdout=output, stderr=errors) as owned,
+        _lifetime.own(member.command, cwd=cwd, env=member.env, stdin=brief, stdout=output, stderr=errors) as owned,
     ):
         out = _Stream(stdout, read_line)
         err = _Stream(stderr, lambda line: read_line(line, stderr=True))

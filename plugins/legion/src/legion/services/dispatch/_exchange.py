@@ -45,6 +45,7 @@ from legion.core._exchange_archive import (
 from legion.core._pack import build_member_pack
 from legion.core._run import _native_command, hidden_creation_flags
 from legion.core._session_id import valid_session_id
+from legion.core._settings_models import worker_only_tools
 from legion.services.accounts._accounts import get_tool
 from legion.services.dispatch import _attachments, _target_git, _journal
 from legion.services.dispatch._journal import DispatchError
@@ -179,14 +180,17 @@ def input_archive(home: Path, request: Mapping[str, str], launch: Launch) -> Ite
     with tempfile.TemporaryDirectory(dir=root, prefix="input-") as scratch:
         directory = Path(scratch)
         staged_brief = directory / INPUT_BRIEF
-        report_path = f"out/{RESULT_REPORTS[0]}"
-        header = (
-            "## Member report\n\n"
-            f"Write the report to `../{report_path}` from the root of the private checkout. "
-            f"This is the `{report_path}` file beside the staged brief named by `LEGION_TASK`. "
-            "This destination takes precedence over any report path in the task below.\n\n---\n\n"
-        )
-        staged_brief.write_bytes((build_member_pack(request["tool"]) + "\n---\n\n").encode() + header.encode() + brief.read_bytes())
+        worker_only = request["tool"] in worker_only_tools()
+        header = build_member_pack(request["tool"], worker_only=worker_only) + "\n---\n\n"
+        if not worker_only:
+            report_path = f"out/{RESULT_REPORTS[0]}"
+            header += (
+                "## Member report\n\n"
+                f"Write the report to `../{report_path}` from the root of the private checkout. "
+                f"This is the `{report_path}` file beside the staged brief named by `LEGION_TASK`. "
+                "This destination takes precedence over any report path in the task below.\n\n---\n\n"
+            )
+        staged_brief.write_bytes(header.encode() + brief.read_bytes())
         spec = directory / "launch.json"
         spec_data = {"args": launch["args"], "stdin": launch["stdin"], "mode": request["mode"], "author": _target_git.author(target)}
         if "session" in launch:

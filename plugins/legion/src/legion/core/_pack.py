@@ -166,7 +166,14 @@ def _section(heading: str, *parts: str) -> str:
 
 
 # The member pack holds only fixed text and skill names, so it carries no owner text and no host path, whatever the placement.
-def build_member_pack(tool: str) -> str:
+def build_member_pack(tool: str, *, worker_only: bool = False) -> str:
+    if worker_only:
+        return (
+            f"{_FIXED_HEADER}\n\n"
+            "Perform a read-only review of the private checkout in repo/ beside this brief. Follow the repository rules. "
+            "Read supplied attachments from inbox/ beside this brief, if present. "
+            "Do not delegate, run commands or edit files. Return only a Markdown report. Name any blocked reads.\n"
+        )
     if tool not in ("claude", "codex", "copilot"):
         raise ValueError("Context pack requires a valid tool")
     sections = [

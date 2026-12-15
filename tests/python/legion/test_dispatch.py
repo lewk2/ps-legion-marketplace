@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID
 
+import fake_agy
 import psutil
 import pytest
 from cli_runner import run
@@ -50,6 +51,7 @@ from legion.services.dispatch import (
 from legion.services.dispatch._admit import fingerprint
 from legion.services.installation._uv_tool import plugin_version
 from legion.services.limits import (
+    check_account,
     configured_accounts,
     limit_reached_line,
 )
@@ -344,6 +346,75 @@ def dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.Fi
             active = db.execute("SELECT id FROM dispatches WHERE state = 'running'").fetchall()
         for (id,) in active:
             bench.wait(id, "12")
+
+
+@pytest.fixture
+def agy(dispatch: DispatchBench, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> DispatchBench:
+    fake_agy.install(tmp_path)
+    git_exe = shutil.which("git")
+    assert git_exe is not None
+    only_on_path(monkeypatch, tmp_path, Path(git_exe).parent)
+    for name in ("HOME", "USERPROFILE"):
+        monkeypatch.setenv(name, str(dispatch.home))
+    monkeypatch.setenv("FAKE_AGY_RUN", str(dispatch.private))
+    monkeypatch.setenv("GOOGLE_CLOUD_PROJECT", "fixture")
+    path = _home.settings_path(dispatch.home)
+    settings = json.loads(path.read_bytes())
+    settings["agents"].append({"id": "agy-a", "tool": "agy", "configDir": "~/.legion/agents/agy-a"})
+    path.write_text(json.dumps(settings), encoding="utf-8")
+    git(dispatch.worktree, "checkout", "--quiet", "--detach")
+    return dispatch
+
+
+@pytest.mark.parametrize(("mode", "resume"), [("build", None), ("review", "previous")])
+def test_agy_refuses_before_reservation(agy: DispatchBench, mode: str, resume: str | None) -> None:
+    with pytest.raises(DispatchError, match="fresh reviews only"):
+        agy.admit("refused", tool="agy", mode=mode, resume=resume)
+    assert _journal.get(agy.home, "refused") is None
+    assert not agy.private.exists()
+    assert not (agy.home / "fake-agy.log").exists()
+
+
+@pytest.mark.parametrize(("status", "reason"), [("1", "legion account signin agy-a"), ("2", "login status unknown"), ("timeout", "login status unknown")])
+def test_agy_login_precedes_staging(agy: DispatchBench, monkeypatch: pytest.MonkeyPatch, status: str, reason: str) -> None:
+    monkeypatch.setenv("FAKE_AGY_STATUS", status)
+    receipt = agy.admit("login", tool="agy", mode="review", commit=git(agy.worktree, "rev-parse", "HEAD"))
+    result = agy.wait("login")
+    assert result.returncode == 1
+    assert reason in result.stdout
+    log = Path(receipt.log).read_text(encoding="utf-8")
+    assert "Checking limits" not in log
+    assert "private status" not in result.stdout + log
+    assert json.loads((agy.home / "fake-agy.log").read_bytes()) == ["login", "--status"]
+    assert not agy.private.exists()
+
+
+@pytest.mark.parametrize("attached", [False, True])
+def test_agy_command_from_empty_out(agy: DispatchBench, tmp_path: Path, attached: bool) -> None:
+    agent = next(account for account in configured_accounts(agy.home) if account.id == "agy-a")
+    assert check_account(agy.home, agent).state == "unknown"
+    attachment = tmp_path / "notes.md"
+    attachment.write_text("extra input", encoding="utf-8")
+    receipt = agy.admit("review", tool="agy", mode="review", commit=git(agy.worktree, "rev-parse", "HEAD"), attachments=[attachment] if attached else [])
+    assert receipt.fallback == receipt.report
+    agy.wait("review")
+    log = Path(receipt.log).read_text(encoding="utf-8")
+    assert "Checking limits" in log
+    assert "private status" not in log
+    status, args = [json.loads(line) for line in (agy.home / "fake-agy.log").read_text(encoding="utf-8").splitlines()]
+    assert status == ["login", "--status"]
+    record = json.loads((agy.home / "review.json").read_bytes())
+    assert Path(record["cwd"]) == agy.private / "out"
+    assert record["empty"]
+    assert record["stdin"] == ""
+    assert record["role"] == "member"
+    assert record["private"] == "1"
+    assert record["task"] == str(agy.private / "brief.md")
+    assert record["brief"] == build_member_pack("agy", worker_only=True) + "\n---\n\n" + BRIEF_TEXT
+    assert record["inbox"] == (str(agy.private / "inbox") if attached else None)
+    assert record["attachment"] == ("extra input" if attached else None)
+    grants = json.loads(args[args.index("--settings") + 1])["permissions"]["allow"]
+    assert grants == [f"read_file({agy.private / name})" for name in (["brief.md", "repo", "inbox"] if attached else ["brief.md", "repo"])]
 
 
 def send_dispatch(connection: Connection, arguments: dict[str, Any], request: int, *, thread: str | None = SESSION) -> None:

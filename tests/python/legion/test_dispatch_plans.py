@@ -112,6 +112,49 @@ def test_codex_model_and_resume():
     assert plan("codex", model="gpt-x")["args"][:3] == ["exec", "-m", "gpt-x"]
 
 
+@pytest.mark.parametrize("attached", [False, True])
+def test_agy_literal_grants(tmp_path: Path, attached: bool) -> None:
+    layout = run_layout(tmp_path / "review files ü", "a" * 32)
+    brief, repo = str(layout.brief), str(layout.repo)
+    paths = {"brief": brief, "worktree": repo, "report": str(layout.report), "run": str(layout.directory)}
+    grants = [f"read_file({brief})", f"read_file({repo})"]
+    if attached:
+        paths["inbox"] = str(layout.inbox)
+        grants.append(f"read_file({layout.inbox})")
+    result = plan("agy", mode="review", model="gemini-4-carbon-low" if attached else None, **paths)
+    args = result["args"]
+    assert result == {"args": args, "stdin": "none", "fallback": str(layout.report)}
+    assert args[:8] == [
+        "-p",
+        f"Read {brief} and review {repo} as instructed. Return only the Markdown report.",
+        "--output-format",
+        "json",
+        "--disable-slash-commands",
+        "--print-timeout",
+        "30m",
+        "--settings",
+    ]
+    assert args[9:] == (["--model", "gemini-4-carbon-low"] if attached else [])
+    assert json.loads(args[8]) == {
+        "agentMode": "",
+        "toolPermission": "request-review",
+        "modelProvider": "",
+        "useG1Credits": False,
+        "allowNonWorkspaceAccess": False,
+        "permissions": {"allow": grants, "ask": [], "deny": ["write_file(*)", "command(*)", "mcp(*)", "read_url(*)", "execute_url(*)"]},
+    }
+
+
+@pytest.mark.parametrize("bad", ["*", "a?b", "[ab]", "{a,b}", "a)b", "a(b", "a\nb", "..", "relative"])
+def test_agy_refuses_ambiguous_grants(tmp_path: Path, bad: str) -> None:
+    root = Path(bad) if bad == "relative" else tmp_path / bad
+    data = {"mode": "review", "run": str(root), "brief": str(root / "brief.md"), "worktree": str(root / "repo"), "report": str(root / "out/report.md"), "model": None, "resume": None}
+    result = run_plan("agy", data)
+    assert result.returncode
+    assert not result.stdout
+    assert "literal" in result.stderr
+
+
 def test_copilot_new_run_and_resume():
     words = "Read and follow the task in /w/.legion/temp/brief.md." + refused_read("/w/.legion/temp/report.md")
     tail = ["-p", words, "-s", "--allow-all-tools", "--deny-tool=shell(git push)", "--add-dir=/w/.legion/temp"]
