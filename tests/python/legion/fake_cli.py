@@ -1,4 +1,4 @@
-# Local, stateful stand-ins for the three plugin CLIs.
+# Local stand-ins for the plugin CLIs and the sample client's listing format.
 
 import json
 import os
@@ -94,6 +94,16 @@ def add_marketplace(tool: str, operands: list[str], markets: dict[str, str | dic
     markets[manifest["name"]] = {"root": str(source), **registration} if registration else str(source)
 
 
+def sample_listing(args: list[str]) -> int:
+    assert args in (["extension", "show", "--json"], ["source", "show", "--json"])
+    formats = Path(__file__).resolve().parents[2] / "fixtures/tools/legion-fixture/formats.json"
+    listing = json.loads(formats.read_bytes())["listings"][args[0]]
+    if args[0] == "source":
+        listing["workspace"]["marketplaces"][0]["source"] = os.environ["FAKE_CLI_MARKETPLACE_CHECKOUT"]
+    print(json.dumps(listing))
+    return 0
+
+
 def main(tool: str, args: list[str]) -> int:
     folder = Path(os.environ[CONFIG[tool]])
     folder.mkdir(parents=True, exist_ok=True)
@@ -166,4 +176,6 @@ def fail_command(tool: str, qualified: str) -> int:
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "sample-cli":
+        raise SystemExit(sample_listing(sys.argv[2:]))
     raise SystemExit(main(sys.argv[1], sys.argv[2:]))

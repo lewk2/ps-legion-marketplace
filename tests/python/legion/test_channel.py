@@ -402,11 +402,14 @@ def test_check_reports_each_bot_folder_without_opening_the_token(home: Path, mon
 
 def test_check_reports_bot_folder_per_row_from_requested_account_tools(home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     plugin = home / "plugin"
+    plugin.mkdir()
+    shutil.copyfile(_validate.PLUGIN_ROOT / "tools.json", plugin / "tools.json")
     for name in ("tool.json", "channel.json"):
         for source in (_validate.PLUGIN_ROOT / "skills").glob(f"legion-*/{name}"):
             dest = plugin / "skills" / source.parent.name / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, dest)
+            shutil.copyfile(source.with_name("SKILL.md"), dest.with_name("SKILL.md"))
     path = plugin / "skills/legion-telegram/channel.json"
     descriptor = json.loads(path.read_text(encoding="utf-8"))
     descriptor["state"]["codex"].update(tokenFile="configured", setup="set up the fixture")

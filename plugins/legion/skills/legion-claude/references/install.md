@@ -6,6 +6,8 @@ If installation reports a new terminal is needed for PATH, ask the owner to open
 
 If winget is unavailable or fails, follow the [method choice](../../legion-overseer/references/tools.md).
 
+Claude Code supports local and container accounts and SSH accounts on Windows, Linux and macOS.
+
 ## Platform methods and integrity
 
 On Windows, the default and `--method winget` use `Anthropic.ClaudeCode`. `--method msi` and `--method zip` both run the official PowerShell installer. Worker deploy uses that installer in the dedicated login. It manages `~/.local/bin/claude.exe` as a user install. [Claude Code setup guide](https://code.claude.com/docs/en/setup#install-claude-code)

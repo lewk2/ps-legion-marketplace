@@ -6,8 +6,30 @@ Standard library only. It never starts the tool and never sees credentials.
 
 import json
 import sys
+import tomllib
+from pathlib import Path
+from typing import TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from legion.core._settings_models import ToolDescriptor
 
 TEXT_FIELDS = ("brief", "report", "worktree")
+PROFILE_ERROR = "Use a readable, writable Codex config.toml with valid UTF-8 TOML"
+
+
+def describe_profile(file: Path, contents: str | None, _tool: "ToolDescriptor") -> tuple[bytes | None, list[str], list[str]]:
+    if not contents:
+        return b'cli_auth_credentials_store = "file"\n', ["set Codex to save its login there"], []
+    try:
+        settings = tomllib.loads(contents)
+    except ValueError:
+        raise ValueError(PROFILE_ERROR) from None
+    if settings.get("cli_auth_credentials_store") != "file":
+        raise ValueError(f'Set cli_auth_credentials_store = "file" at the top level of {file}')
+    return None, [], []
+
+
+PROFILE = ("worker", "config.toml", "utf-8", PROFILE_ERROR, describe_profile)
 
 
 def read_request() -> dict:
@@ -39,4 +61,5 @@ def plan(request: dict) -> dict:
     return {"args": args, "stdin": "brief", "fallback": last}
 
 
-print(json.dumps(plan(read_request())))
+if __name__ == "__main__":
+    print(json.dumps(plan(read_request())))

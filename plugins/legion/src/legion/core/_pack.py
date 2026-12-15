@@ -14,6 +14,7 @@ from legion.core._home import (
     repository_notes_path,
     settings_path,
 )
+from legion.core._plugin import packaged_skills
 from legion.core._text import (
     OVERRIDES_HEADING,
     RULES_FILE_CHOICE,
@@ -165,10 +166,14 @@ def _section(heading: str, *parts: str) -> str:
     return f"## {heading}\n\n{body}".rstrip("\n")
 
 
+def _require_packaged_tool(tool: str) -> None:
+    if tool not in packaged_skills():
+        raise ValueError("Context pack requires a valid tool")
+
+
 # The member pack holds only fixed text and skill names, so it carries no owner text and no host path, whatever the placement.
 def build_member_pack(tool: str) -> str:
-    if tool not in ("claude", "codex", "copilot"):
-        raise ValueError("Context pack requires a valid tool")
+    _require_packaged_tool(tool)
     sections = [
         f"{_FIXED_HEADER} If still unclear, ask the overseer.",
         _section("Safety defaults", f"{_SAFETY} {_MEMBER_DEFAULT}"),
@@ -206,8 +211,9 @@ def build_pack(
     knowledge: str = "",
     stale_skills: tuple[str, str] | None = None,
 ) -> ContextPack:
-    if tool not in ("claude", "codex", "copilot") or (channel is not None and not re.fullmatch(r"[a-z][a-z0-9-]*", channel)):
+    if channel is not None and not re.fullmatch(r"[a-z][a-z0-9-]*", channel):
         raise ValueError("Context pack requires a valid tool and channel kind")
+    _require_packaged_tool(tool)
 
     personal, global_notes, workflow, profile = sources.personal, sources.global_notes, sources.workflow, sources.profile
     handoff = sources.repo / ".legion/state/handoff.md"

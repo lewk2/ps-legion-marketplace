@@ -5,6 +5,7 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NoReturn
@@ -17,6 +18,7 @@ from legion.core._run import _native_command
 from legion.core._settings_models import Agent
 from legion.core._skill_limits import load_limits
 from legion.services.accounts._account_command import AccountCommand
+from legion.services.accounts._accounts import get_tool
 from legion.services.limits import check_account
 from legion.services.limits.limit_probes import (
     Measurement,
@@ -25,13 +27,14 @@ from legion.services.limits.limit_probes import (
     probe,
     probe_stdio,
 )
+from legion.services.limits.limit_probes import _stdio
 from waiting import eventually
 
 
 def claude_account(folder: Path, token: str, **fields: object) -> AccountCommand:
     folder.mkdir()
     (folder / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {"accessToken": token, **fields}}), encoding="utf-8")
-    return AccountCommand(folder / "unused", [], {"CLAUDE_CONFIG_DIR": str(folder)})
+    return AccountCommand(folder / "unused", [], {"CLAUDE_CONFIG_DIR": str(folder)}, get_tool("claude"))
 
 
 def claude_read(command: AccountCommand) -> Measurement:
@@ -39,8 +42,8 @@ def claude_read(command: AccountCommand) -> Measurement:
     return reader.measurement(reader.read_usage(command.set_env["CLAUDE_CONFIG_DIR"], time.monotonic() + 5, command.words(reader.RENEWAL_ARGUMENTS)))
 
 
-def test_claude_stdio_reports_missing_login(tmp_path: Path) -> None:
-    command = AccountCommand(tmp_path / "unused", [], {"CLAUDE_CONFIG_DIR": ""})
+def test_claude_stdio_reports_an_unconfigured_account(tmp_path: Path) -> None:
+    command = AccountCommand(tmp_path / "unused", [], {"CLAUDE_CONFIG_DIR": ""}, get_tool("claude"))
     with pytest.raises(ProbeError, match=r"^account identity unavailable$"):
         probe("claude", command, tmp_path, time.monotonic() + 5)
 
@@ -55,24 +58,33 @@ def test_in_time_reading_survives_process_cleanup(tmp_path: Path, cleanup: str) 
 
 
 @pytest.fixture
-def copilot_login(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AccountCommand:
-    for name in os.environ:
-        if name.startswith("LEGION_FAKE_"):
-            monkeypatch.delenv(name)
-    monkeypatch.setenv("GH_TOKEN", "fixture-ambient")
-    return AccountCommand(
-        Path(sys.executable),
-        ["-E", str(LIMITS_FAKE_CLI)],
-        {
-            "COPILOT_HOME": str(tmp_path / "profile"),
-            "LEGION_FAKE_NAME": "copilot",
-            "LEGION_FAKE_LOG": str(tmp_path),
-            "LEGION_FAKE_METADATA": str(tmp_path / "reply.json"),
-        },
+def copilot_stdio(tmp_path: Path) -> tuple[list[str], dict[str, str]]:
+    reader = load_limits("copilot")
+    words = [sys.executable, "-E", str(LIMITS_FAKE_CLI), *reader.ARGUMENTS]
+    environment = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ}
+    environment.update(
+        COPILOT_HOME=str(tmp_path / "profile"),
+        LEGION_FAKE_NAME="copilot",
+        LEGION_FAKE_LOG=str(tmp_path),
+        LEGION_FAKE_METADATA=str(tmp_path / "reply.json"),
     )
+    return words, environment
 
 
-@pytest.mark.integration
+class LoginPipe:
+    framed = True
+
+    def __init__(self, reply: dict[str, object]) -> None:
+        self.requests: list[dict[str, object]] = []
+        self.replies = iter([{"jsonrpc": "2.0", "id": 1, **reply}])
+
+    def send(self, request: dict[str, object]) -> None:
+        self.requests.append(request)
+
+    def receive(self) -> dict[str, object]:
+        return next(self.replies)
+
+
 @pytest.mark.parametrize(
     ("reply", "identity", "error"),
     [
@@ -80,32 +92,35 @@ def copilot_login(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> AccountCom
         ({"result": {"isAuthenticated": False}}, None, None),
         ({"result": {"isAuthenticated": True, "authType": "gh-cli", "login": "sample-user"}}, None, "account identity unavailable"),
         ({"result": {}}, None, "account identity unavailable"),
-        ({"error": {"code": -32603, "message": "private diagnostics"}}, None, "check failed"),
+        ({"error": {"code": -32603, "message": "private diagnostics"}}, None, "check rejected by the tool"),
     ],
 )
-def test_copilot_login_checks_only_auth_status(tmp_path: Path, copilot_login: AccountCommand, reply: object, identity: tuple[str, str] | None, error: str | None) -> None:
-    (tmp_path / "reply.json").write_text(json.dumps({"auth.getStatus": reply}), encoding="utf-8")
-    folder = tmp_path / "empty"
-    folder.mkdir()
-    check = load_limits("copilot").check_login
+def test_copilot_login_interprets_auth_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reply: dict[str, object], identity: tuple[str, str] | None, error: str | None) -> None:
+    pipe = LoginPipe(reply)
+    monkeypatch.setattr(_stdio, "open_stdio", lambda *_args, **_kwargs: nullcontext(pipe))
+    check = load_limits("copilot").check_login_stdio
     deadline = time.monotonic() + 5
     if error is None:
-        assert check(copilot_login, folder, deadline) == identity
+        assert check([], {}, tmp_path, deadline) == identity
     else:
         with pytest.raises(ProbeError, match=f"^{error}$"):
-            check(copilot_login, folder, deadline)
+            check([], {}, tmp_path, deadline)
+    assert pipe.requests == [{"jsonrpc": "2.0", "id": 1, "method": "auth.getStatus", "params": {}}]
+
+
+@pytest.mark.integration
+def test_copilot_login_checks_only_auth_status(tmp_path: Path, copilot_stdio: tuple[list[str], dict[str, str]]) -> None:
+    reply = {"result": {"isAuthenticated": True, "authType": "oauth", "login": "sample-user"}}
+    (tmp_path / "reply.json").write_text(json.dumps({"auth.getStatus": reply}), encoding="utf-8")
+    words, environment = copilot_stdio
+    assert load_limits("copilot").check_login_stdio(words, environment, tmp_path, time.monotonic() + 5) == ("github.com", "sample-user")
     [request] = (tmp_path / "copilot.requests.jsonl").read_text(encoding="utf-8").splitlines()
     assert json.loads(request)["method"] == "auth.getStatus"
-    [line] = (tmp_path / "copilot.jsonl").read_text(encoding="utf-8").splitlines()
-    call = json.loads(line)
-    assert call["config"]["COPILOT_HOME"] == copilot_login.set_env["COPILOT_HOME"]
-    assert call["gh_config"] == str(folder)
-    assert call["ambient_auth"] == []
 
 
 @pytest.mark.integration
 @pytest.mark.parametrize("end", ["timeout", "stop", "cancel"])
-def test_copilot_login_ends_its_process_tree(tmp_path: Path, copilot_login: AccountCommand, end: str) -> None:
+def test_copilot_login_ends_its_process_tree(tmp_path: Path, copilot_stdio: tuple[list[str], dict[str, str]], end: str) -> None:
     (tmp_path / "reply.json").write_text('{"auth.getStatus":"hang"}', encoding="utf-8")
     pid_file = tmp_path / "grandchild.pid"
 
@@ -115,15 +130,16 @@ def test_copilot_login_ends_its_process_tree(tmp_path: Path, copilot_login: Acco
             raise KeyboardInterrupt
         return ready and end == "stop"
 
-    check = load_limits("copilot").check_login
+    words, environment = copilot_stdio
+    check = load_limits("copilot").check_login_stdio
     deadline = time.monotonic() + (3 if end == "timeout" else 15)
     if end == "cancel":
         with pytest.raises(KeyboardInterrupt):
-            check(copilot_login, tmp_path, deadline, stop_requested=stopped)
+            check(words, environment, tmp_path, deadline, stop_requested=stopped)
     else:
-        reason = "check timed out" if end == "timeout" else "check failed"
+        reason = "check timed out" if end == "timeout" else "check stopped"
         with pytest.raises(ProbeError, match=f"^{reason}$"):
-            check(copilot_login, tmp_path, deadline, stop_requested=stopped)
+            check(words, environment, tmp_path, deadline, stop_requested=stopped)
     [line] = (tmp_path / "copilot.jsonl").read_text(encoding="utf-8").splitlines()
     assert pid_file.with_suffix(".ready").is_file()
     for pid in (json.loads(line)["pid"], int(pid_file.read_text(encoding="utf-8"))):
@@ -410,7 +426,7 @@ def test_claude_keeps_named_windows_with_different_scopes_and_unreadable_values(
         (Response(401, "private diagnostic"), "check unauthorized"),
         (Response(403, "private diagnostic"), "check access denied"),
         (Response(429, "private diagnostic", **{"Retry-After": "30"}), "check throttled"),
-        (Response(302, Location="https://example.invalid"), "check failed"),
+        (Response(302, Location="https://example.invalid"), "check rejected by the tool"),
         (OSError("private diagnostic"), "check offline"),
     ],
 )
@@ -439,6 +455,7 @@ def test_claude_checks_the_selected_credential_before_connecting(tmp_path: Path,
         pytest.fail("the probe should reject the credential locally")
 
     monkeypatch.setattr(http.client, "HTTPSConnection", unexpected_request)
+    monkeypatch.setattr(subprocess, "run", lambda words, **_kwargs: subprocess.CompletedProcess(words, 1))
     account = claude_account(tmp_path / "a", "fixture-a", **fields)
     with pytest.raises(ProbeError, match=f"^{reason}$"):
         claude_read(account)

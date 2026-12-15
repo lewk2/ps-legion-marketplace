@@ -4,9 +4,14 @@ import hashlib
 import os
 import re
 import stat
+import sys
 from collections.abc import Callable
 from pathlib import Path
 from typing import Optional
+
+if sys.platform == "win32":
+    import ctypes
+    from ctypes import wintypes
 
 
 # No --home means the owner's real home.
@@ -119,8 +124,8 @@ def owner_path_safe(path: Path, stop_root: Path) -> bool:
     return True
 
 
-# An rmtree error handler for Windows read-only directories and regular, unshared files.
-def unlink_readonly(root: Path, function: Callable[..., object], name: str, error: BaseException) -> None:
+# An rmtree error handler for Windows read-only directories and regular files.
+def unlink_readonly(root: Path, function: Callable[..., object], name: str, error: BaseException, *, allow_shared: bool = False) -> None:
     path = Path(name)
     if os.name != "nt" or function not in (os.unlink, os.rmdir) or not isinstance(error, PermissionError) or not owner_path_safe(path, root):
         raise error
@@ -130,10 +135,43 @@ def unlink_readonly(root: Path, function: Callable[..., object], name: str, erro
     if function is os.rmdir:
         if not stat.S_ISDIR(info.st_mode) or not info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
             raise error
-    elif not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-        raise error
+    else:
+        if not stat.S_ISREG(info.st_mode):
+            raise error
+        if info.st_nlink != 1:
+            if not allow_shared or not info.st_file_attributes & stat.FILE_ATTRIBUTE_READONLY:
+                raise error
+            _unlink_shared_readonly(path)
+            return
     path.chmod(stat.S_IWRITE)
     function(path)
+
+
+def _unlink_shared_readonly(path: Path) -> None:
+    if sys.platform != "win32":
+        raise NotImplementedError("Read-only hardlink deletion requires Windows")
+
+    # Remove this name without changing the read-only attribute shared by the other names.
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel.CreateFileW.argtypes = (wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD, wintypes.DWORD, wintypes.HANDLE)
+    kernel.CreateFileW.restype = wintypes.HANDLE
+    kernel.SetFileInformationByHandle.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD)
+    kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+    delete_access, share_all, open_existing, open_reparse_point = 0x10000, 7, 3, 0x00200000
+    handle = kernel.CreateFileW(str(path), delete_access, share_all, None, open_existing, open_reparse_point, None)
+    invalid_handle = ctypes.c_void_p(-1).value
+    try:
+        if handle != invalid_handle:
+            disposition_info_ex = 21
+            delete, posix_semantics, ignore_readonly = 0x01, 0x02, 0x10
+            flags = wintypes.DWORD(delete | posix_semantics | ignore_readonly)
+            if kernel.SetFileInformationByHandle(handle, disposition_info_ex, ctypes.byref(flags), ctypes.sizeof(flags)):
+                return
+        code = ctypes.get_last_error()
+        raise OSError(0, ctypes.FormatError(code).strip(), str(path), code)
+    finally:
+        if handle != invalid_handle:
+            kernel.CloseHandle(handle)
 
 
 def link_refusal(path: Path) -> str:

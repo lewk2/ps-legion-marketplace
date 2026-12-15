@@ -223,13 +223,12 @@ def test_pending_result_rule_keeps_the_session_responsive() -> None:
         "approval",
         "lease",
         "session itself is ending",
-        "tool running the overseer",
+        "tool skill named in your overseer context pack",
         "without pushing",
     ):
         assert phrase.lower() in rule.lower()
     assert "report to the overseer" in rule
-    for tool in ("claude", "codex", "copilot"):
-        assert f"../../legion-{tool}/references/run.md#keep-the-session-responsive" in rule
+    assert "run guide" in rule
     assert "legion-codex/references/run.md#keep-the-session-responsive" in read("legion-copilot/references/run.md")
     codex = read("legion-codex/references/run.md").lower()
     for phrase in ("within about 60 seconds", "repository inbox", "answer the owner", "Before waiting, tell the owner"):

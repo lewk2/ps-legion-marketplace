@@ -17,12 +17,12 @@ from typing import IO, Literal
 
 from filelock import Timeout
 
-from legion.core import _settings_io, _stop_event
+from legion.core import _stop_event
 from legion.core._atomic_write import atomic_write, atomic_write_bytes
 from legion.core._detach import DetachError, spawn_detached
+from legion.core._run import GUEST_BIN, tool_environment
 from legion.core._runtime_grants import RUNTIME_GRANT_REFUSAL, START_GRANTS_REFUSED
-from legion.core._run import GUEST_GH_CONFIG_DIR
-from legion.core._settings_models import Agent, container_name, resolve_worker
+from legion.core._settings_models import Agent, container_name
 from legion.core._skill_limits import load_limits
 from legion.services.accounts._accounts import get_tool
 from legion.services.dispatch import (
@@ -35,7 +35,6 @@ from legion.services.dispatch._contained import GUEST_USER
 from legion.services.dispatch._contained_engine import (
     CONTAINER_ID,
     GUEST_ACCOUNT,
-    GUEST_TOOLS,
     UP_RESULT,
     UP_SECONDS,
     AccountMount,
@@ -49,14 +48,12 @@ from legion.services.dispatch._contained_engine import (
 from legion.services.dispatch._exchange import CollectError
 from legion.services.dispatch._security import SecurityError
 from legion.services.dispatch.container_environments import ContainerEnvironmentError, runtime_grant_payload
-from legion.services.limits import check_copilot_login, copilot_login_refusal
 from legion.services.limits.limit_probes import (
     CLEANUP_SECONDS,
     Measurement,
-    probe_environment,
     probe_stdio,
 )
-from legion.services.runs._named_run import RESULT, RunRefusalError
+from legion.services.runs._named_run import RESULT
 
 GUEST_HELPER = "/opt/legion/guest.py"
 GUEST_PYTHON = "/opt/legion/uv/bin/python"
@@ -64,14 +61,9 @@ UP_WAIT_SECONDS = _contained.CHECK_SECONDS + UP_SECONDS + 15
 
 
 def guest_probe_words(agent: Agent, token: str, deadline: float) -> list[str]:
-    account_variable = get_tool(agent.tool).config_env
-    environment = probe_environment(PurePosixPath("/")) | {
-        "PATH": "/usr/local/bin:/usr/bin:/bin",
-        "HOME": "/home/member",
-        account_variable: GUEST_ACCOUNT,
-    }
-    if agent.tool == "copilot":
-        environment["GH_CONFIG_DIR"] = str(GUEST_GH_CONFIG_DIR)
+    tool = get_tool(agent.tool)
+    environment = tool_environment({"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": "/home/member"}, tool, probe=PurePosixPath("/"), guest=True)
+    environment[tool.config_env] = GUEST_ACCOUNT
     cutoff = time.time() + (deadline - time.monotonic()) - CLEANUP_SECONDS
     return [
         "/usr/bin/env",
@@ -84,7 +76,7 @@ def guest_probe_words(agent: Agent, token: str, deadline: float) -> list[str]:
         "probe",
         token,
         str(cutoff),
-        GUEST_TOOLS[agent.tool],
+        f"{GUEST_BIN}/{tool.command}",
     ]
 
 
@@ -135,7 +127,8 @@ class ContainedRun:
         verify(owner, container, launch["image"], mount)
         if not _journal.record_container(self.home, self.dispatch_id, container):
             raise SecurityError("the runner no longer holds the Contained dispatch")
-        _check_tool(owner, container, agent.tool)
+        if _contained.run(self._helper(owner, container, "check", agent.tool), env=owner.environment()).exit_code:
+            raise SecurityError(f"the Contained image cannot run {agent.tool} as its non-root member")
 
     def _destination(self) -> tuple[RecordedLaunch, Owner, str]:
         launch, owner, container = self._record()
@@ -174,17 +167,9 @@ class ContainedRun:
         command, environment = self._probe_call(agent, deadline)
         return probe_stdio(agent.tool, command, environment, cwd, deadline, wait_for_exit=True)
 
-    def require_copilot_login(self, home: Path, agent: Agent, stop_requested: Callable[[], bool]) -> None:
-        binding = resolve_worker(_settings_io.load(home), agent.worker)
-        cwd = self._scratch
-
-        def probe(deadline: float) -> tuple[str, str] | None:
-            command, environment = self._probe_call(agent, deadline)
-            return load_limits("copilot").check_login_stdio(command, environment, cwd, deadline, stop_requested=stop_requested)
-
-        result = check_copilot_login(home, agent, binding, probe)
-        if reason := copilot_login_refusal(agent.id, result):
-            raise RunRefusalError(reason)
+    def probe_login(self, agent: Agent, deadline: float, *, stop_requested: Callable[[], bool]) -> tuple[str, ...] | None:
+        command, environment = self._probe_call(agent, deadline)
+        return load_limits(agent.tool, "check_login_stdio").check_login_stdio(command, environment, self._scratch, deadline, stop_requested=stop_requested)
 
     def stage(self, home: Path, commit: str, archive: IO[bytes]) -> None:
         launch, owner, container = self._destination()
@@ -380,11 +365,3 @@ def _start(home: Path, id: str, root: Path) -> str:
             if "error" in reply:
                 raise SecurityError(reply["error"])
             return reply["id"]
-
-
-def _check_tool(owner: Owner, container_id: str, tool: str) -> None:
-    # Verify the UID and selected executable before running the member tool.
-    check = 'test "$(id -u)" = 1000 && test -x "$1"'
-    command = owner.docker_command("exec", "--user", GUEST_USER, container_id, "/bin/sh", "-c", check, "sh", GUEST_TOOLS[tool])
-    if _contained.run(command, env=owner.environment()).exit_code:
-        raise SecurityError(f"the Contained image cannot run {tool} as its non-root member")

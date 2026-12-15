@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 1,
+  "id": "fixture",
+  "command": "sample-cli",
+  "configEnv": "SAMPLE_HOME",
+  "signinArgs": ["connect"],
+  "loginFiles": {"ready": "connected"},
+  "foundry": {"deploymentPrefix": "sample/", "aliases": ["studio"]},
+  "overseerArgs": ["studio"],
+  "versionBanner": "^Sample Studio {version}\\r?\\n?$",
+  "identityEnvironment": {"prefixes": ["SAMPLE_LOGIN_"], "configVariable": "SAMPLE_LOGIN_DIR", "directory": "sample-login"},
+  "plugin": {
+    "installedRoot": "extensions",
+    "marketplaceListing": {"format": "json", "nameField": "name", "collectionField": "marketplaces"},
+    "listing": {"format": "json", "idField": "name", "enabledField": "active", "collectionField": "extensions"},
+    "list": ["extension", "show", "--json"],
+    "install": ["extension", "get", "legion"],
+    "uninstall": ["extension", "drop", "legion"],
+    "update": ["extension", "refresh", "legion"],
+    "marketplaceAdd": ["source", "add", "{source}"],
+    "marketplaceAddRef": ["source", "add", "{source}#{ref}"],
+    "marketplaceRemove": ["source", "drop", "ps-legion-marketplace"],
+    "marketplaceList": ["source", "show", "--json"],
+    "marketplaceUpdate": ["source", "refresh", "ps-legion-marketplace"]
+  },
+  "hooks": {"hint": "Set up the Sample Studio startup hook."},
+  "install": {
+    "check": ["sample-cli", "--version"],
+    "hint": "Use the offline sample fixture",
+    "windows": null,
+    "macos": {"needs": [], "commands": [], "docs": "https://fixture.test/install"},
+    "linux": {"needs": [], "commands": [], "docs": "https://fixture.test/install"}
+  }
+}

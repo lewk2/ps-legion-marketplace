@@ -174,10 +174,10 @@ def test_close_survives_a_probe_exception(overseer: tuple[Path, Path], monkeypat
     monkeypatch.setattr(limits, "probe", broken_probe)
     assert run(["dispatch-close", "finished"]) == 0
     first = capsys.readouterr()
-    assert first.out.splitlines() == ["closed: dispatch finished", "claude-a: unknown (check failed)"]
+    assert first.out.splitlines() == ["closed: dispatch finished", "claude-a: unknown (could not read limit status)"]
     assert "private diagnostic" not in first.err
     assert run(["dispatch-close", "finished"]) == 0
-    assert capsys.readouterr().out.splitlines() == ["skip: dispatch finished (already closed)", "claude-a: unknown (check failed)"]
+    assert capsys.readouterr().out.splitlines() == ["skip: dispatch finished (already closed)", "claude-a: unknown (could not read limit status)"]
 
 
 def test_close_survives_an_unreachable_ssh_worker(overseer: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

@@ -40,11 +40,11 @@ import json, shutil, sys
 from pathlib import Path
 sys.path.pop(0)
 from filelock import FileLock, Timeout
-from legion.core._exchange_archive import RESULT_LIMITS, write_output_archive
+from legion.core._exchange_archive import EXCHANGE_PROTOCOL, RESULT_LIMITS, write_output_archive
 from legion.services.dispatch import _journal
 verb, protocol, identity, token = sys.argv[2:]
 root = Path('.legion/run/remote')
-assert protocol == '4'
+assert protocol == str(EXCHANGE_PROTOCOL)
 if identity != (root / 'identity').read_text().strip():
     print('worker identity does not match')
     sys.exit(2)

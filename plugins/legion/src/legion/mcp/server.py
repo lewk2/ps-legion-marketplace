@@ -234,7 +234,7 @@ def build(home: Optional[Path] = None) -> FastMCP:
         arguments = ["limits", "--json"]
         for account in accounts:
             arguments += ["--id", account]
-        return TypeAdapter(list[AccountLimits]).validate_json(await _run_cli(arguments, home, budget=CALL_BUDGET + PROBE_SECONDS * len(accounts)))
+        return TypeAdapter(list[AccountLimits]).validate_json(await _run_cli(arguments, home, budget=CALL_BUDGET + 2 * PROBE_SECONDS * len(accounts)))
 
     _add_dispatch_tools(server, home)
 

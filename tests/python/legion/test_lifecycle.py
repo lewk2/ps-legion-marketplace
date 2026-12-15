@@ -18,7 +18,7 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import redirect_stderr, redirect_stdout, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partialmethod
 from pathlib import Path
 from unittest.mock import Mock
@@ -228,6 +228,27 @@ def recorded_tool_commands(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(_plugins, "run_command", invoke)
     monkeypatch.setattr(_uv_tool, "run_command", invoke)
     monkeypatch.setattr(_constraints, "run_command", invoke)
+
+
+def test_copilot_plugin_commands_use_an_isolated_account_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    entry = _catalog.catalog_tool(_catalog.load_catalog(REPO, "main"), "copilot")
+    folder = tmp_path / "account"
+    folder.mkdir()
+    tokens = ("GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN")
+    for name in (*tokens, "GH_CONFIG_DIR", "COPILOT_HOME"):
+        monkeypatch.setenv(name, "fixture-ambient")
+
+    def run(_command: str, arguments: list[str], *, env: dict[str, str], **_kwargs: object) -> RunResult:
+        assert arguments[-3:] == ["plugin", "list", "--json"]
+        assert not {key.upper() for key in env}.intersection(tokens)
+        assert env["COPILOT_HOME"] == str(folder)
+        config = Path(env["GH_CONFIG_DIR"])
+        assert config.is_dir()
+        assert list(config.iterdir()) == []
+        return RunResult(exit_code=0, output="[]", error="", timed_out=False)
+
+    monkeypatch.setattr(_plugins, "run_command", run)
+    assert _plugins.registered_copy(entry, folder) is None
 
 
 @pytest.mark.usefixtures("recorded_tool_commands")
@@ -1470,7 +1491,7 @@ def test_copilot_add_refuses_an_unproven_worker(lifecycle: Lifecycle, system: st
         encoding="utf-8",
     )
     outcome = lifecycle.invoke("account", "add", "copilot", "copilot-a", "--remote", "build-box", "--yes", code=1)
-    assert f"Copilot sign-in storage has not been verified on SSH workers running {system}." in outcome.stderr
+    assert f"Copilot CLI does not support SSH workers running {system}; its skill lists: none." in outcome.stderr
     assert read_json(lifecycle.settings)["agents"] == []
 
 
@@ -1479,11 +1500,16 @@ def test_copilot_add_prepares_a_dedicated_container_profile(lifecycle: Lifecycle
     monkeypatch.setattr(_container, "container_prerequisites", list)
     monkeypatch.setattr(_container, "apply_prerequisites", lambda _steps: None)
     monkeypatch.setattr(_container, "check_profile_access", lambda _folder: None)
-    outcome = lifecycle.invoke("account", "add", "copilot", "copilot-a", "--container", "default", "--yes")
+    account = "fixture-copilot-profile"
+    args = ("account", "add", "copilot", account, "--container", "default", "--yes")
+    outcome = lifecycle.invoke(*args)
     [agent] = read_json(lifecycle.settings)["agents"]
     assert (agent["tool"], agent["worker"]) == ("copilot", "container")
-    assert Path(agent["configDir"]).is_dir()
-    assert outcome.output.splitlines()[-1].endswith("account signin copilot-a")
+    folder = Path(agent["configDir"])
+    assert list(folder.iterdir()) == []
+    assert outcome.output.splitlines()[-1].endswith(f"account signin {account}")
+    assert f"skip: account {account} (already done)" in lifecycle.invoke(*args).output
+    assert list(folder.iterdir()) == []
 
 
 def test_container_add_works_from_a_home_that_holds_legion_state(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1673,18 +1699,24 @@ def test_setup_with_nothing_to_do(lifecycle: Lifecycle) -> None:
 @pytest.mark.usefixtures("recorded_tool_commands")
 def test_setup_fills_missing_claude_attribution(lifecycle: Lifecycle, existing: dict[str, str] | None) -> None:
     lifecycle.enable("claude")
-    lifecycle.add("claude")
-    folder = lifecycle.account("claude")
+    account = "fixture-claude-merge"
+    lifecycle.invoke("account", "add", "claude", account, "--source", str(lifecycle.source), "--yes")
+    folder = lifecycle.home / ".legion/agents" / account
     settings_file = folder / "settings.json"
     expected = {"commit": "", "pr": ""}
     if existing is not None:
-        settings = read_json(settings_file)
-        settings["attribution"] = existing
-        settings["permissions"]["allow"].append("Read")
-        settings_file.write_text(json.dumps(settings), encoding="utf-8")
+        permissions = {"allow": "Read", "deny": ["Write"], "ask": ["Edit"]}
+        original = json.dumps({"permissions": permissions, "attribution": existing, "other": True}).encode("utf-16")
+        settings_file.write_bytes(original)
         expected.update(existing)
+        preview = lifecycle.invoke("setup", answer="n\n")
+        assert "Allow Bash(LEGION_ROLE=member *)" in preview.output
+        assert "Set defaults for attribution" in preview.output
+        assert settings_file.read_bytes() == original
         lifecycle.invoke("setup", "--yes")
-        assert "Read" in read_json(settings_file)["permissions"]["allow"]
+        permissions["allow"] = ["Read", "Bash(LEGION_ROLE=member *)"]
+        merged = {"permissions": permissions, "attribution": expected, "other": True}
+        assert settings_file.read_bytes() == (json.dumps(merged, indent=2) + "\n").encode()
     assert read_json(settings_file)["attribution"] == expected
     before = settings_file.read_bytes()
     written = settings_file.stat().st_mtime_ns
@@ -1692,6 +1724,56 @@ def test_setup_fills_missing_claude_attribution(lifecycle: Lifecycle, existing: 
     assert f"skip: attribution in {folder} (already done)" in result.output
     assert settings_file.read_bytes() == before
     assert settings_file.stat().st_mtime_ns == written
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_setup_refuses_shared_account_settings(lifecycle: Lifecycle) -> None:
+    lifecycle.enable("claude")
+    account = "fixture-claude-hardlink"
+    lifecycle.invoke("account", "add", "claude", account, "--source", str(lifecycle.source), "--yes")
+    shared = lifecycle.home / "shared.json"
+    original = b'{"permissions":{"allow":["Read"]}}'
+    shared.write_bytes(original)
+    settings_file = lifecycle.home / ".legion/agents" / account / "settings.json"
+    settings_file.unlink()
+    settings_file.hardlink_to(shared)
+
+    result = lifecycle.invoke("setup", "--yes", code=1)
+    assert f"{settings_file} is linked. Replace the link with a regular file." in result.output
+    assert settings_file.samefile(shared)
+    assert shared.read_bytes() == original
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+@pytest.mark.parametrize("inside_home", [True, False], ids=["inside-home", "outside-home"])
+def test_setup_checks_linked_ancestors_within_home(lifecycle: Lifecycle, inside_home: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    lifecycle.enable("claude")
+    monkeypatch.setenv("FAKE_CLI_MARKETPLACE_CHECKOUT", str(lifecycle.source))
+    account = "fixture-claude-ancestor"
+    if not inside_home:
+        alias = lifecycle.home.parent / "alias"
+        physical = lifecycle.home.parent / "physical"
+        physical.mkdir()
+        home = lifecycle.home.rename(physical / lifecycle.home.name)
+        make_link(alias, physical)
+        lifecycle = replace(lifecycle, home=alias / home.name)
+    folder = lifecycle.home / ".legion/agents" / account
+    # Put the lexical path in the saved account so it reaches the profile check.
+    folder.mkdir(parents=True)
+    lifecycle.settings.parent.mkdir(parents=True)
+    settings = {"schemaVersion": 1, "channels": [], "agents": [{"id": account, "tool": "claude", "configDir": str(folder)}]}
+    lifecycle.settings.write_text(json.dumps(settings), encoding="utf-8")
+    if inside_home:
+        moved = folder.parent.rename(lifecycle.home / "profiles")
+        make_link(folder.parent, moved)
+    result = CliRunner().invoke(main, ["--home", str(lifecycle.home), "setup", "--yes"])
+    if result.exit_code != int(inside_home):
+        pytest.fail(result.output)
+    if inside_home:
+        assert f"{folder / 'settings.json'} has a linked parent folder" in result.output
+        assert not (folder / "settings.json").exists()
+    else:
+        assert read_json(folder / "settings.json")["attribution"] == {"commit": "", "pr": ""}
 
 
 @pytest.mark.integration

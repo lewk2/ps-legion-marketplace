@@ -13,12 +13,11 @@ from legion.services.limits import _pool
 from legion.services.workers import WorkerError, _setup
 
 
-def _forget_copilot_pin(home: Path, agent: Agent, worker: ResolvedWorker) -> None:
-    if agent.tool == "copilot":
-        try:
-            _pool.forget_identity(home, agent, worker)
-        except (OSError, ValueError) as error:
-            raise AccountError(f"cannot remove the Copilot identity pin for account {agent.id}: {error}. Fix the pin path and run legion account remove {agent.id} again.") from None
+def _forget_pin(home: Path, agent: Agent, worker: ResolvedWorker) -> None:
+    try:
+        _pool.forget_identity(home, agent, worker)
+    except (OSError, ValueError):
+        raise AccountError(f"cannot remove the {agent.tool.capitalize()} identity pin for account {agent.id}. Fix the pin path and run legion account remove {agent.id} again.") from None
 
 
 def _remove_on_worker(home: Path, agent: Agent, name: str, worker: ResolvedWorker | None, forget: bool) -> str:
@@ -32,7 +31,7 @@ def _remove_on_worker(home: Path, agent: Agent, name: str, worker: ResolvedWorke
     if (identity is None or system is None) and not forget:
         raise AccountError(f"worker {name} is not prepared yet; run legion remote deploy {name} first, or add --forget to forget account {account} here (it stays set up on the worker).")
     if worker is not None and identity is not None:
-        _forget_copilot_pin(home, agent, worker)
+        _forget_pin(home, agent, worker)
     if identity is None or system is None:
         return unreachable
     try:
@@ -67,7 +66,7 @@ def remove(home: Path, account: str, *, forget: bool = False) -> list[str]:
             else:
                 if worker.kind == "container" and (unsettled := _journal.unsettled(home, account=account)):
                     raise AccountError(f"account {account} has container runs to settle: {', '.join(unsettled)}.")
-                _forget_copilot_pin(home, agent, worker)
+                _forget_pin(home, agent, worker)
                 line = f"Config folder kept at {agent.config_dir}."
         settings.agents = [other for other in settings.agents if other.id != account]
         _settings_io.save_locked(home, settings)

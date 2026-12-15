@@ -1,4 +1,5 @@
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import (
     Annotated,
@@ -25,17 +26,19 @@ from pydantic.alias_generators import to_camel
 from pydantic.json_schema import JsonSchemaValue
 from pydantic_core import InitErrorDetails, PydanticCustomError
 
+from legion.core._plugin import NAME_PATTERN
+
 DEFAULT_REREAD_HOURS = 2
 
 
-def _unique(items: list[str]) -> list[str]:
+def _unique[Items: Sequence[str]](items: Items) -> Items:
     if len(set(items)) < len(items):
         raise ValueError("items must be unique")
     return items
 
 
 # Apply constraints on the list before checking its uniqueness.
-_StringList = TypeVar("_StringList", bound=list[str])
+_StringList = TypeVar("_StringList", bound=Sequence[str])
 UniqueItems = Annotated[_StringList, Field(json_schema_extra={"uniqueItems": True}), AfterValidator(_unique)]
 
 
@@ -50,16 +53,27 @@ def _regex(pattern: str) -> str:
 Regex = Annotated[str, Field(json_schema_extra={"format": "regex"}), AfterValidator(_regex)]
 
 
+def _version_banner(banner: str) -> str:
+    probe = _regex(banner.replace("{version}", "(?P<version>0)", 1))
+    if "version" not in re.compile(probe).groupindex:
+        raise ValueError("the banner must capture {version}")
+    return banner
+
+
+_EXECUTABLE_PATTERN = r"^[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?$"
+Executable = Annotated[str, Field(pattern=_EXECUTABLE_PATTERN)]
+
+
 def _named_command(words: list[str]) -> list[str]:
-    if not words[0]:
-        raise ValueError("the first word must not be empty")
+    if not re.fullmatch(_EXECUTABLE_PATTERN, words[0]):
+        raise ValueError("the first word must be an executable basename")
     return words
 
 
 def _command_schema(schema: JsonSchemaValue) -> None:
     # Draft-07 tuple validation lets us constrain the first array item.
     items = schema["items"]
-    schema["items"] = [{**items, "minLength": 1}]
+    schema["items"] = [{**items, "pattern": _EXECUTABLE_PATTERN}]
     schema["additionalItems"] = items
 
 
@@ -72,7 +86,6 @@ def _schema_version_const(schema: JsonSchemaValue) -> None:
 
 
 # Account, tool and channel ids; an id names files under the legion home, so it cannot hold a path.
-NAME_PATTERN = r"[a-z][a-z0-9-]*"
 Name = Annotated[str, Field(pattern=f"^{NAME_PATTERN}$")]
 Text = Annotated[str, Field(min_length=1)]
 # A Literal[1] would accept true; JSON Schema's const 1 does not.
@@ -142,21 +155,6 @@ class Worker(SettingsModel):
 _HOST_WORKERS = ["local", "container"]
 _REMOTE_REFUSED = ["config_dir", "provider", "command"]
 _CONTAINER_REFUSED = ["provider", "command"]
-CONTAINER_TOOLS = ["claude", "codex", "copilot"]
-REMOTE_TOOLS = list(CONTAINER_TOOLS)
-COPILOT_PROVEN_SSH_SYSTEMS: tuple[WorkerSystem, ...] = ()
-
-
-def copilot_ssh_refusal(tool: str, system: WorkerSystem | None) -> str | None:
-    if tool != "copilot" or system in COPILOT_PROVEN_SSH_SYSTEMS:
-        return None
-    if system is None:
-        if COPILOT_PROVEN_SSH_SYSTEMS:
-            return None  # The worker's system will be checked when it is known.
-        return "Copilot sign-in storage has not been verified on SSH workers."
-    return f"Copilot sign-in storage has not been verified on SSH workers running {system}."
-
-
 Placement = Literal["local", "container", "ssh"]
 _CONTAINER_PATTERN = rf"^container(:{NAME_PATTERN})?$"
 # Windows device names that fit NAME_PATTERN. Reject them on every host.
@@ -207,7 +205,7 @@ def _agent_schema(schema: JsonSchemaValue, model: type[SettingsModel]) -> None:
     schema["else"] = {
         "required": ["configDir"],
         "if": {"required": ["worker"], "properties": {"worker": {"pattern": _CONTAINER_PATTERN}}},
-        "then": {"properties": {"tool": {"enum": list(CONTAINER_TOOLS)}, **dict.fromkeys(_CONTAINER_REFUSED, False)}},
+        "then": {"properties": dict.fromkeys(_CONTAINER_REFUSED, False)},
     }
 
 
@@ -280,8 +278,6 @@ class Agent(SettingsModel):
         if extra:
             location = "a worker" if destination == "ssh" else "a container"
             raise ValueError(f"an account on {location} does not allow {', '.join(extra)}")
-        if destination == "container" and self.tool not in CONTAINER_TOOLS:
-            raise ValueError(f"tool '{self.tool}' does not run in a container")
         return self
 
 
@@ -562,6 +558,8 @@ class InstallRecipe(ToolModel):
 
 class Install(InstallRecipe):
     hint: str
+    container: bool = False
+    ssh_systems: UniqueItems[list[WorkerSystem]] = Field(default_factory=list)
 
 
 class OverseerNameArgs(ToolModel):
@@ -569,26 +567,52 @@ class OverseerNameArgs(ToolModel):
     on_resume: bool = False
 
 
+class MemberResume(ToolModel):
+    directory: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")]
+    argument_prefix: Text
+
+
+class IdentityEnvironment(ToolModel):
+    local_presence_only: bool = False
+    requires_terminal: bool = False
+    prefixes: list[EnvironmentName] = Field(default_factory=list)
+    config_variable: EnvironmentName | None = None
+    directory: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")] | None = None
+    reserved: list[EnvironmentName] = Field(default_factory=list)
+    clear_on_launch: list[EnvironmentName] = Field(default_factory=list)
+    probe_defaults: dict[EnvironmentName, str] = Field(default_factory=dict)
+    guest_defaults: dict[EnvironmentName, str] = Field(default_factory=dict)
+
+
 class ToolDescriptor(ToolModel):
     schema_version: SchemaVersion
     id: Name
-    command: Text
+    command: Executable
     config_env: EnvironmentName
     signin_args: list[str]
     login_files: dict[Literal["ready", "link"], Annotated[str, Field(pattern=r"^\.?[A-Za-z0-9][A-Za-z0-9_.-]*$")]]
     foundry: Optional[Foundry]
     overseer_args: list[str]
     overseer_name_args: Optional[OverseerNameArgs] = None
+    member_resume: Optional[MemberResume] = None
+    minimum_member_version: Optional[Text] = None
+    version_banner: Optional[Annotated[str, Field(pattern=r"\{version\}", json_schema_extra={"format": "regex"}), AfterValidator(_version_banner)]] = None
+    version_check_args: list[str] = Field(default_factory=list)
+    identity_environment: Optional[IdentityEnvironment] = None
     allow_rules: Optional[UniqueItems[list[Text]]] = None
     account_settings: Optional[dict[str, dict[str, str]]] = None
     plugin: Plugin
     hooks: Hooks
     install: Install
 
+    @property
+    def presence_only(self) -> bool:
+        return bool(self.identity_environment and self.identity_environment.local_presence_only and "ready" in self.login_files)
+
 
 class CatalogTool(ToolModel):
     id: Name
-    command: Text
+    command: Executable
     config_env: EnvironmentName
     plugin: Plugin
     hooks: Hooks

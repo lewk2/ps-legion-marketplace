@@ -21,8 +21,6 @@ from launcher_fakes import (
     python_cli,
     recording_cli,
 )
-from settings_fakes import save_settings
-
 from legion.core import _home, _stop_event, _validate
 from legion.core._context import clean_context_folders
 from legion.core._launch_record import launch_path, publish_launch
@@ -32,8 +30,9 @@ from legion.services.accounts import _launch
 from legion.services.accounts._account_command import account_command
 from legion.services.accounts._launch import run_account
 from legion.services.channels._overseer import Launch, start_launch
-from legion.services.repository import _lease
 from legion.services.foundry._az import AzAccessToken
+from legion.services.repository import _lease
+from settings_fakes import save_settings
 from waiting import eventually
 
 RUNNER = "import sys; from legion import cli as _cli; _cli.main(sys.argv[1:], prog_name='legion')"
@@ -157,8 +156,8 @@ def test_account_command_stock_when_unset(tmp_path: Path, stock: Path) -> None:
     assert command.provider_file is None
 
 
-@pytest.mark.parametrize("tool", ["copilot", "claude", "codex"])
-def test_account_environment_uses_only_the_selected_copilot_login(tmp_path: Path, tool: str) -> None:
+@pytest.mark.parametrize(("tool", "config_env"), [("copilot", "COPILOT_HOME"), ("claude", "CLAUDE_CONFIG_DIR"), ("codex", "CODEX_HOME")])
+def test_account_environment_uses_only_the_selected_login(tmp_path: Path, tool: str, config_env: str) -> None:
     program = fake_cli(tmp_path / "bin", tool)
     profile = tmp_path / "profile"
     command = account_command(agent(f"{tool}-a", profile, tool, str(program)), tmp_path)
@@ -167,20 +166,50 @@ def test_account_environment_uses_only_the_selected_copilot_login(tmp_path: Path
         "GITHUB_TOKEN": "fixture",
         "COPILOT_GITHUB_TOKEN": "fixture",
         "copilot_home": "inherited",
+        "GITHUB_ACTIONS": "true",
         "gitHUB_debug": "fixture",
         "gh_config_dir": "inherited",
+        "AnThRoPiC_API_KEY": "fixture",
+        "openai_api_key": "fixture",
+        "CoDeX_THREAD_ID": "fixture",
+        "claudecode": "fixture",
         "KEEP": "yes",
     }
     environment = command.environment(inherited)
-    if tool != "copilot":
-        assert environment == inherited | command.set_env
-        return
-    assert environment["COPILOT_HOME"] == str(profile)
+    assert environment[config_env] == str(profile)
     assert environment["KEEP"] == "yes"
-    assert inherited.keys().isdisjoint(environment.keys() - {"KEEP"})
-    gh_config = Path(environment["GH_CONFIG_DIR"])
-    assert gh_config.is_dir()
-    assert not list(gh_config.iterdir())
+    assert {"copilot_home", "CoDeX_THREAD_ID", "claudecode"}.isdisjoint(environment)
+    if tool == "copilot":
+        assert {"GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN", "GITHUB_ACTIONS", "gitHUB_debug", "gh_config_dir"}.isdisjoint(environment)
+        gh_config = Path(environment["GH_CONFIG_DIR"])
+        assert gh_config.is_dir()
+        assert not list(gh_config.iterdir())
+    else:
+        assert environment["GITHUB_ACTIONS"] == "true"
+        assert environment["GH_TOKEN"] == inherited["GH_TOKEN"]
+        own_key = "AnThRoPiC_API_KEY" if tool == "claude" else "openai_api_key"
+        assert own_key not in environment
+
+
+@pytest.mark.parametrize("tool", ["claude", "codex"])
+def test_host_launch_keeps_the_owners_github_cli_config(tmp_path: Path, tool: str) -> None:
+    program = fake_cli(tmp_path / "bin", tool)
+    command = account_command(agent("sample-account", tmp_path / "profile", tool, str(program)), tmp_path)
+    owner_config = str(tmp_path / "owner-gh")
+    assert command.environment({"GH_CONFIG_DIR": owner_config})["GH_CONFIG_DIR"] == owner_config
+
+
+def test_host_launch_keeps_the_owners_telemetry_setting(tmp_path: Path) -> None:
+    program = fake_cli(tmp_path / "bin", "claude")
+    command = account_command(agent("sample-account", tmp_path / "profile", "claude", str(program)), tmp_path)
+    assert command.environment({"DISABLE_TELEMETRY": "0"})["DISABLE_TELEMETRY"] == "0"
+
+
+def test_claude_launch_keeps_the_owners_git_bash_path(tmp_path: Path) -> None:
+    program = fake_cli(tmp_path / "bin", "claude")
+    command = account_command(agent("sample-account", tmp_path / "profile", "claude", str(program)), tmp_path)
+    bash = str(tmp_path / "shell")
+    assert command.environment({"CLAUDE_CODE_GIT_BASH_PATH": bash})["CLAUDE_CODE_GIT_BASH_PATH"] == bash
 
 
 def test_account_command_foundry_sets_provider_env(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -213,6 +242,7 @@ def test_environment_drops_legions_own_virtual_environment_and_keeps_the_callers
 def test_fixture_descriptor_with_unrelated_variable_names_is_stripped_even_when_not_selected(stock: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     skills = tmp_path / "plugin/skills"
     shutil.copytree(_validate.PLUGIN_ROOT / "skills", skills)
+    shutil.copyfile(_validate.PLUGIN_ROOT / "tools.json", skills.parent / "tools.json")
     fixture = Path(__file__).resolve().parents[2] / "fixtures/channels/legion-fixture-renamed"
     shutil.copytree(fixture, skills / fixture.name)
     descriptor = skills / fixture.name / "channel.json"
@@ -617,6 +647,24 @@ def test_run_account_result_keeps_the_claude_stream_session_and_report(tmp_path:
     captured = capfd.readouterr()
     assert captured.out == "report text\n"
     assert captured.err == f"legion: session id {SESSION}\n"
+
+
+def test_run_account_result_caps_long_stream_lines_and_reads_the_next_result(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+    save_agents(tmp_path, agent("claude-a", tmp_path / "config", "claude", getattr(sys, "_base_executable", sys.executable)))
+    monkeypatch.setenv("LEGION_ROLE", "member")
+    message = json.dumps({"type": "result", "session_id": SESSION, "result": "report text"})
+    output = b"x" * (8 * 1024 * 1024 + 1) + b"\n" + message.encode()
+    child = Mock(pid=2**30, stdout=io.BytesIO(output), stderr=io.BytesIO())
+    child.wait.return_value = 0
+    monkeypatch.setattr(subprocess, "Popen", Mock(return_value=child))
+
+    result = _launch.run_account_result("claude-a", ["--output-format", "stream-json"], tmp_path)
+
+    assert result == _launch.LaunchResult(0, SESSION, None)
+    captured = capfd.readouterr()
+    expected = "[line exceeds stream limit]\nreport text\n"
+    assert len(captured.out) == len(expected)
+    assert captured.out == expected
 
 
 def test_run_account_result_ignores_a_claude_session_id_on_stderr(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:

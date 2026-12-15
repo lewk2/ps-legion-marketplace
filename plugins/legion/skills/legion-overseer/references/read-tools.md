@@ -14,7 +14,7 @@ Use `dispatches` in JSON status for this repository's active runs and finished r
 
 ## Account limits
 
-For an owner's limits request, infer the account scope from the request, the roster and the owner's notes. Honor exclusions and ask only when scope or consent is unresolved. Run `legion limits`, repeating `--id <id>` for a selected set, and copy the bars from standard output. Put the legend `🟠 Claude · 🔵 Codex · ⚫ Copilot` above the readout and use a code block on chat channels. [Owner communication](communication.md)
+For an owner's limits request, infer the account scope from the request, the roster and the owner's notes. Honor exclusions and ask only when scope or consent is unresolved. Run `legion limits`, repeating `--id <id>` for a selected set, and copy the bars and legend from standard output. Use a code block on chat channels. [Owner communication](communication.md)
 
 Use `legion limits --details` for individual windows, reset times, plans and paid amounts. The table rounds resets to the nearest minute in UTC, including the `out until` time for an account-wide block. A dash in Status means the window has no additional message. For structured results, pass an explicit nonempty `accounts` list to the MCP `limits` tool.
 

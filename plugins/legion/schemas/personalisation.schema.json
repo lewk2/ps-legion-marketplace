@@ -19,13 +19,6 @@
         ],
         "then": {
           "properties": {
-            "tool": {
-              "enum": [
-                "claude",
-                "codex",
-                "copilot"
-              ]
-            },
             "provider": false,
             "command": false
           }

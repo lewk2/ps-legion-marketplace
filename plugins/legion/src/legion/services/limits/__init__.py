@@ -19,6 +19,7 @@ from legion.core._home import (
     resolve_directory,
     settings_path,
 )
+from legion.core._plugin import PackagedToolsError
 from legion.core._settings_io import SettingsError, load_or_empty, missing_settings_message
 from legion.core._settings_models import (
     Agent,
@@ -27,9 +28,10 @@ from legion.core._settings_models import (
     UnknownWorkerError,
     resolve_worker,
 )
-from legion.core._skill_limits import load_limits
+from legion.core._skill_limits import load_limits, tool_label
 from legion.core._validate import read_text
 from legion.services.accounts._account_command import account_command
+from legion.services.accounts._accounts import get_tool
 from legion.services.accounts._launchers import LauncherError
 from legion.services.limits import _pool
 from legion.services.limits._bars import bars_lines
@@ -52,16 +54,17 @@ from legion.services.limits.limit_probes import (
     ThrottledError,
     probe,
 )
+from legion.services.workers import _setup
 
 __all__ = [
     "AccountLimits",
-    "CopilotLogin",
+    "LoginStatus",
     "account_limits",
     "bars_lines",
     "check_account",
-    "check_copilot_login",
+    "check_login",
     "configured_accounts",
-    "copilot_login_refusal",
+    "login_refusal",
     "limit_reached_line",
     "limits",
     "report_lines",
@@ -76,31 +79,47 @@ class AccountLimits(LimitSnapshot):
     plan: str | None = None
 
 
-CopilotLogin = Literal["pinned", "no pin", "signed out", "other identity", "failed"]
+LoginStatus = Literal["pinned", "no pin", "signed out", "other identity", "failed"]
 
 
-def copilot_login_refusal(account: str, result: CopilotLogin) -> str | None:
+def login_refusal(agent: Agent, result: LoginStatus) -> str | None:
     if result == "pinned":
         return None
+    account, tool = agent.id, tool_label(agent.tool)
     reason = {
-        "no pin": f"account {account} has no verified Copilot sign-in",
-        "signed out": f"account {account} is signed out of Copilot",
-        "other identity": f"account {account} is signed in to Copilot as a different identity",
-        "failed": f"could not verify Copilot sign-in for account {account}",
+        "no pin": f"account {account} has no verified {tool} sign-in",
+        "signed out": f"account {account} is signed out of {tool}",
+        "other identity": f"account {account} is signed in to {tool} as a different identity",
+        "failed": f"could not verify {tool} sign-in for account {account}",
     }[result]
     return f"{reason}; run legion account signin {account}"
 
 
-def check_copilot_login(home: Path, agent: Agent, worker: ResolvedWorker, login_probe: Callable[[float], tuple[str, str] | None]) -> CopilotLogin:
+def check_login(
+    home: Path,
+    agent: Agent,
+    worker: ResolvedWorker,
+    login_probe: Callable[[float], tuple[str, ...] | None] | None,
+    *,
+    enroll: bool = False,
+) -> LoginStatus:
+    if login_probe is None:
+        return "failed"
     deadline = time.monotonic() + PROBE_SECONDS
     try:
         identity = login_probe(deadline)
-        if time.monotonic() >= deadline or not matches_account_binding(home, agent, worker.identity):
+        if time.monotonic() >= deadline or (identity is not None and not (identity and all(part.strip() for part in identity))):
+            return "failed"
+        if enroll:
+            if _pool.enroll_identity(home, agent, worker, identity):
+                return "pinned"
+            return "signed out" if identity is None else "failed"
+        if not matches_account_binding(home, agent, worker.identity):
             return "failed"
         if identity is None:
             return "signed out"
         match = _pool.pinned_identity_matches(home, agent, worker, identity)
-    except (LimitsError, ProbeError, subprocess.TimeoutExpired, LauncherError, OSError, ValueError, SettingsError):
+    except (LimitsError, PackagedToolsError, ProbeError, subprocess.TimeoutExpired, LauncherError, OSError, ValueError, SettingsError):
         return "failed"
     if match is None:
         return "no pin"
@@ -200,13 +219,6 @@ def _account_report(agent: Agent, reading: LimitSnapshot, running: int, subscrip
     )
 
 
-def _still_bound(home: Path, agent: Agent, worker_identity: str) -> bool:
-    try:
-        return matches_account_binding(home, agent, worker_identity)
-    except (OSError, ValueError, SettingsError):
-        return False
-
-
 # Each check reports quota independently of the remembered subscription metadata.
 def check_account(
     home: Path,
@@ -214,25 +226,31 @@ def check_account(
     *,
     model: str | None = None,
     guest_probe: Callable[[float], Measurement] | None = None,
+    guest_login: Callable[[float], tuple[str, ...] | None] | None = None,
+    stop_requested: Callable[[], bool] | None = None,
     worker_identity: str | None = None,
     worker: ResolvedWorker | None = None,
 ) -> LimitSnapshot:
     if agent.provider:
         return _foundry_snapshot()
-    if worker is None:
-        try:
-            worker = resolve_worker(load_or_empty(home, references=False), agent.worker)
-        except UnknownWorkerError:
-            return _unknown("worker unreachable")
+    try:
+        worker = worker or resolve_worker(load_or_empty(home, references=False), agent.worker)
+    except UnknownWorkerError:
+        return _unknown("worker unreachable")
     destination = worker.kind
-    if destination != "ssh" and agent.tool == "codex":
+    local_provider = getattr(load_limits(agent.tool), "local_provider", None) if destination != "ssh" else None
+    if local_provider:
         with suppress(OSError, RuntimeError):
-            profile = resolve_directory(home_path(agent.config_dir, home))
-            if load_limits("codex").local_provider(profile):
+            if local_provider(resolve_directory(home_path(agent.config_dir, home))):
                 return _local_provider_snapshot(time.time())
     if destination != "local" and guest_probe is None:
         # Only the caller that holds the container or the pipe can probe.
         return _unknown("worker unreachable" if destination == "ssh" else "container check unavailable")
+    if guest_probe is not None and not get_tool(agent.tool).presence_only:
+        login = partial(_setup.probe_worker_login, worker, agent, stop_requested=stop_requested) if destination == "ssh" and worker_identity in (None, worker.identity) else guest_login
+        status = check_login(home, agent, worker, login)
+        if reason := login_refusal(agent, status):
+            return LimitSnapshot(state="unknown", rows=[LimitRow(status=reason)], reason="sign-in verification failed")
     if retry_deadline(home, agent, worker=worker) is not None:
         return _unknown("check throttled")
     deadline = time.monotonic() + PROBE_SECONDS
@@ -243,20 +261,18 @@ def check_account(
             command = account_command(agent, home)
             with tempfile.TemporaryDirectory(prefix="legion-limits-") as folder:
                 measurement = probe(agent.tool, command, Path(folder), deadline)
+        bound = worker_identity is None or matches_account_binding(home, agent, worker_identity)
     except ThrottledError as error:
         if error.retry_at is not None:
             save_retry_deadline(home, agent, error.retry_at, worker_identity=worker_identity)
         return _unknown(error.reason)
-    except ProbeError as error:
-        return _unknown(error.reason)
-    except subprocess.TimeoutExpired:
-        return _unknown("check timed out")
-    except (KeyError, LauncherError, OSError, ValueError):
-        return _unknown("check failed")
-    if worker_identity is not None and not _still_bound(home, agent, worker_identity):
-        # An alias pointed at another machine during the check: the answer belongs to the old one.
-        return _unknown("check failed")
-    return _measured_snapshot(home, agent, worker, model, measurement)
+    except (ProbeError, subprocess.TimeoutExpired) as error:
+        return _unknown(error.reason if isinstance(error, ProbeError) else "check timed out")
+    except PackagedToolsError:
+        raise
+    except (KeyError, LauncherError, OSError, SettingsError, ValueError) as error:
+        return _unknown("tool missing" if getattr(error, "program_missing", False) else "could not prepare the probe")
+    return _measured_snapshot(home, agent, worker, model, measurement) if bound else _unknown("account changed during the check")
 
 
 def _measured_snapshot(home: Path, agent: Agent, worker: ResolvedWorker, model: str | None, measurement: Measurement) -> LimitSnapshot:

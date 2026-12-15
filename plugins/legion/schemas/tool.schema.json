@@ -167,6 +167,65 @@
       ],
       "type": "object"
     },
+    "IdentityEnvironment": {
+      "additionalProperties": false,
+      "properties": {
+        "localPresenceOnly": {
+          "default": false,
+          "type": "boolean"
+        },
+        "requiresTerminal": {
+          "default": false,
+          "type": "boolean"
+        },
+        "prefixes": {
+          "items": {
+            "pattern": "^[A-Z_][A-Z0-9_]*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "configVariable": {
+          "pattern": "^[A-Z_][A-Z0-9_]*$",
+          "type": "string"
+        },
+        "directory": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "type": "string"
+        },
+        "reserved": {
+          "items": {
+            "pattern": "^[A-Z_][A-Z0-9_]*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "clearOnLaunch": {
+          "items": {
+            "pattern": "^[A-Z_][A-Z0-9_]*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "probeDefaults": {
+          "patternProperties": {
+            "^[A-Z_][A-Z0-9_]*$": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "guestDefaults": {
+          "patternProperties": {
+            "^[A-Z_][A-Z0-9_]*$": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      },
+      "type": "object"
+    },
     "Install": {
       "additionalProperties": false,
       "properties": {
@@ -176,7 +235,7 @@
           },
           "items": [
             {
-              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?$",
               "type": "string"
             }
           ],
@@ -201,6 +260,22 @@
         },
         "hint": {
           "type": "string"
+        },
+        "container": {
+          "default": false,
+          "type": "boolean"
+        },
+        "sshSystems": {
+          "items": {
+            "enum": [
+              "windows",
+              "linux",
+              "macos"
+            ],
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
         }
       },
       "required": [
@@ -269,6 +344,24 @@
       ],
       "type": "object"
     },
+    "MemberResume": {
+      "additionalProperties": false,
+      "properties": {
+        "directory": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "type": "string"
+        },
+        "argumentPrefix": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "directory",
+        "argumentPrefix"
+      ],
+      "type": "object"
+    },
     "NpmInstall": {
       "additionalProperties": false,
       "properties": {
@@ -282,7 +375,7 @@
           },
           "items": [
             {
-              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?$",
               "type": "string"
             }
           ],
@@ -335,7 +428,7 @@
             },
             "items": [
               {
-                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?$",
                 "type": "string"
               }
             ],
@@ -538,7 +631,7 @@
       "type": "string"
     },
     "command": {
-      "minLength": 1,
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?$",
       "type": "string"
     },
     "configEnv": {
@@ -582,6 +675,27 @@
     },
     "overseerNameArgs": {
       "$ref": "#/$defs/OverseerNameArgs"
+    },
+    "memberResume": {
+      "$ref": "#/$defs/MemberResume"
+    },
+    "minimumMemberVersion": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "versionBanner": {
+      "format": "regex",
+      "pattern": "\\{version\\}",
+      "type": "string"
+    },
+    "versionCheckArgs": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "identityEnvironment": {
+      "$ref": "#/$defs/IdentityEnvironment"
     },
     "allowRules": {
       "items": {

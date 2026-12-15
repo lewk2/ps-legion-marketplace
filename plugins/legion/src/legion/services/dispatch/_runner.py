@@ -18,6 +18,7 @@ from legion.core import _home, _settings_io, _stop_event
 from legion.core._detach import DetachError
 from legion.core._settings_io import SettingsError
 from legion.core._settings_models import Agent, parse_worker
+from legion.services.accounts._accounts import get_tool
 from legion.services.accounts._launch import UPDATE_STOP
 from legion.services.dispatch import (
     _attachments,
@@ -38,7 +39,6 @@ from legion.services.dispatch._exchange import CollectError
 from legion.services.dispatch._journal import DispatchError
 from legion.services.dispatch._security import SecurityError
 from legion.services.limits import check_account, limit_reached_line
-from legion.services.limits.limit_probes import Measurement
 from legion.services.repository import _lease
 from legion.services.runs._named_run import RunRefusalError
 from legion.services.workers._setup import enrolled_worker
@@ -60,7 +60,6 @@ class Placement(Protocol):
     @property
     def owes_cleanup_from_probe(self) -> bool: ...
     def prepare(self, agent: Agent, repo: Path, worktree: Path) -> None: ...
-    def probe(self, agent: Agent, cwd: Path, deadline: float) -> Measurement: ...
     def stage(self, home: Path, commit: str, archive: IO[bytes]) -> None: ...
     def start(self, agent: Agent, /) -> None: ...
     def state(self, *, deadline: float | None = None) -> str: ...
@@ -125,15 +124,24 @@ def _review_checkout(worktree: Path, commit: str) -> str:
 def _probe_member(home: Path, request: Mapping[str, str], placement: Placement, agent: Agent, stop_requested: Callable[[], bool]) -> datetime | None:
     worktree = Path(request["worktree"])
     placement.prepare(agent, Path(request["repo"]), worktree)
-    if agent.tool == "copilot" and isinstance(placement, (_remote_run.RemoteRun, _contained_run.ContainedRun)):
-        print(f"Checking Copilot sign-in for {agent.id} on {placement.location}...", file=sys.stderr, flush=True)
-        placement.require_copilot_login(home, agent, stop_requested)
     if agent.provider is not None:
         # A detached supervisor cannot ask the owner to sign in.
         _local_run.foundry_token()
     print(f"Checking limits on {agent.id} on {placement.location}...", file=sys.stderr, flush=True)
-    probe = partial(placement.probe, agent, worktree)
-    return check_account(home, agent, model=request.get("model"), guest_probe=probe, worker_identity=placement.worker_identity).reset_at
+    probe = partial(placement.probe, agent, worktree) if isinstance(placement, (_remote_run.RemoteRun, _contained_run.ContainedRun)) else None
+    login = partial(placement.probe_login, agent, stop_requested=stop_requested) if isinstance(placement, _contained_run.ContainedRun) else None
+    reading = check_account(
+        home,
+        agent,
+        model=request.get("model"),
+        guest_probe=probe,
+        guest_login=login,
+        stop_requested=stop_requested,
+        worker_identity=placement.worker_identity,
+    )
+    if reading.reason == "sign-in verification failed":
+        raise RunRefusalError(reading.rows[0].status)
+    return reading.reset_at
 
 
 def _run_exchange(home: Path, id: str, pid: int, request: Mapping[str, str], launch: _exchange.Launch, placement: Placement, monotonic: Callable[[], float]) -> int:
@@ -326,7 +334,7 @@ def _settle(
         cause = UPDATE_STOP if stopped else ("stop requested" if state == "stopped" else None)
         reason = ". ".join(part for part in (cause, details) if part) or None
         session = outcome.session
-        if request["tool"] == "copilot" and (state != "done" or stop_requested()):
+        if get_tool(request["tool"]).member_resume is not None and (state != "done" or stop_requested()):
             session = None
         return _journal.finish(
             home,

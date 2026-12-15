@@ -12,23 +12,23 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
-from legion.services.accounts._launchers import command_prefix
-from legion.services.lifecycle import _targets
-from legion.services.lifecycle._targets import LEGION_MARKETPLACE, LEGION_PLUGIN
-from legion.core._home import resolve_directory, same_path
 from legion.core._apply import Say
+from legion.core._home import resolve_directory, same_path
 from legion.core._run import (
     CommandTimeoutError,
-    copilot_environment,
     display_command,
     run_command,
+    tool_environment,
 )
 from legion.core._settings_models import (
     CatalogTool,
     Plugin,
     PluginPin,
 )
-
+from legion.core._validate import load_tool_descriptor
+from legion.services.accounts._launchers import command_prefix
+from legion.services.lifecycle import _targets
+from legion.services.lifecycle._targets import LEGION_MARKETPLACE, LEGION_PLUGIN
 
 Copy = tuple[str, Path]
 
@@ -70,16 +70,16 @@ class Source:
 
 
 def _execute(entry: CatalogTool, arguments: list[str], folder: Path, listing: bool = False, progress: Callable[[str], None] | None = None, *, quiet: bool = False) -> str:
-    env = dict(os.environ)
-    env[entry.config_env] = str(folder)
-    if listing:
-        env.update(entry.plugin.listing_env or {})
     command = entry.command if Path(entry.command).is_absolute() else shutil.which(entry.command) or entry.command
     program, prefix = command_prefix(Path(command))
+    tool = load_tool_descriptor(entry.id)
     with ExitStack() as scope:
-        if entry.id == "copilot":
-            scratch = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix="legion-copilot-")))
-            env = copilot_environment(env, scratch) | {entry.config_env: str(folder)}
+        scratch = None
+        if tool is not None and tool.identity_environment is not None and tool.identity_environment.directory:
+            scratch = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix=f"legion-{tool.id}-")))
+        env = tool_environment(os.environ, tool, empty_config=scratch) | {entry.config_env: str(folder)}
+        if listing:
+            env.update(entry.plugin.listing_env or {})
         result = run_command(str(program), [*prefix, *arguments], env=env, cwd=Path(tempfile.gettempdir()), progress=progress)
     if result.exit_code:
         detail = result.error.strip() or result.output.strip()

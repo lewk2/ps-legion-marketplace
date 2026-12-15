@@ -20,7 +20,6 @@ from legion.core import _run
 from legion.core._skill_limits import CLEANUP_SECONDS
 from legion.services.limits._models import CheckFailure
 
-
 MAX_REPLY = 256 * 1024
 
 
@@ -72,7 +71,7 @@ class Stdio:
         data = json.dumps(message, separators=(",", ":")).encode("utf-8")
         wire = f"Content-Length: {len(data)}\r\n\r\n".encode("ascii") + data if self.framed else data + b"\n"
         if self.sink.write(wire) != len(wire):
-            raise ProbeError("check failed")
+            raise ProbeError("could not send the probe request")
 
     def receive(self) -> dict[str, object]:
         while True:
@@ -80,24 +79,24 @@ class Stdio:
             if remaining <= 0:
                 raise ProbeError("check timed out")
             if self.stop_requested is not None and self.stop_requested():
-                raise ProbeError("check failed")
+                raise ProbeError("check stopped")
             try:
                 line = self.replies.get(timeout=min(0.1, remaining) if self.stop_requested is not None else remaining)
                 break
             except Empty:
                 continue
         if self.stop_requested is not None and self.stop_requested():
-            raise ProbeError("check failed")
+            raise ProbeError("check stopped")
         if time.monotonic() >= self.deadline:
             raise ProbeError("check timed out")
         if line is None:
-            raise ProbeError("check failed")
+            raise ProbeError("unreadable reply")
         try:
             value = json.loads(line, parse_float=Decimal)
         except (ArithmeticError, RecursionError, ValueError):
-            raise ProbeError("check failed") from None
+            raise ProbeError("unreadable reply") from None
         if not isinstance(value, dict):
-            raise ProbeError("check failed")
+            raise ProbeError("unreadable reply")
         return value
 
 
@@ -117,7 +116,7 @@ def open_stdio(
     if time.monotonic() >= exchange_deadline:
         raise ProbeError("check timed out")
     if stop_requested is not None and stop_requested():
-        raise ProbeError("check failed")
+        raise ProbeError("check stopped")
     windows = sys.platform == "win32"
     process = subprocess.Popen(
         _run._native_command(words[0], words[1:]),

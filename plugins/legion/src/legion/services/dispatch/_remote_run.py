@@ -3,9 +3,8 @@
 import subprocess
 import sys
 import tempfile
-from collections.abc import Callable
 from dataclasses import dataclass
-from functools import cached_property, partial
+from functools import cached_property
 from io import BytesIO
 from pathlib import Path
 from typing import IO, Literal
@@ -16,20 +15,17 @@ from legion.core._settings_models import (
     ResolvedWorker,
     WorkerSystem,
     ssh_alias,
-    ssh_selector,
 )
 from legion.services import workers
 from legion.services.dispatch import _exchange
 from legion.services.dispatch._exchange import CollectError
-from legion.services.limits import check_copilot_login, copilot_login_refusal
 from legion.services.limits.limit_probes import (
     LimitsError,
     Measurement,
     ProbeError,
     probe_stdio,
 )
-from legion.services.runs._named_run import RunRefusalError
-from legion.services.workers._setup import probe_copilot_login, refusal
+from legion.services.workers._setup import refusal
 from legion.services.workers import _ssh
 
 _PROTOCOL = str(_exchange_archive.EXCHANGE_PROTOCOL)
@@ -86,13 +82,6 @@ class RemoteRun:
 
     def probe(self, agent: Agent, cwd: Path, deadline: float) -> Measurement:
         return probe_account(self.worker, self.resolved_system, self.identity, agent, cwd, deadline)
-
-    def require_copilot_login(self, home: Path, agent: Agent, stop_requested: Callable[[], bool]) -> None:
-        binding = ResolvedWorker(ssh_selector(self.worker), "ssh", self.worker, self.identity, self.system)
-        probe = partial(probe_copilot_login, binding, agent.id, stop_requested=stop_requested)
-        result = check_copilot_login(home, agent, binding, probe)
-        if reason := copilot_login_refusal(agent.id, result):
-            raise RunRefusalError(reason)
 
     def _unreachable(self) -> CollectError:
         return CollectError(f"worker {self.worker} cannot be reached; try again later.", exit_code=4)

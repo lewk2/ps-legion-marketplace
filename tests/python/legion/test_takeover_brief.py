@@ -29,6 +29,8 @@ def launched(parity_home: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) ->
     repo, home = parity_home
     config = settings_path(home)
     settings = json.loads(config.read_bytes())
+    # These tests use local accounts, which can override the agent command.
+    settings["agents"] = [agent for agent in settings["agents"] if agent.get("worker", "local") == "local"]
     for agent in settings["agents"]:
         agent["command"] = str(home / "missing-fixture-agent")
     config.write_text(json.dumps(settings), encoding="utf-8")
@@ -460,7 +462,7 @@ def test_takeover_brief_parity_and_read_only(launched: tuple[Path, Path], mode: 
         assert brief["files"][name]["text"] == "fixture"
     assert brief["strategy"]["backlog"] == 0
     assert [row["id"] for row in brief["dispatches"]["items"]] == ["pending"]
-    assert brief["limits"] == ["claude-a: unknown (check failed)", "codex-a: unknown (check failed)"]
+    assert brief["limits"] == ["claude-a: unknown (tool missing)", "codex-a: unknown (tool missing)"]
     assert brief["inbox_pending"] is False
 
     async def check() -> None:
@@ -491,7 +493,7 @@ def test_takeover_brief_uses_shared_readers_for_linked_paths(launched: tuple[Pat
     assert run(["takeover-brief", "--json"]) == 0
     brief = json.loads(capsys.readouterr().out)
     assert brief["settings"] == settings
-    assert brief["limits"] == ["claude-a: unknown (check failed)", "codex-a: unknown (check failed)"]
+    assert brief["limits"] == ["claude-a: unknown (tool missing)", "codex-a: unknown (tool missing)"]
 
 
 @pytest.mark.integration

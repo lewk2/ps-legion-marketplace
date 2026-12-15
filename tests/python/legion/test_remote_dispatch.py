@@ -21,22 +21,21 @@ from fake_cli import (
     MARKETPLACE,
     PLUGIN,
     plugin_root,
-    write_shim,
 )
 from lease_fakes import write_lease
 from mcp_protocol_fake import Connection
 from ssh_fake import (
-    COPILOT,
     SYSTEM,
     Workers,
+    proven_copilot_plugin,
     windows_executable,
+    write_copilot_shim,
 )
 
 from legion.cli import main
 from legion.core import _home, _plugin, _stop_event
 from legion.core._launch_record import LAUNCH_ID
 from legion.core._pack import build_member_pack
-from legion.core import _settings_models
 from legion.services.dispatch import (
     DispatchError,
     Request,
@@ -124,9 +123,9 @@ from pathlib import Path
 sys.path.pop(0)
 os.environ['LEGION_TEST_USER_PATH_FILE'] = str(Path('empty-user-path').resolve())
 from legion.core._skill_limits import load_limits
-from legion.core import _settings_models
-if Path("prove-copilot").is_file():
-    _settings_models.COPILOT_PROVEN_SSH_SYSTEMS = ({"win32": "windows", "linux": "linux", "darwin": "macos"}[sys.platform],)
+from legion.core import _validate
+if Path("proven-plugin").is_dir():
+    _validate.PLUGIN_ROOT = Path("proven-plugin").resolve()
 reader = load_limits("claude")
 reader.ARGUMENTS = ("-I", str(Path("reader.py").resolve()), reader.__file__)
 from legion.cli import main
@@ -471,7 +470,7 @@ def test_worker_reports_current_claude_failure_or_empty_windows(bench: Bench, si
     result = bench.cli("limits", "--json", "--id", "local")
     assert result.exit_code == 0, result.output
     (local,) = json.loads(result.stdout)
-    assert local["reason"] == "account identity unavailable"
+    assert local["reason"] == "not signed in"
     assert local["rows"][0]["left"] == "unknown"
     assert bench.workers.calls() == calls
 
@@ -664,7 +663,7 @@ def test_copilot_admission_refuses_an_unproven_worker(bench: Bench) -> None:
     worktree = bench.home / "wt"
     output = worktree / ".legion/temp"
     request = Request(id=ID, account=ACCOUNT, mode="build", brief=output / "brief.md", report=output / "report.md", repo=bench.home / "repo", worktree=worktree, intent=INTENT)
-    with pytest.raises(DispatchError, match="Copilot sign-in storage has not been verified on SSH workers"):
+    with pytest.raises(DispatchError, match="Copilot CLI does not support SSH workers"):
         start(bench.home, request, codex_thread=SESSION)
     assert _journal.get(bench.home, ID) is None
     assert bench.verbs() == []
@@ -672,14 +671,11 @@ def test_copilot_admission_refuses_an_unproven_worker(bench: Bench) -> None:
 
 @pytest.fixture
 def copilot_worker(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> Path:
-    monkeypatch.setattr(_settings_models, "COPILOT_PROVEN_SSH_SYSTEMS", (SYSTEM,))
+    proven_copilot_plugin(bench.worker_home, monkeypatch)
     for home in (bench.home, bench.worker_home):
         settings = _home.settings_path(home)
         settings.write_text(settings.read_text(encoding="utf-8").replace('"tool": "claude"', '"tool": "copilot"'), encoding="utf-8")
-    script = bench.worker_home.parent / "copilot.py"
-    script.write_text(COPILOT, encoding="utf-8")
-    write_shim(bench.worker_home.parent / "bin", "copilot", script)
-    (bench.worker_home / "prove-copilot").touch()
+    write_copilot_shim(bench.worker_home.parent)
     return bench.worker_home / ".legion/agents" / ACCOUNT
 
 
@@ -708,23 +704,20 @@ def test_copilot_admission_refuses_old_or_missing_worker_version(bench: Bench, v
 
 @pytest.mark.integration
 @pytest.mark.parametrize(
-    ("login", "pinned", "probe_error", "reason"),
+    ("login", "probe_error", "reason"),
     [
-        ("sample-user", None, False, "has no verified Copilot sign-in"),
-        (None, "sample-user", False, "is signed out of Copilot"),
-        ("other-user", "sample-user", False, "is signed in to Copilot as a different identity"),
-        ("sample-user", "sample-user", True, "could not verify Copilot sign-in"),
+        (None, False, "is signed out of Copilot"),
+        ("sample-user", True, "could not verify Copilot sign-in"),
     ],
 )
-def test_copilot_login_refusals_precede_quota_and_staging(bench: Bench, copilot_worker: Path, login: str | None, pinned: str | None, probe_error: bool, reason: str) -> None:
+def test_copilot_login_refusals_precede_quota_and_staging(bench: Bench, copilot_worker: Path, login: str | None, probe_error: bool, reason: str) -> None:
     if login:
         (copilot_worker / "fixture-login").write_text(login, encoding="ascii")
     if probe_error:
         (copilot_worker / "probe-error").touch()
-    if pinned:
-        selected = _runner.account_and_worker(bench.home, ACCOUNT)
-        assert selected is not None
-        assert _pool.enroll_identity(bench.home, *selected, ("github.com", pinned))
+    selected = _runner.account_and_worker(bench.home, ACCOUNT)
+    assert selected is not None
+    assert _pool.enroll_identity(bench.home, *selected, ("github.com", "sample-user"))
     bench.reserve(tool="copilot")
     assert run_dispatch(bench.home, ID) == 1
     assert reason in bench.row()["reason"]

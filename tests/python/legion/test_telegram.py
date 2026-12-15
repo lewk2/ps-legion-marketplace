@@ -120,6 +120,7 @@ def test_missing_token_is_plain_error(tmp_path: Path, monkeypatch: pytest.Monkey
 def test_send_uses_the_descriptors_token_filename(bot_folder: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     plugin = tmp_path / "plugin"
     shutil.copytree(_validate.PLUGIN_ROOT / "skills", plugin / "skills")
+    shutil.copyfile(_validate.PLUGIN_ROOT / "tools.json", plugin / "tools.json")
     descriptor = plugin / "skills/legion-telegram/channel.json"
     data = json.loads(descriptor.read_text(encoding="utf-8"))
     data["state"]["codex"]["tokenFile"] = "custom.env"

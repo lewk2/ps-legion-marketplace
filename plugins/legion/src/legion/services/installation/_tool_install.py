@@ -19,16 +19,15 @@ from typing import Optional, Union
 import httpx
 from pydantic import BaseModel
 
-from legion.services.installation import _user_path
+from legion.core._home import full_path, is_under, owner_path_safe
 from legion.core._http import (
     HttpsError,
     download,
     failure_text,
     get_bytes,
 )
-from legion.core._home import full_path, is_under, owner_path_safe
 from legion.core._plugin import PLUGIN_ROOT
-from legion.core._run import copilot_environment, display_command, run_command
+from legion.core._run import display_command, run_command, tool_environment
 from legion.core._settings_models import (
     BinaryDownload,
     HelpersCatalog,
@@ -38,6 +37,7 @@ from legion.core._settings_models import (
     Windows,
 )
 from legion.core._validate import load_descriptors
+from legion.services.installation import _user_path
 
 HELPERS_PATH = PLUGIN_ROOT / "helpers.json"
 CHOICE_MESSAGE = "choose --method msi (official installer, may need admin) or --method zip (user folder, no admin)"
@@ -89,9 +89,10 @@ def installed_version(recipe: InstallRecipe) -> Optional[str]:
     try:
         with ExitStack() as scope:
             environment = None
-            if name == "copilot":
-                scratch = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix="legion-copilot-")))
-                environment = copilot_environment(os.environ, scratch) | {"COPILOT_HOME": str(scratch)}
+            tool = next((tool for tool in load_tools() if tool.command == name), None)
+            if tool is not None:
+                scratch = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix=f"legion-{tool.id}-")))
+                environment = tool_environment(os.environ, tool, probe=scratch) | {tool.config_env: str(scratch)}
             result = run_command(found, arguments, timeout=60, env=environment)
     except OSError:
         return None

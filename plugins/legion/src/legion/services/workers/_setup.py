@@ -5,9 +5,9 @@ import re
 import subprocess
 import sys
 import tempfile
-import time
 from collections.abc import Callable
 from dataclasses import dataclass, field, replace
+from functools import partial
 from pathlib import Path
 from typing import cast
 
@@ -15,13 +15,15 @@ from legion.core import _exchange_archive, _home, _settings_io
 from legion.core._generated import owner_shell_literal
 from legion.core._run import display_command
 from legion.core._settings_models import (
+    Agent,
     PersonalisationSettings,
     ResolvedWorker,
     Worker,
     WorkerSystem,
     resolve_worker,
 )
-from legion.core._skill_limits import PROBE_SECONDS, load_limits
+from legion.core._skill_limits import load_limits, tool_label
+from legion.core._validate import load_tool_descriptor
 from legion.services.workers import (
     ADMIN_REFUSAL,
     UNENROLLED,
@@ -39,7 +41,8 @@ PROTOCOL = str(_exchange_archive.EXCHANGE_PROTOCOL)
 STEP_SECONDS = 30
 # Account provisioning: the worker allows 180 s per plugin command and one cold install runs several, so the host waits for the whole.
 PROVISION_SECONDS = 900
-TOOL_NAMES = {"claude": "Claude Code", "codex": "Codex", "copilot": "Copilot CLI"}
+
+
 DISPATCH_PAUSE_NOTICE = "New dispatches on this machine pause during worker preparation."
 PREPARATION_NOTICES = [
     "Worker preparation requires a standard SSH user. Any installs go into that user's home without elevation.",
@@ -208,18 +211,22 @@ def signin_command(home: Path, account: str) -> str:
     return command + " " + display_command(["account", "signin", account])
 
 
-def probe_copilot_login(worker: ResolvedWorker, account: str, deadline: float, *, stop_requested: Callable[[], bool] | None = None) -> tuple[str, str] | None:
+def probe_worker_login(worker: ResolvedWorker, agent: Agent, deadline: float, *, stop_requested: Callable[[], bool] | None = None) -> tuple[str, ...] | None:
     if worker.alias is None or worker.identity is None:
         raise OSError("worker unreachable")
     try:
-        call = connect(worker.alias, worker.system, "probe", PROTOCOL, worker.identity, account, deadline=deadline)
+        call = connect(worker.alias, worker.system, "probe", PROTOCOL, worker.identity, agent.id, deadline=deadline)
     except WorkerError:
         raise OSError("worker unreachable") from None
     with tempfile.TemporaryDirectory(prefix="legion-limits-") as folder:
-        return load_limits("copilot").check_login_stdio(call.command, call.environment, Path(folder), deadline, stop_requested=stop_requested)
+        return load_limits(agent.tool, "check_login_stdio").check_login_stdio(call.command, call.environment, Path(folder), deadline, stop_requested=stop_requested)
 
 
 def signin(home: Path, account: str) -> int:
+    # Limits depends on account commands, which themselves import worker setup.
+    from legion.services.limits import check_login, login_refusal  # noqa: PLC0415
+    from legion.services.limits._pool import forget_identity  # noqa: PLC0415
+
     settings = _settings_io.load(home)
     agent = next((candidate for candidate in settings.agents if candidate.id == account), None)
     if agent is None:
@@ -230,27 +237,22 @@ def signin(home: Path, account: str) -> int:
     alias, identity = binding.alias, binding.identity
     if alias is None or identity is None:
         raise WorkerError(f"account {account} runs in a local container.")
-    if agent.tool == "copilot" and not sys.stdin.isatty():
-        raise WorkerError(f"Run {signin_command(home, account)} in your own terminal to answer Copilot's storage prompt.")
+    tool = load_tool_descriptor(agent.tool)
+    if tool is None:
+        raise WorkerError(f"unknown tool '{agent.tool}'")
+    if tool.identity_environment and tool.identity_environment.requires_terminal and not sys.stdin.isatty():
+        raise WorkerError(f"Run {signin_command(home, account)} in your own terminal to answer the {tool_label(agent.tool)} sign-in prompts.")
     # The identity is checked here and again by the worker's own verb, before the account's program opens.
     state = ask_json(alias, binding.system, "account", identity, account, step="checking the worker account")
     if state.get("state") != "ok" or state.get("tool") != agent.tool:
         raise WorkerError(f"account {account} on {alias} is not ready; run legion account add {agent.tool} {account} --remote {alias}.")
     call = connect(alias, binding.system, "signin", PROTOCOL, identity, account, interactive=True)
+    if not tool.presence_only:
+        forget_identity(home, agent, binding)
     code = subprocess.run(call.command, env=call.environment, check=False).returncode
-    if code == 0 and agent.tool == "copilot":
-        # Limits depends on account commands, which themselves import worker setup.
-        from legion.services.limits import copilot_login_refusal  # noqa: PLC0415
-        from legion.services.limits._pool import enroll_identity  # noqa: PLC0415
-        from legion.services.limits.limit_probes import ProbeError  # noqa: PLC0415
-
-        try:
-            deadline = time.monotonic() + PROBE_SECONDS
-            login = probe_copilot_login(binding, account, deadline)
-        except (ProbeError, OSError, subprocess.TimeoutExpired):
-            raise WorkerError(copilot_login_refusal(account, "failed")) from None
-        if not enroll_identity(home, agent, binding, login):
-            reason = copilot_login_refusal(account, "signed out" if login is None else "failed")
+    if code == 0 and not tool.presence_only:
+        result = check_login(home, agent, binding, partial(probe_worker_login, binding, agent), enroll=True)
+        if reason := login_refusal(agent, result):
             raise WorkerError(reason)
     if code:
         print(f"Retry: {signin_command(home, account)}")

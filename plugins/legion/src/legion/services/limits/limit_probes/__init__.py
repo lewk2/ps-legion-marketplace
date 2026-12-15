@@ -4,8 +4,6 @@ from legion.services.limits.limit_probes._shared import (
     Measurement,
     ThrottledError,
     probe,
-    probe_account_environment,
-    probe_environment,
     probe_stdio,
 )
 from legion.services.limits.limit_probes._stdio import ProbeError
@@ -19,8 +17,6 @@ __all__ = [
     "ProbeError",
     "ThrottledError",
     "probe",
-    "probe_account_environment",
-    "probe_environment",
     "probe_stdio",
 ]
 

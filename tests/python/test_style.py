@@ -50,9 +50,8 @@ def test_python_files_have_no_inline_suppressions() -> None:
     # Worker sign-in imports limits lazily because account commands import worker setup.
     worker_setup = SOURCE / "legion/services/workers/_setup.py"
     signin_imports = {
-        "from legion.services.limits import copilot_login_refusal",
-        "from legion.services.limits._pool import enroll_identity",
-        "from legion.services.limits.limit_probes import ProbeError",
+        "from legion.services.limits import check_login, login_refusal",
+        "from legion.services.limits._pool import forget_identity",
     }
     for path in [*SOURCE.rglob("*.py"), *HOOKS.rglob("*.py"), *(REPO / "tests/python").rglob("*.py")]:
         comments = (token for token in tokenize.generate_tokens(io.StringIO(path.read_text(encoding="utf-8-sig")).readline) if token.type == tokenize.COMMENT)

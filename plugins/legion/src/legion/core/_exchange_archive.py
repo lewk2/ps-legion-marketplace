@@ -5,13 +5,13 @@ import re
 import shutil
 import stat
 import subprocess
+import sys
 import tarfile
 from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import IO
 
 from legion.core._attachment_inbox import DELIVERY_FAILED, INBOX, portable_name
-from legion.core._run import hidden_creation_flags
 
 INPUT_PACK = "input.pack"
 INPUT_BRIEF = "brief.md"
@@ -67,7 +67,8 @@ def git(repo: Path, *args: str, stdin: IO[bytes] | int = subprocess.DEVNULL, std
     env = {key: value for key, value in os.environ.items() if not key.upper().startswith("GIT_")}
     env.update(GIT_CONFIG_NOSYSTEM="1", GIT_CONFIG_GLOBAL=os.devnull, GIT_ATTR_NOSYSTEM="1", GIT_ALLOW_PROTOCOL="file", GIT_NO_REPLACE_OBJECTS="1", GIT_NO_LAZY_FETCH="1", GIT_TERMINAL_PROMPT="0")
     command = ["git", "-C", str(repo), "--no-optional-locks", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false", "-c", "core.longpaths=true", *args]
-    return subprocess.run(command, env=env, stdin=stdin, stdout=stdout, stderr=stderr, creationflags=hidden_creation_flags(), check=True)
+    flags = subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0
+    return subprocess.run(command, env=env, stdin=stdin, stdout=stdout, stderr=stderr, creationflags=flags, check=True)
 
 
 def build_repository(root: Path, commit: str, *, stderr: int | None = None) -> None:

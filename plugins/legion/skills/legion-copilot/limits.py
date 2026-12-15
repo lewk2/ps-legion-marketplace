@@ -12,15 +12,25 @@ from typing import TYPE_CHECKING
 from uuid import uuid4
 
 if TYPE_CHECKING:
-    from legion.services.accounts._account_command import AccountCommand
+    from datetime import tzinfo
+
+    from legion.core._limit_hit import Hit
     from legion.services.limits._models import LimitRow
     from legion.services.limits.limit_probes._shared import Measurement
     from legion.services.limits.limit_probes._stdio import Stdio
 
 CONFIG_ENV = "COPILOT_HOME"
+LABEL, TITLE, ICON = "Copilot", "Copilot CLI", "⚫"
+BAR_WINDOWS = (("session",), ("weekly",), ("included",))
+BAR_SCOPES = {"account": None}
 ARGUMENTS = ("--headless", "--no-auto-update", "--stdio")
 FRAMED = True
 COPILOT_BUDGETS = {"chat", "completions", "premium_interactions", "session", "weekly"}
+UNAVAILABLE_MODEL = re.compile(rb'^Execution failed: Model "[^"\r\n]+" is not available\b', re.MULTILINE)
+
+
+def unavailable_model(stderr: bytes) -> bool:
+    return UNAVAILABLE_MODEL.search(stderr) is not None
 
 
 def probe_guest(program: str, seconds: float) -> None:
@@ -43,13 +53,6 @@ def _read_login(pipe: Stdio) -> tuple[str, str] | None:
     return hostname, login.strip().lower()
 
 
-def check_login(command: AccountCommand, cwd: Path, deadline: float, *, stop_requested: Callable[[], bool] | None = None) -> tuple[str, str] | None:
-    from legion.services.limits.limit_probes._shared import probe_account_environment  # noqa: PLC0415
-
-    environment = probe_account_environment(command, CONFIG_ENV, cwd)
-    return check_login_stdio(command.words(ARGUMENTS), environment, cwd, deadline, stop_requested=stop_requested)
-
-
 def check_login_stdio(
     words: Sequence[str],
     environment: Mapping[str, str],
@@ -58,13 +61,10 @@ def check_login_stdio(
     *,
     stop_requested: Callable[[], bool] | None = None,
 ) -> tuple[str, str] | None:
-    from legion.services.limits.limit_probes._stdio import ProbeError, open_stdio  # noqa: PLC0415
+    from legion.services.limits.limit_probes._stdio import open_stdio  # noqa: PLC0415
 
     with open_stdio(words, environment, cwd, deadline, framed=FRAMED, stop_requested=stop_requested) as pipe:
-        identity = _read_login(pipe)
-        if identity is not None and not identity[0]:
-            raise ProbeError("account identity unavailable")
-        return identity
+        return _read_login(pipe)
 
 
 def read_pipe(pipe: Stdio) -> Measurement:
@@ -73,7 +73,7 @@ def read_pipe(pipe: Stdio) -> Measurement:
 
     identity = _read_login(pipe)
     if identity is None:
-        raise ProbeError("account identity unavailable")
+        raise ProbeError("not signed in")
     session_id = str(uuid4())
     session: dict[str, object] = {"sessionId": session_id}
     created = rpc(
@@ -87,7 +87,7 @@ def read_pipe(pipe: Stdio) -> Measurement:
         },
     )
     if created.get("sessionId") != session_id:
-        raise ProbeError("check failed")
+        raise ProbeError("unreadable reply")
     try:
         requested_at = datetime.now(UTC).timestamp()
         data = rpc(pipe, 3, "session.quota.refresh", session)
@@ -213,3 +213,9 @@ def _copilot_budget(name: str, budget: dict[str, object], snapshot: dict[str, ob
     used = 100 - remaining if known_entitlement and remaining is not None else None
     row = row_for(name, used, reset / 1000 if reset is not None and estimated is not True else None, status=status)
     return row, used == 100 and overage is False and permitted is False
+
+
+def stderr_hit(line: str, _now: datetime, _zone: tzinfo | None, previous: Hit | None) -> Hit | None:
+    from legion.core._limit_hit import Hit  # noqa: PLC0415
+
+    return Hit(None) if line.strip() == "Error: You have exceeded your monthly quota." else previous

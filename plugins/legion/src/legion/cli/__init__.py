@@ -246,6 +246,7 @@ def _run_lifecycle(
     if intent in ("uninstall", "purge"):
         click.echo("Checking Legion installations...")
     commands = bound_commands(_lifecycle.COMMAND_SECONDS) if intent == "update" else nullcontext()
+    errors = _lifecycle.SETUP_ERRORS if intent == "setup" else _lifecycle.ERRORS
     try:
         with _lifecycle.saved_path(), commands:
             if intent in ("uninstall", "purge"):
@@ -263,10 +264,10 @@ def _run_lifecycle(
                 dry_run=dry_run,
                 knowledge=knowledge,
             )
-            code = apply(changes, yes=yes, errors=_lifecycle.ERRORS).exit_code
+            code = apply(changes, yes=yes, errors=errors).exit_code
             if setup_without_run_folder and not dry_run and code == 0 and run_folder.is_dir():
                 _lifecycle.first_run(home, setup_completed=True)
-    except _lifecycle.ERRORS as error:
+    except errors as error:
         message = " ".join(str(error).split())
         if intent == "update" and not message.startswith("Update failed"):
             message = f"Update failed. {message}"
@@ -359,6 +360,7 @@ def status(context: click.Context, as_json: bool) -> None:
 def limits(context: click.Context, accounts: tuple[str, ...], details: bool, as_json: bool) -> None:
     from pydantic import TypeAdapter
 
+    from legion.core._plugin import PackagedToolsError
     from legion.services.dispatch._remote_run import probe_worker_account
     from legion.services.limits.limit_probes import LimitsError
     from legion.services.limits import (
@@ -378,13 +380,14 @@ def limits(context: click.Context, accounts: tuple[str, ...], details: bool, as_
                 return
 
         reports = limits_report(context.obj, accounts, progress=None if as_json else _limit_check_progress, remote_probe=probe_worker_account)
-    except LimitsError as error:
+        lines = [] if as_json else report_lines(reports) if details else bars_lines(reports)
+    except (LimitsError, PackagedToolsError) as error:
         click.echo(str(error), err=True)
         context.exit(1)
     if as_json:
         click.echo(TypeAdapter(list[AccountLimits]).dump_json(reports).decode("utf-8"))
         return
-    for line in report_lines(reports) if details else bars_lines(reports):
+    for line in lines:
         click.echo(line)
 
 

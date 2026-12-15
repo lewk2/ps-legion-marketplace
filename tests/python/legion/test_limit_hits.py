@@ -1,17 +1,17 @@
 import json
 import time
-from pathlib import Path
 from datetime import UTC, datetime
+from pathlib import Path
 
 import pytest
 from container_fakes import Containers
+from legion.core._limit_hit import Hit
+from legion.core._skill_limits import load_limits, load_skill
+from legion.services.dispatch import collect as collect_run
 from test_contained import CONTAINED_WAIT, configure_guest
 from test_contained import containers as containers_fixture
 from test_dispatch import SESSION, DispatchBench, git
 from test_dispatch import dispatch as dispatch_fixture
-
-from legion.core._limit_hit import ClaudeStream, Hit, stderr_hit
-from legion.services.dispatch import collect as collect_run
 
 dispatch = dispatch_fixture
 containers = containers_fixture
@@ -106,17 +106,17 @@ def test_a_hit_printed_on_stdout_is_not_read_as_a_hit(dispatch: DispatchBench) -
 
 
 def test_codex_hit_with_a_stated_date_names_that_date() -> None:
-    assert stderr_hit("codex", DATED_CODEX_HIT, datetime.now(UTC), None) == Hit(datetime(2099, 12, 25, 20, 52).astimezone(UTC))
+    assert load_limits("codex").stderr_hit(DATED_CODEX_HIT, datetime.now(UTC), None, None) == Hit(datetime(2099, 12, 25, 20, 52).astimezone(UTC))
 
 
 @pytest.mark.parametrize("stated", ["Feb 31st, 2099", "Foo 3rd, 2099"])
 def test_codex_hit_with_an_invalid_stated_date_has_an_unknown_reset(stated: str) -> None:
     line = f"ERROR: You've hit your usage limit. Try again at {stated} 8:52 PM.\n"
-    assert stderr_hit("codex", line, datetime.now(UTC), None) == Hit(None)
+    assert load_limits("codex").stderr_hit(line, datetime.now(UTC), None, None) == Hit(None)
 
 
 def test_copilot_quota_line_is_a_hit_without_a_reset() -> None:
-    assert stderr_hit("copilot", COPILOT_HIT, datetime.now(UTC), None) == Hit(None)
+    assert load_limits("copilot").stderr_hit(COPILOT_HIT, datetime.now(UTC), None, None) == Hit(None)
 
 
 @pytest.mark.parametrize(
@@ -128,15 +128,15 @@ def test_copilot_quota_line_is_a_hit_without_a_reset() -> None:
     ],
 )
 def test_generic_errors_and_other_text_are_not_hits(tool: str, line: str) -> None:
-    assert stderr_hit(tool, line, datetime.now(UTC), None) is None
+    assert load_limits(tool).stderr_hit(line, datetime.now(UTC), None, None) is None
 
 
 def test_only_the_last_nonempty_codex_stderr_line_counts() -> None:
     now = datetime(2026, 12, 11, 20, 53, tzinfo=UTC)
-    hit = stderr_hit("codex", CODEX_HIT, now, UTC)
+    hit = load_limits("codex").stderr_hit(CODEX_HIT, now, UTC, None)
     assert hit == Hit(datetime(2026, 12, 12, 20, 52, tzinfo=UTC))
-    assert stderr_hit("codex", "  \n", now, UTC, hit) == hit
-    assert stderr_hit("codex", "the member went on working\n", now, UTC, hit) is None
+    assert load_limits("codex").stderr_hit("  \n", now, UTC, hit) == hit
+    assert load_limits("codex").stderr_hit("the member went on working\n", now, UTC, hit) is None
 
 
 @pytest.mark.parametrize(
@@ -148,7 +148,7 @@ def test_only_the_last_nonempty_codex_stderr_line_counts() -> None:
 )
 def test_claude_warnings_and_quoted_text_are_not_hits(event: dict[str, object]) -> None:
     hits: list[Hit] = []
-    ClaudeStream(hits.append).read([(json.dumps(event) + "\n").encode()])
+    load_skill("claude", "stream.py", "OutputStream").OutputStream(hits.append).read([(json.dumps(event) + "\n").encode()])
     assert hits == []
 
 
@@ -156,7 +156,7 @@ def test_claude_rejected_window_is_a_hit_that_does_not_end_the_work() -> None:
     reset = int(time.time()) + 3600
     event = {"type": "rate_limit_event", "rate_limit_info": {"status": "rejected", "resetsAt": reset, "rateLimitType": "five_hour"}}
     hits: list[Hit] = []
-    ClaudeStream(hits.append).read([(json.dumps(event) + "\n").encode()])
+    load_skill("claude", "stream.py", "OutputStream").OutputStream(hits.append).read([(json.dumps(event) + "\n").encode()])
     assert hits == [Hit(datetime.fromtimestamp(reset, UTC), terminal=False)]
 
 
@@ -164,5 +164,5 @@ def test_claude_error_result_with_a_quota_rejection_is_a_terminal_hit() -> None:
     reset = int(time.time()) + 3600
     result = {"type": "result", "is_error": True, "result": f"Claude AI usage limit reached|{reset}"}
     hits: list[Hit] = []
-    ClaudeStream(hits.append).read([(json.dumps(result) + "\n").encode()])
+    load_skill("claude", "stream.py", "OutputStream").OutputStream(hits.append).read([(json.dumps(result) + "\n").encode()])
     assert hits == [Hit(datetime.fromtimestamp(reset, UTC))]
