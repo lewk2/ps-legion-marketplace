@@ -121,6 +121,17 @@ def test_tool_skills_keep_owner_approval_and_resume_constraints(tool: str) -> No
     assert "reviews.md#frozen-review-route" in run
 
 
+def test_agy_review_guidance_links_and_limits() -> None:
+    skill = read("legion-agy/SKILL.md")
+    for guide in ("accounts", "install", "run", "limits"):
+        assert f"(references/{guide}.md)" in skill
+    assert "legion-agy" in read("legion-overseer/references/task-loop.md")
+    assert "🟢 Antigravity" in read("legion-overseer/references/read-tools.md")
+    run = read("legion-agy/references/run.md")
+    for phrase in ("Google", "host rights", "blocked reads"):
+        assert phrase in run
+
+
 def test_frozen_review_route() -> None:
     reviews = read("legion-overseer/references/reviews.md")
     for phrase in ("git worktree add --detach", "git status --porcelain", "git rev-parse HEAD", "Discard the result", "permits the tracked checks named in the brief"):

@@ -1,6 +1,6 @@
 # Terms
 
-Skill text keeps the plain words: agent/account, legion member, and overseer. Recognize Overlord words when the owner uses them; never require them. Replies stay plain unless the Guardian's profile asks for that style. "Guardian" means only the persona the owner talks to, never a worker. An agent is an account: a CLI with its own config folder and login. A model is chosen per run by the [dispatch checklist](task-loop.md#dispatch-checklist), not stored on the agent.
+Skill text keeps the plain words: agent/account, legion member, and overseer. Recognize Overlord words when the owner uses them; never require them. Replies stay plain unless the Guardian's profile asks for that style. "Guardian" means only the persona the owner talks to, never a worker. An agent is a registered account. Plugin accounts have their own config folders. A model is chosen per run by the [dispatch checklist](task-loop.md#dispatch-checklist), not stored on the agent.
 
 See [model tiers](task-loop.md#model-tiers) for the task-to-model rule and the one-time cost question.
 

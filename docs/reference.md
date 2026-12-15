@@ -28,7 +28,7 @@ The install one-liners are in the [README](../README.md#quick-start). The bootst
 
 ### Install and update targets
 
-Install targets the stock CLI folders (`~/.claude`, `~/.codex`, `~/.copilot`) for commands on PATH and plugin accounts recorded in personalisation. Update and uninstall use the same targets. If no CLI is found, install prints hints. To install a CLI with a local account, run `legion account add <tool>`.
+Install targets the stock CLI folders (`~/.claude`, `~/.codex`, `~/.copilot`) for commands on PATH and plugin accounts recorded in personalisation. Update and uninstall use the same targets. If no CLI is found, install prints hints. To install a CLI with a local plugin account, run `legion account add <tool>`.
 
 - **Install** skips completed steps and preserves hook approval. It can create missing account folders.
 - **Update** refreshes installed copies, including disabled ones, and installs missing copies across accounts and outlanders. With no changes it prints `Nothing to do. Legion is already up to date.`
@@ -113,6 +113,7 @@ For optional prerequisite hints, use `legion tool install --tool <helper-id>`. A
 - Claude Code: [installation](../plugins/legion/skills/legion-claude/references/install.md), [accounts](../plugins/legion/skills/legion-claude/references/accounts.md), [plugins and hooks](../plugins/legion/skills/legion-claude/references/plugins.md).
 - Codex CLI: [installation](../plugins/legion/skills/legion-codex/references/install.md), [accounts](../plugins/legion/skills/legion-codex/references/accounts.md), [plugins and hook trust](../plugins/legion/skills/legion-codex/references/plugins.md).
 - Copilot CLI: [installation and plugin commands](../plugins/legion/skills/legion-copilot/references/install.md), [accounts](../plugins/legion/skills/legion-copilot/references/accounts.md).
+- [Install Antigravity CLI](../plugins/legion/skills/legion-agy/references/install.md), [register and sign in](../plugins/legion/skills/legion-agy/references/accounts.md), then check [what a local review shares with Google](../plugins/legion/skills/legion-agy/references/run.md).
 
 ### Manual CLI installation
 
@@ -148,7 +149,7 @@ Run `legion uninstall`, or say "Uninstall legion". Uninstall then install is an 
 ### Remove the command and plugins
 
 1. Preview with `--dry-run`, or run uninstall and approve `Apply? [y/N]`. Use `--yes` for an approved plan. Uninstall, purge and their dry runs list active dispatches and exit 1. Let those runs finish before retrying.
-2. Uninstall waits for other registered Legion sessions and their Windows launchers, then removes plugins and marketplaces through each CLI. A failed target leaves the others running and gives exit 1 after the results table.
+2. Uninstall waits for other registered Legion sessions and their Windows launchers, then removes plugins and marketplaces through each plugin CLI. A failed target leaves the others running and gives exit 1 after the results table.
 3. Uninstall removes the command on macOS and Linux or schedules removal on Windows. If the bootstrap downloads uv, its temporary copy stays available to the removal helper after exit. See [running sessions and recovery](#running-sessions-and-the-stop-event).
 
 Settings, notes, account folders, logins, repositories, stock CLIs, uv and its PATH entry survive uninstall.
@@ -221,7 +222,7 @@ Legion uses `LEGION_HOME` for the session, otherwise your login home. Set the ho
 
 Run `legion status`. It reads local plugin versions from disk without launching CLIs.
 
-- **`accounts` and `outlanders`.** A remote row includes the worker, for example `claude-remote  claude  worker build-box`. The separate outlanders heading appears when a stock command with a default plugin folder is available.
+- **`accounts` and `outlanders`.** Antigravity shows `local reviewer, login checked at dispatch`. A remote row includes the worker, for example `claude-remote  claude  worker build-box`. The separate outlanders heading appears when a stock command with a default plugin folder is available.
 - **Guardians and channels.** Status lists valid Guardians, where each awake Guardian is registered, and this repository's assignment (`none` if missing). JSON and MCP include `outlanders`, `guardians` and `repository.guardian`. JSON flags settings with account-bound channel rows as `outdated`.
 - **Repository and work.** Status includes knowledge, strategy, active dispatches and finished runs still open. Dispatch rows show ID, task title, account, mode, state, start time and report path. With no open runs, text omits the section and JSON returns `dispatches: []`. JSON dispatch rows also show `intent`, with `null` for older runs. In JSON, `recent_dispatches` lists up to 20 closed runs for this repository that ended in the last 24 hours. It shows the same fields plus the UTC end time (`ended`), newest first.
 
@@ -280,7 +281,7 @@ Run `legion help` for the full list.
 `legion run --account <id> -- <tool arguments>` runs the account's own CLI with that account's folder, so what you do there (a sign-in, a plugin install, a setting) changes that account only. Put `--` before the tool's arguments.
 
 - Without arguments after `--`, it starts the tool interactively in the current folder. Resume the session of a Foundry-backed Copilot account this way.
-- Only local plugin accounts run directly. For Antigravity, use `legion account signin <id>` to open `agy login`. An SSH or container account is refused with a message naming where it runs, and nothing starts.
+- Only local plugin accounts run directly. For Antigravity, follow the [sign-in guide](../plugins/legion/skills/legion-agy/references/accounts.md). An SSH or container account is refused with a message naming where it runs, and nothing starts.
 - A missing CLI stops with the `legion tool install` hint; an unknown id exits 1.
 - Copilot launches and sign-in use the selected account's folder. Legion removes inherited `COPILOT_`, `GH_` and `GITHUB_` variables and gives GitHub CLI an empty configuration folder.
 
@@ -396,7 +397,7 @@ Use `legion limits --id codex-a --details` for the full table, including window 
 - **Claude** reads subscription five-hour, seven-day and scoped windows directly from Anthropic over HTTPS without a proxy. Empty windows are omitted, each scope appears once, and all-empty yields unknown capacity with `no limit readout`. [Claude Code limits and access-token renewal](../plugins/legion/skills/legion-claude/references/limits.md).
 - **Codex** reads app-server buckets for subscriptions. A self-hosted provider with a base URL and no configured credential sources shows `local · no limit` in both text views.
 - **Copilot** reports the plan, Session and Weekly budgets confirmed by refresh. Estimated resets remain unknown.
-- **🟢 Antigravity** shows both bars for the [model group](../plugins/legion/skills/legion-agy/references/limits.md) with the lowest percentage left in either window. Use `--details` to see every group.
+- **🟢 Antigravity** shows one [model group](../plugins/legion/skills/legion-agy/references/limits.md) in the bars. Use `--details` to see every group.
 
 Quota requests report `check timed out` on deadline.
 
@@ -412,7 +413,7 @@ After closing a dispatch, Legion reports the limits for that dispatch's account.
 
 The detailed limits table rounds reset times to the nearest minute in UTC, for example `2026-12-07 10:00 UTC`. An active account-wide block shows `out until` with the same format. A `-` in Status means the window has no status message. JSON retains the exact ISO timestamp. When the provider gives a retry deadline for a throttled check, Legion keeps that deadline and answers `check throttled` for that account until it passes. [JSON and MCP fields](../AI.md#cli)
 
-When a member hits a quota during a run, `wait` reports the hit and its reset in UTC when known, even if the member has no session ID. The next dispatch probes capacity again. [Overseer account warnings](../plugins/legion/skills/legion-overseer/references/read-tools.md#overseer-account-warnings)
+When a plugin member reports a quota hit during a run, `wait` reports the hit and its reset in UTC when known, even if the member has no session ID. The next dispatch probes capacity again. [Overseer account warnings](../plugins/legion/skills/legion-overseer/references/read-tools.md#overseer-account-warnings)
 
 #### Strategy commands and tools
 
@@ -494,7 +495,7 @@ The console and each connected channel are equal; the rules are in the [personal
 
 ## Modes
 
-One overseer plans, dispatches tasks to other accounts, reviews results and keeps the tracked handoff. Claude Code, Codex CLI or Copilot CLI can take over later. Each member does one task and reports back. The session-start hook supplies context for its mode.
+One overseer plans, dispatches tasks to other accounts, reviews results and keeps the tracked handoff. Claude Code, Codex CLI or Copilot CLI can take over later. Each member does one task and reports back. For plugin tools, the session-start hook supplies context for the mode.
 
 | Mode | When | What happens |
 | --- | --- | --- |
@@ -595,7 +596,7 @@ Use `progress`, `wait`, `collect` and `dispatch-close` across all placements. Th
 
 ### Member placement
 
-Choose placement per account. A repository can use all three. Only local plugin accounts can lead overseer sessions or connect to channels. Foundry and custom programs use local placement. Copilot members use local or container placement.
+Choose placement per account. A repository can use all three. Only local plugin accounts can lead overseer sessions or connect to channels. Antigravity reviews, Foundry and custom programs use local placement. Copilot members use local or container placement.
 
 ```mermaid
 flowchart TD
@@ -609,7 +610,7 @@ flowchart TD
 
 | Placement | Account setting (`worker`) | Checked before member execution |
 | --- | --- | --- |
-| Host | Omit or use `local` | Installed account launcher and Foundry sign-in if applicable |
+| Host | Omit or use `local` | Installed account launcher and any required sign-in check |
 | Container | `container` (packaged) or `container:<name>` | Local engine, admitted image and dedicated account mount |
 | [SSH worker](#remote-workers) | Worker alias, or `ssh:<alias>` for aliases named `local` or `container` | Enrollment, login identity, stock account and protocol |
 
@@ -865,7 +866,7 @@ The overseer explains both ways when asked and acts only after the owner's yes.
 | `legion-knowledge` | Consult and grow the cross-project wiki |
 | `legion-telegram` | Set up Telegram and use it to send and receive messages |
 | `legion-voice` | Recommend offline voice recognition and spoken replies |
-| `legion-agy` | Antigravity CLI local review rules and [installation hint](../plugins/legion/skills/legion-agy/references/install.md) |
+| `legion-agy` | Antigravity CLI [local reviews](../plugins/legion/skills/legion-agy/references/run.md) and [quota by model group](../plugins/legion/skills/legion-agy/references/limits.md) |
 | `legion-claude`, `legion-codex`, `legion-copilot` | Run each CLI, check its limits, add or rename accounts |
 
 ## Works with method skills

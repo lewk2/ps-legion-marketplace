@@ -2,17 +2,17 @@
 
 Save preferences using the [shared memory rule](../SKILL.md#identity-and-hard-rules). Personal, cross-repository preferences belong in `~/.legion/configuration/notes.md`. Read notes before selecting accounts, dispatching, communicating or knowledge work; an overseer with a context pack follows the pack ([rule](../../legion-overseer/SKILL.md#follow-pack)). Follow stated models, exclusions, account purposes, reviewer and worker order, careful-use choices and paid-use approval. Pass a model only as [model tiers](../../legion-overseer/references/task-loop.md#model-tiers) allow. Save new owner preferences as plain sentences when stated. Re-read after edits. Current owner instructions win. Scripts never parse notes.
 
-Route channel operations through `skills/legion-<kind>/SKILL.md`; stop if missing. Any chosen session may oversee without channels.
+Route channel operations through `skills/legion-<kind>/SKILL.md`; stop if missing. An eligible overseer can work without channels.
 
 | Field | Operational consumer and purpose |
 | --- | --- |
 | `$schema` | The Python settings writer normalizes the stable editor URL; runtime uses the bundled schema. |
 | `schemaVersion` | `legion validate` checks the bundled runtime format. |
 | `reread_hours` | Turn-end hook interval for overseers. Use a nonnegative integer. The default is 2 hours. Zero disables periodic rereads and still allows rereads for owner edits. |
-| `agents[].id` | Account operations, `legion --account <id>` and member runs select the account by id. |
-| `agents[].tool` | Tool discovery chooses account, Foundry and launch adapters. |
-| `agents[].configDir` | The profile folder for plugin accounts or a reserved path for [Antigravity](../../legion-agy/references/accounts.md). Use a concrete folder, never `default`. |
-| `agents[].command` | Optional. The account's own CLI program for a local subscription account. Set it in the account record with the owner's approval. |
+| `agents[].id` | Account operations and member runs select the account by ID. See [launcher eligibility](launcher.md) for `legion --account <id>`. |
+| `agents[].tool` | Tool discovery chooses account, Foundry and launch adapters. For `agy`, use local placement and omit `command` and `provider`. |
+| `agents[].configDir` | The profile folder for plugin accounts or a reserved path for Antigravity. Use a concrete folder, never `default`. |
+| `agents[].command` | Optional. The account's own CLI program for a local plugin subscription account. Set it in the account record with the owner's approval. |
 | `agents[].worker` | Omit for local or set to `local`. Use `container` for the packaged default or `container:<name>` for an environment approved in the host repository. Both use a dedicated container profile. Follow the [named container rules](../../../../../docs/reference.md#named-container-base). For SSH, name an enrolled alias. Qualify SSH aliases named `local` or `container` with `ssh:`. |
 | `agents[].provider.kind` | Foundry runner selects provider dispatch; only Foundry is implemented. |
 | `provider.endpoint` | Foundry adapters connect to the selected HTTPS host. |

@@ -32,9 +32,9 @@ I did not want a machine that writes software instead of me. I wanted my experie
 
 ### Work keeps moving across subscriptions
 
-Bring every subscription you have, from any supported tool: today Claude Code, Codex CLI and Copilot CLI, with more on the way. The overseer balances tasks between them by fit, room left and cost, so when one account runs low the work simply goes on elsewhere. Providers and models mix freely in one team.
+Bring your Claude Code, Codex CLI and Copilot CLI subscriptions. The overseer balances tasks between them by fit, room left and cost, so when one account runs low the work simply goes on elsewhere. Providers and models mix freely in one team.
 
-Each account on this machine also stays an ordinary CLI you can open yourself, outside the overseer and its members, for example to sign in or add a plugin to that one account. [Run an account's tool directly](docs/reference.md#run-an-accounts-tool-directly)
+Each of those accounts on this machine also stays an ordinary CLI you can open yourself, outside the overseer and its members, for example to sign in or add a plugin to that one account. [Run an account's tool directly](docs/reference.md#run-an-accounts-tool-directly)
 
 ![The overseer sends a task to Codex, the subscription with the most room left, while Claude Code and Copilot have less room left.](docs/images/d2-balance.png)
 
@@ -57,6 +57,8 @@ The plan, the decisions and the next step live in your repository, not in one ch
 ### A second opinion from another provider
 
 Each result gets a fresh pair of eyes: a separate member reviews it before the work lands. With several providers, the review goes to a different one, so the blind spots of one model are caught by another; with a single provider, it is still a separate session that did not write the code.
+
+You can also get a read-only review from Google’s Antigravity CLI on your machine.
 
 ![Work moves from Plan to Dispatch, Build, Review and finally Merge, which the owner approves.](docs/images/d3-flow.png)
 
@@ -136,7 +138,7 @@ These are things you can run into. Your flow may go differently from what you ex
 
 Legion grows with the way I work. Next on the road:
 
-- **More tools and models:** OpenCode, Google's Antigravity CLI, and local models through Ollama or LM Studio.
+- **More tools and models:** OpenCode and local models through Ollama or LM Studio.
 - **More channels:** Zoom Team Chat and Slack next to Telegram, with one way of talking across all of them.
 - **A dashboard:** running members, pull requests, checks and limits at a glance.
 - **Work around the clock:** tasks queued for the moment a subscription's limit resets.
