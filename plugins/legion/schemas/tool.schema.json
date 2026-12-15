@@ -699,6 +699,10 @@
     },
     "install": {
       "$ref": "#/$defs/Install"
+    },
+    "installHint": {
+      "minLength": 1,
+      "type": "string"
     }
   },
   "required": [
@@ -716,7 +720,8 @@
           "configVariable",
           "directory"
         ]
-      }
+      },
+      "installHint": false
     },
     "required": [
       "configEnv",

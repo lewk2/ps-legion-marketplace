@@ -35,6 +35,7 @@ AGY: dict[str, JsonValue] = {
     "signinArgs": ["login"],
     "loginFiles": {},
     "foundry": None,
+    "installHint": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
     "minimumMemberVersion": "1.5.30",
     "versionBanner": r"{version}(?:\r?\n)?",
     "identityEnvironment": {"prefixes": ["GEMINI_", "GOOGLE_", "AGY_"]},
@@ -82,7 +83,7 @@ def test_worker_only_descriptor_shapes() -> None:
     schema = Draft7Validator(json.loads(generated_schemas()["tool.schema.json"]))
     plugin = json.loads(COPILOT.read_bytes())
     worker: dict[str, JsonValue] = AGY | {"id": "reviewer"}
-    for valid in (plugin, worker):
+    for valid in (plugin, worker, {key: value for key, value in worker.items() if key != "installHint"}):
         ToolDescriptor.model_validate(valid)
         schema.validate(valid)
 
@@ -91,6 +92,9 @@ def test_worker_only_descriptor_shapes() -> None:
             ToolDescriptor.model_validate(data)
         assert not schema.is_valid(data)
 
+    reject(plugin | {"installHint": worker["installHint"]})
+    reject(worker | {"installHint": None})
+    reject(worker | {"installHint": ""})
     for key in ("plugin", "hooks", "install", "configEnv", "overseerArgs"):
         reject({name: value for name, value in plugin.items() if name != key})
         reject(worker | {key: plugin[key]})

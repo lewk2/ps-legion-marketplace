@@ -3,6 +3,7 @@
   "id": "agy", "command": "agy",
   "signinArgs": ["login"], "loginFiles": {},
   "foundry": null,
+  "installHint": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
   "minimumMemberVersion": "1.5.30",
   "versionBanner": "{version}(?:\\r?\\n)?",
   "identityEnvironment": {"prefixes": ["GEMINI_", "GOOGLE_", "AGY_"]}

@@ -37,10 +37,9 @@ from legion.core._settings_models import (
     ToolDescriptor,
     Windows,
 )
-from legion.core._validate import load_descriptors
+from legion.core._validate import load_descriptors, load_tool_descriptor
 
 HELPERS_PATH = PLUGIN_ROOT / "helpers.json"
-MANUAL_INSTALL_HINTS = {"agy": "curl -fsSL https://antigravity.google/cli/install.sh | bash"}
 CHOICE_MESSAGE = "choose --method msi (official installer, may need admin) or --method zip (user folder, no admin)"
 # An installer that asks for a restart still installed.
 INSTALLER_SUCCESS_CODES = (0, 3010)
@@ -59,16 +58,25 @@ def load_tools() -> list[ToolDescriptor]:
 
 
 # Tool descriptors plus the helpers (git, node, az, uv, bun) that have no tool skill.
-def find_recipe(tool: str) -> InstallRecipe:
-    for descriptor in load_tools():
-        if descriptor.id == tool and descriptor.install is not None:
+def _recipe_or_hint(tool: str) -> Union[InstallRecipe, str]:
+    descriptor = load_tool_descriptor(tool)
+    if descriptor is not None:
+        if descriptor.install is not None:
             return descriptor.install
-    if hint := MANUAL_INSTALL_HINTS.get(tool):
-        raise ToolInstallError(f"Install {tool} manually with {hint}")
+        if descriptor.install_hint is not None:
+            return descriptor.install_hint
+        raise ToolInstallError(f"Install {tool} manually")
     helpers = HelpersCatalog.model_validate_json(HELPERS_PATH.read_bytes())
     recipe = helpers.root.get(tool)
     if recipe is None:
         raise ToolInstallError(f"unknown tool '{tool}'")
+    return recipe
+
+
+def find_recipe(tool: str) -> InstallRecipe:
+    recipe = _recipe_or_hint(tool)
+    if isinstance(recipe, str):
+        raise ToolInstallError(f"Install {tool} manually with {recipe}")
     return recipe
 
 
@@ -122,9 +130,9 @@ def install_commands(recipe: InstallRecipe, platform: str) -> list[list[str]]:
 
 # What installing a tool would run, prerequisites first: the commands the consent shows before a yes.
 def install_hints(tool: str, platform: str) -> list[str]:
-    if hint := MANUAL_INSTALL_HINTS.get(tool):
-        return [hint]
-    recipe = find_recipe(tool)
+    recipe = _recipe_or_hint(tool)
+    if isinstance(recipe, str):
+        return [recipe]
     unix = recipe.macos if platform == "macos" else recipe.linux
     hints: list[str] = []
     for need in [] if platform == "windows" else unix.needs:

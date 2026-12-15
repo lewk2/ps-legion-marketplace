@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import shutil
 import subprocess
 import sys
 import zipfile
@@ -14,14 +15,13 @@ import httpx
 import pytest
 from cli_runner import run
 
-from legion.core import _http
+from legion.core import _http, _validate
 from legion.core._http import https_client
 from legion.services.installation import _tool_install
 from legion.services.installation import _user_path
 from legion.services.repository._footprints import read as read_footprints
 from legion.core._run import RunResult
 from legion.core._settings_models import InstallRecipe, ToolDescriptor
-from legion.core._validate import load_descriptors
 from legion.services.installation._tool_install import ToolInstaller, ToolInstallError
 
 if os.name == "nt":
@@ -140,9 +140,11 @@ def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bench:
 
 
 def test_agy_is_discovered_but_not_installable(bench: Bench) -> None:
-    assert "agy" in {tool.id for tool in load_descriptors(ToolDescriptor, "tool.json")}
+    descriptor = _validate.load_tool_descriptor("agy")
+    assert descriptor is not None
     assert "agy" not in {tool.id for tool in _tool_install.load_tools()}
-    hint = "curl -fsSL https://antigravity.google/cli/install.sh | bash"
+    hint = descriptor.install_hint
+    assert hint is not None
     assert _tool_install.install_hints("agy", "macos") == [hint]
     with pytest.raises(ToolInstallError):
         recipe("agy")
@@ -151,6 +153,17 @@ def test_agy_is_discovered_but_not_installable(bench: Bench) -> None:
     assert hint in str(error.value)
     assert bench.commands == []
     assert bench.requests == []
+
+
+def test_worker_install_hint_follows_the_descriptor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    skill = tmp_path / "skills/legion-reviewer"
+    skill.mkdir(parents=True)
+    worker = {"schemaVersion": 1, "id": "reviewer", "command": "reviewer", "signinArgs": [], "loginFiles": {}, "foundry": None, "installHint": "reviewer setup"}
+    (skill / "tool.json").write_text(json.dumps(worker), encoding="utf-8")
+    monkeypatch.setattr(_validate, "PLUGIN_ROOT", tmp_path)
+    assert _tool_install.install_hints("reviewer", "linux") == ["reviewer setup"]
+    with pytest.raises(ToolInstallError, match="Install reviewer manually with reviewer setup"):
+        recipe("reviewer")
 
 
 # --- descriptor data ---
@@ -819,10 +832,10 @@ def test_hints_follow_the_platform_recipe(bench: Bench) -> None:
     assert _tool_install.install_hints("copilot", "windows") == ["npm install -g @github/copilot"]
 
 
-def test_hints_fall_back_to_the_docs_when_there_is_no_command(monkeypatch: pytest.MonkeyPatch) -> None:
-    item = fourth(lambda data: data["linux"].update(commands=[], needs=[]))
-    monkeypatch.setattr(_tool_install, "find_recipe", lambda _tool: item)
-    assert _tool_install.install_hints("fourth", "linux") == [item.linux.docs]
+def test_hints_fall_back_to_the_docs_when_there_is_no_command(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    shutil.copytree(REPO / "tests/fixtures/tools/legion-fourth", tmp_path / "skills/legion-fourth")
+    monkeypatch.setattr(_validate, "PLUGIN_ROOT", tmp_path)
+    assert _tool_install.install_hints("fourth", "linux") == [FOURTH["linux"]["docs"]]
 
 
 def refuse_with(monkeypatch: pytest.MonkeyPatch, handler: Callable[[httpx.Request], httpx.Response]) -> None:

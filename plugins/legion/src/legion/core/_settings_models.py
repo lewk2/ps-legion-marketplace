@@ -591,7 +591,7 @@ def _tool_schema(schema: JsonSchemaValue, model: type[SettingsModel]) -> None:
     schema["if"] = {"required": ["plugin"]}
     schema["then"] = {
         "required": list(map(to_camel, _PLUGIN_FIELDS)),
-        "properties": {"identityEnvironment": {"required": identity}},
+        "properties": {"identityEnvironment": {"required": identity}, "installHint": False},
     }
     schema["else"] = {
         "properties": {
@@ -625,6 +625,7 @@ class ToolDescriptor(ToolModel):
     plugin: Optional[Plugin] = None
     hooks: Optional[Hooks] = None
     install: Optional[Install] = None
+    install_hint: Optional[Text] = None
 
     @model_validator(mode="after")
     def _plugin_fields(self) -> Self:
@@ -635,6 +636,8 @@ class ToolDescriptor(ToolModel):
             if self.login_files or self.foundry is not None:
                 raise ValueError("worker-only tools require empty loginFiles and null foundry")
         else:
+            if self.install_hint is not None:
+                raise ValueError("plugin tools cannot declare installHint")
             for name in _PLUGIN_FIELDS:
                 if name not in self.model_fields_set:
                     raise ValueError(f"a plugin requires {to_camel(name)}")

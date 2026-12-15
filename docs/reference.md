@@ -100,6 +100,7 @@ With knowledge enabled, update reports plugin accounts whose tools are absent fr
 ### Tools catalog
 
 - `plugins/legion/tools.json` lists how to find Claude, Codex and Copilot, their account folder variables and their plugin and hook commands. It is generated from each skill's `tool.json` when it declares a plugin. Never edit it by hand.
+- Worker-only tools can supply an `installHint` in `tool.json`. Legion displays the command for the owner to run, even with `--yes`.
 - `plugins/legion/helpers.json` lists the helper programs `legion tool install --tool <id>` can install, such as git or node, with their checks and download steps.
 - `tools/generate.py` rewrites `tools.json`, the [repository tools index](../tools/README.md) and the editor schemas. Run it after changing a `tool.json`.
 - Run `uv run --no-project python tools/flaky.py` with an authenticated GitHub CLI to find failures across the latest 100 completed runs per workflow. Use `--integration-only` for integration results or `--json` for machine-readable output. `--workflow stress.yml` reads only the stress runs and `--since <sha or YYYY-MM-DD>` counts only runs from that commit or date on; a clean scan says "zero failures".
