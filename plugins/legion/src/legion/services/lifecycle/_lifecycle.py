@@ -71,6 +71,7 @@ from legion.services.lifecycle._catalog import (
 )
 from legion.services.repository._footprints import FootprintError
 from legion.services.dispatch._security import SecurityError, container_folder
+from legion.services.dispatch._tool_version import require_local_member_version
 from legion.services.dispatch import DispatchError
 from legion.services.workers import (
     WorkerError,
@@ -621,10 +622,11 @@ def _account_add_steps(changes: Plan, home: Path, settings: PersonalisationSetti
         candidate = settings.model_copy(update={"agents": [*settings.agents, agent]})
         if issues := settings_issues(candidate):
             raise _settings_io.SettingsError("; ".join(issues))
+    changes.summary = f"Sign in: {legion} account signin {account}"
     if tool.plugin is None:
 
         def check_command() -> None:
-            _launchers.target(agent, tool, home)
+            require_local_member_version(tool, _launchers.target(agent, tool, home))
 
         def register(_say: Say) -> str:
             _accounts.record_profile(home, agent, None, check_command)
@@ -632,11 +634,11 @@ def _account_add_steps(changes: Plan, home: Path, settings: PersonalisationSetti
 
         changes.steps.append(Step(f"Register {account} as a local {tool.id} reviewer.", account, settings_path(home).parent, register))
     else:
-        _profile_add_steps(changes, home, settings, tool, agent, source, existing, legion)
+        _profile_add_steps(changes, home, settings, tool, agent, source, existing)
     _notes_step(changes, home)
 
 
-def _profile_add_steps(changes: Plan, home: Path, settings: PersonalisationSettings, tool: ToolDescriptor, agent: Agent, source: str | None, existing: Agent | None, legion: str) -> None:
+def _profile_add_steps(changes: Plan, home: Path, settings: PersonalisationSettings, tool: ToolDescriptor, agent: Agent, source: str | None, existing: Agent | None) -> None:
     account = agent.id
     is_container = resolve_worker(settings, agent.worker).kind == "container"
     folder = _targets.account_folder(home, agent)
@@ -646,7 +648,6 @@ def _profile_add_steps(changes: Plan, home: Path, settings: PersonalisationSetti
     changes.notices.append(f"Add {tool.id.capitalize()} account {account} {where}.")
     file = settings_path(home)
     location = where if file.is_file() else f"{where} in {file}"
-    changes.summary = f"Sign in: {legion} account signin {account}"
 
     def record_account(before_record: Callable[[], None], _say: Say, *, after_record: Callable[[], None] | None = None) -> str:
         _accounts.record_profile(home, agent, existing, before_record, after_record=after_record)

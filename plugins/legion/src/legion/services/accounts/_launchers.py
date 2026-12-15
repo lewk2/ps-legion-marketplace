@@ -25,9 +25,14 @@ def nonlocal_refusal(agent: Agent, alias: str | None) -> str:
 
 
 class StockProgramMissingError(LauncherError):
-    def __init__(self, tool: str) -> None:
-        self.tool = tool
-        super().__init__(f"{tool} is not installed; run legion tool install --tool {tool}")
+    def __init__(self, tool: ToolDescriptor) -> None:
+        self.tool = tool.id
+        hint = f"legion tool install --tool {tool.id}"
+        if tool.plugin is None and tool.minimum_member_version:
+            message = f"{tool.id} is not installed. Put version {tool.minimum_member_version} or later on PATH. For instructions, run {hint}"
+        else:
+            message = f"{tool.id} is not installed; run {hint}"
+        super().__init__(message)
 
 
 # shutil.which spells the extension as PATHEXT does (codex.CMD); the folder entry has the file's own spelling.
@@ -71,5 +76,5 @@ def target(agent: Agent, tool: ToolDescriptor, home: Path, *, worker: ResolvedWo
         raise LauncherError(f"target needed: {agent.id}; ask the owner for the registered executable")
     stock = stock_command(tool)
     if stock is None:
-        raise StockProgramMissingError(tool.id)
+        raise StockProgramMissingError(tool)
     return stock

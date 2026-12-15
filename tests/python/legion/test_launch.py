@@ -10,6 +10,7 @@ from unittest.mock import Mock
 
 import psutil
 import pytest
+import fake_agy
 from app_fakes import make_link
 from cli_runner import run
 from foundry_fakes import Bench
@@ -155,6 +156,33 @@ def test_account_command_stock_when_unset(tmp_path: Path, stock: Path) -> None:
     assert command.program == stock
     assert command.prefix == []
     assert command.provider_file is None
+
+
+@pytest.mark.integration
+def test_agy_signin_preserves_home_and_strips_overrides(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
+    fake_agy.install(tmp_path / "bin")
+    only_on_path(monkeypatch, tmp_path / "bin")
+    save_agents(tmp_path, agent("reviewer", tmp_path / "profile", "agy"))
+    for name in ("Gemini_Api_Key", "GOOGLE_APPLICATION_CREDENTIALS", "google_cloud_project", "AgY_ADC_AUTH", "LEGION_LAUNCH_ID"):
+        monkeypatch.setenv(name, "fixture")
+    monkeypatch.setenv("FAKE_AGY_EXPECTED_HOME", os.environ["HOME"])
+
+    assert run(["--home", str(tmp_path), "account", "signin", "reviewer"]) == 0
+    output = capfd.readouterr()
+    assert output.out.strip() == "session id: 12345678-1234-1234-1234-123456789abc"
+    assert "legion: session id" not in output.err
+    assert json.loads((Path.home() / "fake-agy.log").read_text(encoding="utf-8")) == ["login"]
+    assert not (tmp_path / "profile").exists()
+
+
+@pytest.mark.parametrize("arguments", [[], ["login"]])
+def test_agy_direct_run_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], arguments: list[str]) -> None:
+    fake_agy.install(tmp_path / "bin")
+    only_on_path(monkeypatch, tmp_path / "bin")
+    save_agents(tmp_path, agent("reviewer", tmp_path / "profile", "agy"))
+    assert run(["--home", str(tmp_path), "run", "--account", "reviewer", "--", *arguments]) == 1
+    assert "legion account signin reviewer" in capsys.readouterr().err
+    assert not (Path.home() / "fake-agy.log").exists()
 
 
 def test_agy_prefixes_filter_without_an_account_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

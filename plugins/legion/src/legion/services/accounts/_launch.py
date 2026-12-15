@@ -21,11 +21,12 @@ from legion.core._home import full_path
 from legion.core._launch_record import LAUNCH_ID, launch_path, publish_launch
 from legion.core._run import (
     _cmd_line,
+    _native_command,
     is_member,
 )
-from legion.core._settings_models import Agent
+from legion.core._settings_models import Agent, worker_only_tools
 from legion.core._session_id import reported_session_id, valid_session_id
-from legion.services.accounts._account_command import account_command
+from legion.services.accounts._account_command import AccountCommand, account_command
 from legion.services.accounts._launchers import LauncherError
 from legion.services.foundry._az import AzAccessToken, check_token
 from legion.services.foundry.copilot import write_provider
@@ -163,6 +164,14 @@ def _finish_session(child: "subprocess.Popen[bytes]", claude_stream: ClaudeStrea
     return code, session_id
 
 
+def signin_worker_only(command: AccountCommand, arguments: list[str]) -> int:
+    environment = command.environment()
+    environment.pop(LAUNCH_ID, None)
+    line = _native_command(str(command.program), [*command.prefix, *arguments])
+    with subprocess.Popen(line, env=environment) as child:
+        return _wait(child)
+
+
 # Runs the account in this terminal and returns its exit code; Ctrl+C goes to the account's program, not to legion.
 # While it runs, this process is registered for the stop event. When the program prints a session id, it is repeated
 # on stderr at the end, so the overseer can record it and resume the session later.
@@ -182,6 +191,15 @@ def run_account(
     return 0 if result.stop_reason else result.code
 
 
+def _session_agent(account: str | Agent, home: Path) -> Agent:
+    agent = account if isinstance(account, Agent) else next((item for item in _settings_io.load(home).agents if item.id == account), None)
+    if agent is None:
+        raise LauncherError(f"unknown account '{account}'")
+    if agent.tool in worker_only_tools():
+        raise LauncherError(f"Account {agent.id} cannot run directly. To sign in, run legion account signin {agent.id}.")
+    return agent
+
+
 def run_account_result(
     account: str | Agent,
     arguments: list[str],
@@ -195,9 +213,7 @@ def run_account_result(
     channels: Mapping[str, Path] | None = None,
     before_start: Callable[[dict[str, str]], None] | None = None,
 ) -> LaunchResult:
-    agent = account if isinstance(account, Agent) else next((item for item in _settings_io.load(home).agents if item.id == account), None)
-    if agent is None:
-        raise LauncherError(f"unknown account '{account}'")
+    agent = _session_agent(account, home)
     command = account_command(agent, home, channels=channels, token_check=token_check)
     child_env = command.environment(environment)
     member = is_member(child_env)

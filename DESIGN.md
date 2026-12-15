@@ -116,7 +116,9 @@ Worker apply uses the bootstrap's packaged Legion with uv's tool folder pinned t
 
 When command maintenance creates the run directory during setup, successful setup writes the home version stamp before returning. The completed plan supplies the setup work for that invocation.
 
-The account launcher (`legion run --account <id>`) starts the account's program with the right folder and registers the run, so update can find and stop it and `legion limits` can count live members. Member work reaches it through the `dispatch` tool, whose detached runner uses the same launcher with the arguments from the tool skill's plan script; overseers do not build these commands.
+For worker-only tools, registration and sign-in check the descriptor's minimum version. Sign-in passes `signinArgs` directly to the tool in the owner's terminal without a launch receipt or session capture.
+
+The account launcher (`legion run --account <id>`) accepts local plugin accounts. It starts the account's program with the right folder and registers the run, so update can find and stop it and `legion limits` can count live members. Member work reaches it through the `dispatch` tool, whose detached runner uses the same launcher with the arguments from the tool skill's plan script; overseers do not build these commands.
 
 The account launcher checks the global stop before starting receivers and before spawning the client. Its process-tree shutdown path also handles a global stop during the session.
 

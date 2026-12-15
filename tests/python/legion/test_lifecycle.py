@@ -52,11 +52,11 @@ from legion.core._apply import (
 )
 from legion.core._home import create_guardian
 from legion.core._run import RunResult
-from settings_fakes import settings_for
+from settings_fakes import save_settings, settings_for
 from ssh_fake import seed_worker_identity
 
 from legion.core._settings_models import Agent, Worker
-from legion.services.dispatch import _contained, _journal
+from legion.services.dispatch import _contained, _journal, _tool_version
 from legion.services.installation import (
     _constraints,
     _knowledge_hub,
@@ -1357,6 +1357,30 @@ with _stop_event.registered(home):
     assert not lifecycle.outlander("claude").exists()
 
 
+@pytest.mark.parametrize(
+    ("banner", "timed_out"),
+    [(None, False), ("", False), ("1.5.29", False), ("1.5", False), ("1.5.30\nwarning", False), ("1.5.30", True), ("1.5.30\n", False)],
+)
+def test_agy_version_floor(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, banner: str | None, timed_out: bool) -> None:
+    if banner is not None:
+        fake_agy.install(lifecycle.bin_dir)
+    result = RunResult(exit_code=0, output=banner or "", error="", timed_out=timed_out)
+    probe = Mock(return_value=result)
+    monkeypatch.setattr(_tool_version, "run_command", probe)
+    if banner == "1.5.30\n":
+        assert "account signin agy1" in lifecycle.add("agy").output
+        probe.assert_called_once()
+        return
+
+    output = lifecycle.invoke("account", "add", "agy", "--yes", code=1).output
+    assert "1.5.30" in output
+    assert not lifecycle.settings.exists()
+    save_settings(lifecycle.home, settings_for(agent("agy1", lifecycle.account("agy"), "agy")))
+    assert "1.5.30" in lifecycle.invoke("account", "signin", "agy1", code=1).output
+    assert not (lifecycle.home / "fake-agy.log").exists()
+
+
+@pytest.mark.integration
 def test_agy_add_repeat_skips(lifecycle: Lifecycle) -> None:
     fake_agy.install(lifecycle.bin_dir)
     args = ("account", "add", "agy")
