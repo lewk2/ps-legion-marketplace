@@ -40,6 +40,10 @@ if __name__ == "__main__":
     log_call(Path.home() / "fake-agy.log", args)
     if args == ["--version"]:
         print(os.environ.get("FAKE_AGY_VERSION", "1.5.30"))
+    elif args == ["usage", "--json"]:
+        if not (fixture := os.environ.get("FAKE_AGY_USAGE")):
+            raise SystemExit(1)
+        sys.stdout.buffer.write(Path(fixture).read_bytes())
     elif args == ["login", "--status"]:
         print("private status output", flush=True)
         print("private status error", file=sys.stderr, flush=True)

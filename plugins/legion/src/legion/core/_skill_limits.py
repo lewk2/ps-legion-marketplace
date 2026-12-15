@@ -13,7 +13,7 @@ CLEANUP_SECONDS = 0.2
 
 @cache
 def load_limits(tool: str) -> ModuleType:
-    if tool not in ("claude", "codex", "copilot"):
+    if tool not in ("claude", "codex", "copilot", "agy"):
         raise ValueError("unknown limits tool")
     script = PLUGIN_ROOT / "skills" / f"legion-{tool}" / "limits.py"
     spec = spec_from_file_location(f"legion_{tool}_limits", script)

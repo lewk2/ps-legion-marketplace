@@ -401,7 +401,8 @@ def test_agy_command_from_empty_out(agy: DispatchBench, tmp_path: Path, attached
     log = Path(receipt.log).read_text(encoding="utf-8")
     assert "Checking limits" in log
     assert "private status" not in log
-    status, args = [json.loads(line) for line in (agy.home / "fake-agy.log").read_text(encoding="utf-8").splitlines()]
+    initial, status, usage, args = [json.loads(line) for line in (agy.home / "fake-agy.log").read_text(encoding="utf-8").splitlines()]
+    assert initial == usage == ["usage", "--json"]
     assert status == ["login", "--status"]
     record = json.loads((agy.home / "review.json").read_bytes())
     assert Path(record["cwd"]) == agy.private / "out"

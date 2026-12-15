@@ -7,7 +7,7 @@ if TYPE_CHECKING:
     from legion.services.limits import AccountLimits
 
 
-_ICONS = {"claude": "🟠", "codex": "🔵", "copilot": "⚫"}
+_ICONS = {"claude": "🟠", "codex": "🔵", "copilot": "⚫", "agy": "🟢"}
 _COLUMN_WIDTH = 9  # Five cells, a space and up to three digits.
 _CLAUDE_SESSION = ["5h", "five_hour", "session"]
 _CLAUDE_WEEKLY = ["7d", "seven_day", "weekly", "weekly_all"]
@@ -16,10 +16,24 @@ _WINDOWS: dict[str, list[list[str] | None]] = {
     "claude": [_CLAUDE_SESSION, _CLAUDE_WEEKLY, None],
     "codex": [["5h"], ["7d"], None],
     "copilot": [["session"], ["weekly"], ["included"]],
+    "agy": [["5h"], ["weekly"], None],
 }
 
 
-def _is_shared_window(tool: str, row: LimitRow) -> bool:
+def _least_remaining_group(rows: list[LimitRow]) -> str | None:
+    # Each group's rows arrive together. Keep the first group on a tie.
+    group = None
+    lowest = 101
+    for row in rows:
+        if row.left.endswith("%") and (left := int(row.left.removesuffix("%"))) < lowest:
+            lowest = left
+            group = row.limit_id
+    return group
+
+
+def _is_shared_window(tool: str, row: LimitRow, group: str | None) -> bool:
+    if tool == "agy":
+        return row.limit_id == group
     if row.limit_id is None:
         return True
     if tool == "codex":
@@ -29,8 +43,9 @@ def _is_shared_window(tool: str, row: LimitRow) -> bool:
 
 def _window_cells(report: "AccountLimits") -> list[str]:
     windows: dict[str, LimitRow] = {}
+    group = _least_remaining_group(report.rows) if report.tool == "agy" else None
     for row in report.rows:
-        if _is_shared_window(report.tool, row):
+        if _is_shared_window(report.tool, row, group):
             windows.setdefault(row.window, row)
 
     cells = []

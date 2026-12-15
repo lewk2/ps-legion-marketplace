@@ -12,10 +12,11 @@ from pathlib import Path, PurePath
 from typing import TypeGuard
 
 from legion.core._run import _native_command
-from legion.core._settings_models import ToolDescriptor
+from legion.core._settings_models import ToolDescriptor, worker_only_tools
 from legion.core._validate import load_descriptors
 from legion.core._skill_limits import CLEANUP_SECONDS, load_limits
 from legion.services.accounts._account_command import AccountCommand
+from legion.services.accounts._accounts import get_tool
 from legion.core._limit_hit import epoch_reset
 from legion.services.limits._models import LimitRow
 from legion.services.limits.limit_probes._stdio import (
@@ -194,6 +195,9 @@ def paid_row(
 # Run one exchange with an already selected command and account environment.
 def probe(tool: str, command: AccountCommand, cwd: Path, deadline: float) -> Measurement:
     reader = load_limits(tool)
+    if tool in worker_only_tools():
+        environment = probe_account_environment(command, None, cwd)
+        return reader.read_usage(get_tool(tool), command, environment, cwd, deadline)
     environment = probe_account_environment(command, reader.CONFIG_ENV, cwd)
     return probe_stdio(tool, probe_words(tool, command, deadline), environment, cwd, deadline)
 
@@ -208,7 +212,7 @@ def probe_words(tool: str, command: AccountCommand, deadline: float) -> list[str
     return command.words(reader.ARGUMENTS)
 
 
-def probe_account_environment(command: AccountCommand, config_variable: str, cwd: Path) -> dict[str, str]:
+def probe_account_environment(command: AccountCommand, config_variable: str | None, cwd: Path) -> dict[str, str]:
     tools = load_descriptors(ToolDescriptor, "tool.json")
     prefixes = AUTH_PREFIXES + tuple(prefix for tool in tools if tool.identity_environment is not None for prefix in tool.identity_environment.prefixes)
 

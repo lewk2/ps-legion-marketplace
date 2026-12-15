@@ -16,6 +16,7 @@ from datetime import (
 from pathlib import Path
 from typing import Any
 
+import fake_agy
 import pytest
 from app_fakes import make_link
 from cli_runner import run
@@ -298,6 +299,51 @@ def test_limits_table_shows_paid_status_on_a_blocked_account() -> None:
     *_, window, paid = report_lines([report])
     assert window.endswith("out until 2026-02-01 10:00 UTC")
     assert paid.endswith("no cap")
+
+
+@pytest.mark.integration
+def test_agy_usage_1_5_30(bench: Bench) -> None:
+    fake_agy.install(bench.path)
+    bench.monkeypatch.setenv("FAKE_AGY_USAGE", str(FIXTURES / "agy-usage.json"))
+    write_settings(bench.home, [{"id": "agy-a", "tool": "agy", "configDir": "~/.legion/agents/agy-a"}])
+    [report] = limits(bench.home, ["agy-a"])
+    assert report.state == "current"
+    assert report.pool is report.plan is report.reset_at is None
+    assert json.loads((Path.home() / "fake-agy.log").read_bytes()) == ["usage", "--json"]
+    assert [(row.limit_id, row.window, row.used, row.reset_at) for row in report.rows] == [
+        ("Gemini Models", "weekly", "4%", datetime(2026, 12, 20, 9, 50, 35, tzinfo=UTC)),
+        ("Gemini Models", "5h", "3%", datetime(2026, 12, 15, 5, 15, 38, tzinfo=UTC)),
+        ("Claude and GPT models", "weekly", "0%", None),
+        ("Claude and GPT models", "5h", "0%", None),
+    ]
+    assert [" ".join(line.split()[4:]) for line in report_lines([report])[3:]] == [
+        "Gemini Models/weekly 96% 2026-12-20 09:51 UTC -",
+        "Gemini Models/5h 97% 2026-12-15 05:16 UTC -",
+        "Claude and GPT models/weekly 100% unknown -",
+        "Claude and GPT models/5h 100% unknown -",
+    ]
+    assert bars_lines([report])[1] == "🟢 a        █████ 97  █████ 96"
+
+
+@pytest.mark.parametrize(
+    ("first", "second", "cells"),
+    [
+        ((30, 90), (80, 10), "████░ 80  █░░░░ 10"),
+        ((30, 90), (80, 30), "██░░░ 30  █████ 90"),
+        ((30, 90), (0, 100), "░░░░░ 0   █████ 100"),
+        ((30, 90), (None, 10), "  —       █░░░░ 10"),
+        ((None, None), (None, None), "  ?         ?"),
+    ],
+)
+def test_agy_bars_keep_one_group(first: tuple[int | None, ...], second: tuple[int | None, ...], cells: str) -> None:
+    rows = [
+        LimitRow(limit_id=group, window=window, used=f"{100 - left}%")
+        for group, values in (("first", first), ("second", second))
+        for window, left in zip(("5h", "weekly"), values, strict=True)
+        if left is not None
+    ]
+    report = AccountLimits(account="agy-a", tool="agy", running=2, state="current" if rows else "unknown", rows=rows or [LimitRow()])
+    assert bars_lines([report, report])[1] == f"🟢 a        {cells} ▶2"
 
 
 def test_cli_limits_displays_bars_for_the_selected_pools(bench: Bench, capsys: pytest.CaptureFixture[str]) -> None:
