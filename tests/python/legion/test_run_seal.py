@@ -7,6 +7,7 @@ from pathlib import Path
 import pytest
 from test_dispatch import git
 
+from legion.core._exchange_archive import MAX_REPORT_BYTES
 from legion.services.runs._named_run import MemberCommand, NamedRun, _seal
 
 UNKNOWN_COMMIT = "1" * 40
@@ -32,6 +33,35 @@ def test_supervisor_seals_the_admitted_session_instead_of_the_streams(tmp_path: 
     assert manifest["session"] == admitted
     assert quoted in (result / "stdout.tail").read_text(encoding="utf-8")
     assert quoted in (result / "stderr.tail").read_text(encoding="utf-8")
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("stopped", [False, True])
+def test_agy_collect_skips_session(tmp_path: Path, stopped: bool) -> None:
+    root = tmp_path / "run"
+    (root / "repo").mkdir(parents=True)
+    (root / "out").mkdir()
+    (root / "brief.md").write_bytes(b"review")
+    (root / "launch.json").write_bytes(b'{"args":[],"stdin":false,"mode":"review","author":["Fixture","fixture@example.invalid"]}')
+    response = "## Review\nRésumé — session id: 22222222-2222-4222-8222-222222222222"
+    output = json.dumps({"status": "SUCCESS", "response": response}, ensure_ascii=False).encode()
+    script = f"import sys, pathlib; sys.stdout.buffer.write({output!r}.ljust({MAX_REPORT_BYTES})); sys.stdout.flush()"
+    if stopped:
+        script += "; pathlib.Path('../stop').touch()"
+    command = [sys.executable, "-I", "-c", script]
+    NamedRun(root, within=tmp_path).supervise(lambda _launch: MemberCommand("agy", command, os.environ.copy()))
+    result = root / "result"
+    manifest = json.loads((result / "result.json").read_bytes())
+    assert manifest["session"] is None
+    assert manifest["stopped"] is stopped
+    assert not (result / "result.bundle").exists()
+    assert (result / "stdout.tail").stat().st_size == MAX_REPORT_BYTES
+    assert (root / "progress.log").stat().st_size == MAX_REPORT_BYTES
+    if stopped:
+        assert not (result / "report.md").exists()
+    else:
+        assert manifest["exit"] == 0
+        assert (result / "report.md").read_bytes() == response.encode()
 
 
 def sealed_result(tmp_path: Path, *, code: int, hit: str | None = None, stopped: bool = False) -> dict[str, object]:

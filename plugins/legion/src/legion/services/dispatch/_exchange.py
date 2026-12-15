@@ -477,6 +477,11 @@ def _read_outcome(result: Result) -> Outcome:
 def _failure_reason(result: Result, *, tool: str, model: str | None, account: str, log: str, streams: Mapping[str, str]) -> str | None:
     stderr = result.folder / RESULT_STDERR
     has_stderr = stderr.is_file()
+    if has_stderr and tool in worker_only_tools():
+        with stderr.open("rb") as stream:
+            reason = stream.readline(_DIAGNOSTIC_BYTES).decode("utf-8", errors="replace").strip()
+        if reason and reason.isprintable():
+            return reason
     pattern = _UNAVAILABLE_MODEL.get(tool)
     if has_stderr and pattern is not None:
         with stderr.open("rb") as stream:

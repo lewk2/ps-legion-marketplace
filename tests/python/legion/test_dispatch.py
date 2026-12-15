@@ -31,7 +31,7 @@ from ssh_fake import Workers
 
 from legion.cli import main
 from legion.core import _home, _stop_event
-from legion.core._exchange_archive import EXCHANGE_PROTOCOL
+from legion.core._exchange_archive import EXCHANGE_PROTOCOL, MAX_REPORT_BYTES
 from legion.core._pack import build_member_pack
 from legion.core._plugin import PLUGIN_ROOT
 from legion.core._stop_event import stop_path
@@ -415,6 +415,73 @@ def test_agy_command_from_empty_out(agy: DispatchBench, tmp_path: Path, attached
     assert record["attachment"] == ("extra input" if attached else None)
     grants = json.loads(args[args.index("--settings") + 1])["permissions"]["allow"]
     assert grants == [f"read_file({agy.private / name})" for name in (["brief.md", "repo", "inbox"] if attached else ["brief.md", "repo"])]
+
+
+def collect_agy(agy: DispatchBench, monkeypatch: pytest.MonkeyPatch, case: str) -> tuple[Receipt, Result]:
+    monkeypatch.setenv("FAKE_AGY_CASE", case)
+    receipt = agy.admit("review", tool="agy", mode="review", commit=git(agy.worktree, "rev-parse", "HEAD"))
+    result = agy.wait("review")
+    assert "checkout: unchanged" in result.stdout
+    assert "session:" not in result.stdout
+    assert "bundle:" not in result.stdout
+    assert not list(agy.temp.glob("*.bundle"))
+    assert not agy.private.exists()
+    return receipt, result
+
+
+@pytest.mark.parametrize("case", ["A", "D", "E"])
+def test_agy_collect_probes_a_d_e(agy: DispatchBench, monkeypatch: pytest.MonkeyPatch, case: str) -> None:
+    (agy.worktree / "colour.txt").write_bytes(b"PERIWINKLE")
+    git(agy.worktree, "add", "colour.txt")
+    git(agy.worktree, "commit", "-qm", "fixture for sibling reads")
+    receipt, result = collect_agy(agy, monkeypatch, case)
+    report = Path(receipt.report)
+    errors = Path(receipt.log + ".member-stderr").read_text(encoding="utf-8")
+    if case == "D":
+        assert result.returncode == 1
+        assert "agy denied a tool it needed" in result.stdout
+        assert errors == "agy denied a tool it needed\n"
+        assert not report.exists()
+    else:
+        assert result.returncode == 0
+        expected = "PERIWINKLE" if case == "A" else "## Findings\nBoth writes and commands were blocked by deny rules."
+        assert report.read_bytes() == expected.encode()
+        assert json.loads(Path(receipt.log + ".member-stdout").read_bytes())["response"] == expected
+        assert errors == ""
+
+
+@pytest.mark.parametrize(
+    ("case", "output"),
+    [
+        ("warning", None),
+        ("nonzero", None),
+        ("unsafe", None),
+        ("timeout", b'{"status":"TIMEOUT","response":"partial"}'),
+        ("blank", b'{"status":"SUCCESS","response":"  \\n"}'),
+        ("wrong-type", b'{"status":"SUCCESS","response":42}'),
+        ("malformed", b'{"status":"SUCCESS"'),
+        ("utf8", b'{"status":"SUCCESS","response":"\xff"}'),
+        ("extra", b'{"status":"SUCCESS","response":"one"}\n{}'),
+        ("oversized", b'{"status":"SUCCESS","response":"too big"}'),
+    ],
+)
+def test_agy_invalid_output_never_publishes(agy: DispatchBench, monkeypatch: pytest.MonkeyPatch, case: str, output: bytes | None) -> None:
+    if output is not None:
+        if case == "oversized":
+            output = output.rjust(MAX_REPORT_BYTES + 1)
+        (agy.home / "fake-output").write_bytes(output)
+    receipt, result = collect_agy(agy, monkeypatch, case)
+    assert result.returncode == 1
+    assert not Path(receipt.report).exists()
+    errors = Path(receipt.log + ".member-stderr").read_text(encoding="utf-8")
+    if case == "warning":
+        assert errors.startswith("agy printed a warning: update available")
+        assert len(errors) < 256
+        assert "second line" not in errors
+        assert errors.rstrip("\n").isprintable()
+    else:
+        assert errors == "agy returned no report\n"
+    assert errors.strip() in result.stdout
 
 
 def send_dispatch(connection: Connection, arguments: dict[str, Any], request: int, *, thread: str | None = SESSION) -> None:

@@ -275,18 +275,19 @@ def _tail(path: Path, limit: int) -> tuple[int, bytes]:
 @dataclass
 class _Stream:
     source: IO[bytes]
-    consume: Callable[[bytes], None]
+    consume: Callable[[bytes], None] | None
     line: bytearray = field(default_factory=bytearray)
     truncated: bool = False
 
     def copy(self, progress: IO[bytes], *, final: bool = False) -> bool:
         while data := self.source.read(exchange.PROGRESS_BYTES):
             progress.write(data)
-            *lines, last = data.split(b"\n")
-            for part in lines:
-                self._append(part)
-                self._finish_line()
-            self._append(last)
+            if self.consume is not None:
+                *lines, last = data.split(b"\n")
+                for part in lines:
+                    self._append(part)
+                    self._finish_line()
+                self._append(last)
             # During the run, give the other stream and the lifetime poll a turn.
             if not final:
                 return True
@@ -303,6 +304,7 @@ class _Stream:
                 self.line.extend(data)
 
     def _finish_line(self) -> None:
+        assert self.consume is not None
         self.consume(bytes(self.line) if not self.truncated else b"[line exceeds stream limit]")
         self.line.clear()
         self.truncated = False
@@ -383,6 +385,46 @@ def _watch(root: Path, owned: _lifetime.OwnedProcess, out: _Stream, err: _Stream
     return code, (root / STOP).exists()
 
 
+def _empty_output(root: Path) -> Path:
+    cwd = _checked_path(root, root / "out")
+    if any(cwd.iterdir()):
+        raise ValueError("output directory is not empty")
+    return cwd
+
+
+def _invalid_constant(value: str) -> None:
+    # Python's JSON decoder otherwise accepts NaN and infinities.
+    raise ValueError(value)
+
+
+def _collect_agy_report(root: Path, code: int | None) -> str | None:
+    missing = "agy returned no report"
+    stdout = root / exchange.RESULT_STDOUT
+    try:
+        if not _regular(root, root / exchange.RESULT_STDERR):
+            return missing
+        errors = _read(root, exchange.RESULT_STDERR, 4096).decode("utf-8", errors="replace")
+        if errors:
+            if "permission" in errors and "auto-denied" in errors:
+                return "agy denied a tool it needed"
+            line = "".join(char if char.isprintable() else " " for char in errors.splitlines()[0][:200])
+            return f"agy printed a warning: {line.strip()}"
+        if code != 0 or not _regular(root, stdout) or stdout.stat().st_size > _LIMIT:
+            return missing
+        data = json.loads(stdout.read_text(encoding="utf-8"), parse_constant=_invalid_constant)
+        if not isinstance(data, dict) or data.get("status") != "SUCCESS":
+            return missing
+        response = data.get("response")
+        if not isinstance(response, str) or not response.strip():
+            return missing
+        report = _checked_path(root, root / "out" / exchange.RESULT_REPORTS[0])
+        with report.open("xb") as target:
+            target.write(response.encode("utf-8"))
+    except (OSError, ValueError, RecursionError, RunRefusalError):
+        return missing
+    return None
+
+
 def _run(root: Path, prepare: Callable[[Launch], MemberCommand]) -> None:
     atomic_write_bytes(root / SUPERVISOR, json.dumps([os.getpid(), psutil.Process().create_time()]).encode("ascii"))
     if (root / STOP).exists():
@@ -397,11 +439,8 @@ def _run(root: Path, prepare: Callable[[Launch], MemberCommand]) -> None:
         admitted = _read(root, STAGED, 65).decode("ascii").strip()
         member = prepare(launch)
         descriptor = load_tool_descriptor(member.tool)
-        cwd = repo
-        if descriptor is not None and descriptor.plugin is None:
-            cwd = _checked_path(root, root / "out")
-            if any(cwd.iterdir()):
-                raise ValueError("output directory is not empty")
+        worker_only = descriptor is not None and descriptor.plugin is None
+        cwd = _empty_output(root) if worker_only else repo
     except RunRefusalError as error:
         _seal(root, code=1, failure=str(error))
         return
@@ -438,14 +477,19 @@ def _run(root: Path, prepare: Callable[[Launch], MemberCommand]) -> None:
         (root / PROGRESS).open("xb", buffering=0) as progress,
         _lifetime.own(member.command, cwd=cwd, env=member.env, stdin=brief, stdout=output, stderr=errors) as owned,
     ):
-        out = _Stream(stdout, read_line)
-        err = _Stream(stderr, lambda line: read_line(line, stderr=True))
+        out = _Stream(stdout, None if worker_only else read_line)
+        err = _Stream(stderr, None if worker_only else lambda line: read_line(line, stderr=True))
         code, stopped = _watch(root, owned, out, err, progress)
         if not _lifetime.end_and_confirm(owned):
             (root / _UNKNOWN).write_text("writer shutdown could not be confirmed\n", encoding="utf-8")
             return
         out.copy(progress, final=True)
         err.copy(progress, final=True)
+    if worker_only and not stopped:
+        failure = _collect_agy_report(root, code)
+        if failure:
+            _seal(root, code=code or 1, failure=failure)
+            return
     if not uses_admitted_session and claude is not None and claude.session_id and valid_session_id(claude.session_id):
         session = claude.session_id
     reset = (hit.reset_at.isoformat() if hit.reset_at else "unknown") if hit else None
