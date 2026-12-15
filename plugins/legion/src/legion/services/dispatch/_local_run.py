@@ -14,7 +14,7 @@ from typing import IO, Literal
 from legion.core import _exchange_archive, _home, _settings_io
 from legion.core._attachment_inbox import INBOX
 from legion.core._run import _native_command, hidden_creation_flags, launch_environment
-from legion.core._settings_models import Agent, worker_only_tools
+from legion.core._settings_models import Agent
 from legion.services.accounts._account_command import account_command
 from legion.services.accounts._accounts import get_tool
 from legion.services.accounts._launchers import LauncherError
@@ -56,11 +56,12 @@ class LocalRun:
 
     def prepare(self, agent: Agent, repo: Path, worktree: Path) -> None:
         self._require_resume_session(agent)
-        if agent.tool not in worker_only_tools():
+        status_args = get_tool(agent.tool).login_status_args
+        if status_args is None:
             return
         try:
             command = account_command(agent, self.home)
-            words = command.words([*get_tool(agent.tool).signin_args, "--status"])
+            words = command.words(status_args)
             with tempfile.TemporaryDirectory(prefix="legion-login-") as folder:
                 status = subprocess.run(
                     _native_command(words[0], words[1:]),

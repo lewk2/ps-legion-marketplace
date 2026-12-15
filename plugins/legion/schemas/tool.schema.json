@@ -622,6 +622,14 @@
       },
       "type": "array"
     },
+    "loginStatusArgs": {
+      "items": {
+        "minLength": 1,
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array"
+    },
     "loginFiles": {
       "additionalProperties": {
         "pattern": "^\\.?[A-Za-z0-9][A-Za-z0-9_.-]*$",
@@ -721,7 +729,8 @@
           "directory"
         ]
       },
-      "installHint": false
+      "installHint": false,
+      "loginStatusArgs": false
     },
     "required": [
       "configEnv",

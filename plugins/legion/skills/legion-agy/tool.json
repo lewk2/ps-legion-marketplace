@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "agy", "command": "agy",
-  "signinArgs": ["login"], "loginFiles": {},
+  "signinArgs": ["login"], "loginStatusArgs": ["login", "--status"], "loginFiles": {},
   "foundry": null,
   "installHint": "curl -fsSL https://antigravity.google/cli/install.sh | bash",
   "minimumMemberVersion": "1.5.30",

@@ -606,6 +606,7 @@ class IdentityEnvironment(ToolModel):
 
 _PLUGIN_FIELDS = ("config_env", "overseer_args", "hooks", "install")
 _PROFILE_FIELDS = (*_PLUGIN_FIELDS, "overseer_name_args", "member_resume", "allow_rules", "account_settings")
+_WORKER_FIELDS = ("install_hint", "login_status_args")
 _IDENTITY_FIELDS = ("config_variable", "directory")
 
 
@@ -615,7 +616,7 @@ def _tool_schema(schema: JsonSchemaValue, model: type[SettingsModel]) -> None:
     schema["if"] = {"required": ["plugin"]}
     schema["then"] = {
         "required": list(map(to_camel, _PLUGIN_FIELDS)),
-        "properties": {"identityEnvironment": {"required": identity}, "installHint": False},
+        "properties": {"identityEnvironment": {"required": identity}, **dict.fromkeys(map(to_camel, _WORKER_FIELDS), False)},
     }
     schema["else"] = {
         "properties": {
@@ -635,6 +636,7 @@ class ToolDescriptor(ToolModel):
     command: Text
     config_env: Optional[EnvironmentName] = None
     signin_args: list[str]
+    login_status_args: Optional[Annotated[list[Text], Field(min_length=1)]] = None
     login_files: dict[Literal["ready", "link"], Annotated[str, Field(pattern=r"^\.?[A-Za-z0-9][A-Za-z0-9_.-]*$")]]
     foundry: Optional[Foundry]
     overseer_args: Optional[list[str]] = None
@@ -660,8 +662,9 @@ class ToolDescriptor(ToolModel):
             if self.login_files or self.foundry is not None:
                 raise ValueError("worker-only tools require empty loginFiles and null foundry")
         else:
-            if self.install_hint is not None:
-                raise ValueError("plugin tools cannot declare installHint")
+            for name in _WORKER_FIELDS:
+                if name in self.model_fields_set:
+                    raise ValueError(f"plugin tools cannot declare {to_camel(name)}")
             for name in _PLUGIN_FIELDS:
                 if name not in self.model_fields_set:
                     raise ValueError(f"a plugin requires {to_camel(name)}")
