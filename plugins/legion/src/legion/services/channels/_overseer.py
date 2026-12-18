@@ -559,19 +559,19 @@ def _choose_guardian(repo: Path, home: Path, guardian: str | None) -> tuple[str,
 
 
 @contextmanager
-def _claim_repository(repo: Path, home: Path, launch: Launch) -> Iterator[str]:
-    if launch.had_scaffold and not (repo / ".legion").exists():
+def _claim_repository(repo: Path, home: Path, guardian: str, *, assign: bool, profile: str | None, had_scaffold: bool) -> Iterator[str]:
+    if had_scaffold and not (repo / ".legion").exists():
         raise OverseerError("this repository was dismissed during launch; run legion again")
     _repository.check_guardian_untracked(repo)
     assigned = _repository.read_guardian(repo, home)
-    guardian = _check_admission(repo, home, launch.guardian, assigned, assign=launch.assign, profile=launch.profile)
+    guardian = _check_admission(repo, home, guardian, assigned, assign=assign, profile=profile)
     # The caller checks the channel and prepares the project when needed before committing the claim.
     yield guardian
     if assigned is None:
         for line in _repository.write_guardian(repo, guardian):
             click.echo(line)
-    if launch.profile is not None:
-        _home.create_guardian(home, guardian, launch.profile)
+    if profile is not None:
+        _home.create_guardian(home, guardian, profile)
 
 
 def _pairing_descriptor(kind: str) -> tuple[ChannelDescriptor, ChannelState]:
@@ -689,7 +689,7 @@ def start_launch(repo: Path, launch: Launch, *, in_place: bool = False, pairing_
         with FileLock(lock):
             clean_context_folders(home)
             needs_token = None
-            with _claim_repository(repo, home, launch) as guardian:
+            with _claim_repository(repo, home, launch.guardian, assign=launch.assign, profile=launch.profile, had_scaffold=launch.had_scaffold) as guardian:
                 settings = _settings_io.load(home)
                 try:
                     agent = _channel.require_agent(settings, launch.account)
@@ -907,6 +907,7 @@ def _start_pairing(repo: Path, home: Path, launch: Launch, *, needs_setup: bool,
 def _pair_teams(repo: Path, home: Path, channel: str, guardian: str, *, assign: bool, profile: str | None, needs_setup: bool) -> int:
     if needs_setup and not _confirm_repository_setup(retry=profile is not None):
         return 0
+    had_scaffold = (repo / ".legion").exists()
     lock = _home.guardians_lock(home)
     with ExitStack() as claim:
         try:
@@ -941,7 +942,7 @@ def _pair_teams(repo: Path, home: Path, channel: str, guardian: str, *, assign: 
         def publish(binding: _teams.TeamsBinding) -> None:
             with FileLock(lock), _settings_io.writer(home, require_existing=False):
                 settings = current()
-                with _claim_repository(repo, home, guardian, assign=assign, profile=profile):
+                with _claim_repository(repo, home, guardian, assign=assign, profile=profile, had_scaffold=had_scaffold):
                     if needs_setup:
                         _prepare_repository(repo)
                 if existing is None:
