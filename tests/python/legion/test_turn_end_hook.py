@@ -1,4 +1,4 @@
-# Runs the literal turn-end commands from the hook manifests on synthetic hook input, with a temp home, repository, lease and journal.
+# Runs the literal turn-end commands from the hook manifests on synthetic hook input, with a temp home, repository and journal.
 import json
 import os
 import sqlite3
@@ -17,7 +17,7 @@ from filelock import FileLock
 from test_hook_commands import PLUGIN, posix_shells, powershells
 
 from legion.cli import main
-from legion.core._context import deliver_pack
+from legion.core._context import ContextFiles, deliver_pack
 from legion.core._home import guardian_profile, guardians_lock, settings_path
 from legion.core._launch_record import (
     LAUNCH_ID,
@@ -27,7 +27,7 @@ from legion.core._launch_record import (
     publish_launch,
     read_guardian_launch,
 )
-from legion.core._lease_record import Lease, lease_path
+from legion.core._lease_record import Lease
 from legion.core._run import RunResult
 from legion.core._stop_event import raise_stop
 from legion.hook._turn_end import turn_end
@@ -86,9 +86,6 @@ def make_repo(tmp_path: Path, lease: Lease | None = Lease("claude", "claude-a", 
         launch.parent.mkdir(parents=True)
         tool = lease.tool if lease else "claude"
         publish_launch(launch, tool, lease.account if lease else "claude-a", guardian="guardian-a", repo=receipt_repo or repo, channel="")
-    if lease is not None:
-        lease_path(repo).parent.mkdir(parents=True)
-        lease_path(repo).write_text(lease.to_json(), encoding="utf-8")
     return home, repo
 
 
@@ -143,6 +140,13 @@ def test_telegram_turn_end_saves_the_binding_without_the_bot_token(pairing: tupl
     saved = settings_path(home).read_bytes()
     assert pairing_stop(home, repo) == {"systemMessage": "skip: channel bot (already done)"}
     assert settings_path(home).read_bytes() == saved
+
+
+def test_telegram_pairing_comes_before_attention(pairing: tuple[Path, Path, Path]) -> None:
+    home, repo, folder = pairing
+    (folder / "access.json").write_text('{"allowFrom":["42"],"pending":{"code":{"chatId":"42"}}}', encoding="utf-8")
+    open_runs(home, repo)
+    assert pairing_stop(home, repo) == {"systemMessage": "Telegram channel bot is paired. Close this session and relaunch with --channel bot."}
 
 
 @pytest.mark.parametrize(
@@ -291,24 +295,17 @@ def test_stop_allows_when_startup_and_input_spent_the_budget(tmp_path: Path) -> 
 
 
 @pytest.mark.integration
-def test_stop_allows_without_this_sessions_lease(tmp_path: Path) -> None:
-    home, repo = make_repo(tmp_path, Lease("claude", "claude-a", "b" * 32))
+def test_stop_needs_no_thread_or_holder(tmp_path: Path) -> None:
+    home, repo = make_repo(tmp_path, Lease("codex", "codex-a", LAUNCH))
     open_runs(home, repo)
-    assert decision(run_command("command", home, repo, STOP)) == {}
+    receipt = read_guardian_launch(home, LAUNCH)
+    assert receipt is not None
+    waits = "Wait on run build-a and collect run build-b."
+    # The first stop has no thread and a due pack, so the reason carries this caller's pointer.
+    assert decision(run_command("command", home, repo, STOP)) == {"decision": "block", "reason": f"{waits}\n{ContextFiles(home, receipt).pointer()}"}
+    assert decision(run_command("command", home, repo, {**STOP, "session_id": "thread-1"})) == {"decision": "block", "reason": waits}
+    assert decision(run_command("command", home, repo, {**STOP, "session_id": "thread-2"})) == {"decision": "block", "reason": waits}
     assert decision(run_command("command", home, repo, STOP, {"LEGION_LAUNCH_ID": ""})) == {}
-    lease_path(repo).write_text("not a lease", encoding="utf-8")
-    assert decision(run_command("command", home, repo, STOP)) == {}
-    lease_path(repo).unlink()
-    assert decision(run_command("command", home, repo, STOP)) == {}
-
-
-@pytest.mark.integration
-def test_stop_checks_the_codex_thread(tmp_path: Path) -> None:
-    home, repo = make_repo(tmp_path, Lease("codex", "codex-a", LAUNCH, "thread-1"))
-    open_runs(home, repo)
-    assert decision(run_command("command", home, repo, {**STOP, "session_id": "thread-1"}))["decision"] == "block"
-    assert decision(run_command("command", home, repo, {**STOP, "session_id": "thread-2"})) == {}
-    assert decision(run_command("command", home, repo, STOP)) == {}
 
 
 @pytest.mark.integration
@@ -586,8 +583,8 @@ def test_reread_warns_only_for_a_known_older_plugin(pack_session: tuple[Path, Pa
     assert ("This session loaded Legion skills 0.1.0" in (folder / "pack.md").read_text(encoding="utf-8")) == warn
 
 
-def test_codex_rereads_only_in_the_holder_thread_and_warns_about_its_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    home, repo = make_repo(tmp_path, Lease("codex", "codex-a", LAUNCH, "thread-1"))
+def test_codex_rereads_and_warns_about_its_plugin(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home, repo = make_repo(tmp_path, Lease("codex", "codex-a", LAUNCH))
     monkeypatch.setenv(LAUNCH_ID, LAUNCH)
     create_time = psutil.Process.create_time
     monkeypatch.setattr(psutil.Process, "create_time", lambda process: time.time() if process.pid == os.getpid() else create_time(process))
@@ -599,6 +596,5 @@ def test_codex_rereads_only_in_the_holder_thread_and_warns_about_its_plugin(tmp_
     deliver_initial_pack(home)
     folder = launch_path(home, LAUNCH).with_suffix(".context")
     age_pack(folder)
-    assert pack_stop(home, repo, session_id="thread-2") == {}
     assert pack_stop(home, repo, session_id="thread-1")["decision"] == "block"
     assert "This session loaded Legion skills 0.1.0" in (folder / "pack.md").read_text(encoding="utf-8")

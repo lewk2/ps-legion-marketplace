@@ -111,7 +111,7 @@ class TelegramError(Exception):
 def _bot_state_folder(channel: str, home: Path) -> tuple[ChannelState, Path]:
     if not re.fullmatch(NAME_PATTERN, channel):
         raise TelegramError(f"bad channel id '{channel}'")
-    state = (_channel._descriptor("telegram").state or {}).get("codex")
+    state = _channel._descriptor("telegram").state
     if state is None:
         raise TelegramError("Telegram channel state is not configured")
     folder = channel_folder(state.folder, channel, home)

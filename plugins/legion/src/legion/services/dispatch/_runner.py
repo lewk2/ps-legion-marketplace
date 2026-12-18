@@ -29,7 +29,6 @@ from legion.services.dispatch import (
     _remote_run,
 )
 from legion.services.dispatch._admit import (
-    _require_lease,
     fingerprint,
     matches_launch_account,
     review_unchanged,
@@ -39,8 +38,9 @@ from legion.services.dispatch._exchange import CollectError
 from legion.services.dispatch._journal import DispatchError
 from legion.services.dispatch._security import SecurityError
 from legion.services.limits import check_account, limit_reached_line
-from legion.services.repository import _lease
+from legion.services.repository import _guard, _lease
 from legion.services.runs._named_run import RunRefusalError
+from legion.services.strategy import _activity
 from legion.services.workers._setup import enrolled_worker
 from legion.services.workers._ssh import WorkerError, require_system
 
@@ -219,7 +219,7 @@ def _finish_exchange(home: Path, id: str, pid: int, state: str, reason: str, *, 
 def _collect_exchange(home: Path, id: str, pid: int, placement: Placement, stop_requested: Callable[[], bool]) -> int:
     try:
         print(collect_result(home, id, placement, runner_pid=pid, stop_requested=stop_requested), file=sys.stderr, flush=True)
-    except (DispatchError, _lease.LeaseError, OSError, ValueError) as error:
+    except (DispatchError, OSError, ValueError) as error:
         reason = " ".join(str(error).split())
         row = _journal.get(home, id)
         if row is not None and row["state"] == "running":
@@ -310,6 +310,7 @@ def _settle(
     row: _journal.Row,
     placement: Placement,
     *,
+    note: Callable[[str], None],
     runner_pid: int | None = None,
     stop_requested: Callable[[], bool] = lambda: False,
 ) -> str:
@@ -321,7 +322,7 @@ def _settle(
         details = ". ".join(part for part in (quota, outcome.failure_reason) if part)
         checkout = _review_checkout(Path(request["worktree"]), launch["commit"]) if row["mode"] == "review" else None
         if runner_pid is None:
-            return _journal.finish_late(
+            state = _journal.finish_late(
                 home,
                 id,
                 row["state"],
@@ -330,24 +331,30 @@ def _settle(
                 reason=details,
                 checkout=checkout,
             )
-        state = "stopped" if stopped or outcome.stopped else ("done" if outcome.succeeded else "failed")
-        cause = UPDATE_STOP if stopped else ("stop requested" if state == "stopped" else None)
-        reason = ". ".join(part for part in (cause, details) if part) or None
-        session = outcome.session
-        if get_tool(request["tool"]).member_resume is not None and (state != "done" or stop_requested()):
-            session = None
-        return _journal.finish(
-            home,
-            id,
-            runner_pid,
-            state,
-            exit_code=outcome.exit_code,
-            session_id=session,
-            reason=reason,
-            checkout=checkout,
-            settlement_cleanup=True,
-            result_collected=True,
-        )
+            if state is None:
+                return False
+        else:
+            state = "stopped" if stopped or outcome.stopped else ("done" if outcome.succeeded else "failed")
+            cause = UPDATE_STOP if stopped else ("stop requested" if state == "stopped" else None)
+            reason = ". ".join(part for part in (cause, details) if part) or None
+            session = outcome.session
+            if get_tool(request["tool"]).member_resume is not None and (state != "done" or stop_requested()):
+                session = None
+            if not _journal.finish(
+                home,
+                id,
+                runner_pid,
+                state,
+                exit_code=outcome.exit_code,
+                session_id=session,
+                reason=reason,
+                checkout=checkout,
+                settlement_cleanup=True,
+                result_collected=True,
+            ):
+                return False
+        note(f"dispatch: collected {id} {state}")
+        return True
 
     return _exchange.settle(home, id, directory, row, receive=placement.result, record=record, discard=placement.discard, stop_requested=stop_requested)
 
@@ -357,15 +364,23 @@ def _repo(row: _journal.Row) -> Path:
 
 
 def collect_result(home: Path, id: str, placement: Placement, *, runner_pid: int, stop_requested: Callable[[], bool] = lambda: False) -> str:
-    with _exchange.settlement_lock(home, id) as directory, _lease.guard(_repo(_row(home, id)), timeout=30):
-        row = _row(home, id)
-        phase = json.loads(row["launch"]).get("remote")
-        if row["runner_pid"] != runner_pid or (row["state"] != "running" and phase not in (None, "cleanup")):
-            raise DispatchError(f"dispatch {id} changed during collection")
-        return _settle(home, id, directory, row, placement, runner_pid=runner_pid, stop_requested=stop_requested)
+    with _exchange.settlement_lock(home, id) as directory:
+        repo = _repo(_row(home, id))
+        with _guard.guard(repo, timeout=60) as guard:
+            row = _row(home, id)
+            phase = json.loads(row["launch"]).get("remote")
+            if row["runner_pid"] != runner_pid or (row["state"] != "running" and phase not in (None, "cleanup")):
+                raise DispatchError(f"dispatch {id} changed during collection")
+
+            def note(what: str) -> None:
+                warning = _activity.note(repo, home, guard, what, "")
+                if warning:
+                    print(f"warning: {' '.join(warning.splitlines())}", file=sys.stderr, flush=True)
+
+            return _settle(home, id, directory, row, placement, note=note, runner_pid=runner_pid, stop_requested=stop_requested)
 
 
-def _abandon(home: Path, id: str, placement: Placement, row: _journal.Row) -> str:
+def _abandon(home: Path, id: str, placement: Placement, row: _journal.Row, *, note: Callable[[str], None]) -> str:
     try:
         stopped = placement.stop()
     except CollectError:
@@ -376,6 +391,7 @@ def _abandon(home: Path, id: str, placement: Placement, row: _journal.Row) -> st
     reason = ". ".join(filter(None, (row["reason"], "abandoned by the owner")))
     if not _journal.abandon_result(home, id, f"{reason}; {placement.cleanup_label} not confirmed"):
         raise DispatchError(f"dispatch {id} changed during abandonment")
+    note(f"dispatch: abandoned {id}")
     if stopped is not None:
         try:
             placement.discard()
@@ -388,11 +404,11 @@ def _abandon(home: Path, id: str, placement: Placement, row: _journal.Row) -> st
     return f"abandoned: dispatch {id}; {placement.cleanup_label} not confirmed"
 
 
-def collect(home: Path, id: str, *, abandon: bool = False, codex_thread: str | None = None) -> str:
+def collect(home: Path, id: str, *, abandon: bool = False, warn: Callable[[str], None] | None = None) -> str:
     with _exchange.settlement_lock(home, id) as directory:
         repo = _repo(_row(home, id))
-        with _lease.guard(repo):
-            _require_lease(repo, codex_thread, "collect")
+        with _guard.guard(repo):
+            _lease.require_guardian(repo, home)
             _journal.reconcile(home, recover_contained=False, dispatch_id=id)
             row = _row(home, id)
         launch = json.loads(row["launch"])
@@ -414,8 +430,14 @@ def collect(home: Path, id: str, *, abandon: bool = False, codex_thread: str | N
             if state != "finished":
                 raise CollectError(f"the outcome of dispatch {id} on {placement.location} cannot be known; legion collect {id} --abandon gives it up.")
 
-        with _lease.guard(repo):
-            _require_lease(repo, codex_thread, "collect")
+        with _guard.guard(repo) as guard:
+            caller = _lease.require_guardian(repo, home)
+
+            def note(what: str) -> None:
+                warning = _activity.note(repo, home, guard, what, caller.guardian)
+                if warning and warn is not None:
+                    warn(warning)
+
             if phase == "pending" and abandon:
-                return _abandon(home, id, placement, row)
-            return _settle(home, id, directory, row, placement)
+                return _abandon(home, id, placement, row, note=note)
+            return _settle(home, id, directory, row, placement, note=note)

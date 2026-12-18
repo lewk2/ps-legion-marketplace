@@ -19,9 +19,9 @@ from legion.core._apply import (
 from legion.core._atomic_write import atomic_write_bytes
 from legion.core._run import run_command
 from legion.core._text import RULES_FILE_CHOICE, decode_text, encode_text
-from legion.services.repository._lease import guard, other_holder
+from legion.services.repository._guard import guard
+from legion.services.repository._lease import other_holder
 from legion.services.repository._repository import (
-    DEFAULT_RULES_FILES,
     EXCLUDE_LINE,
     SHARED_IGNORE_LINES,
     ExternalEdit,
@@ -34,8 +34,11 @@ from legion.services.repository._repository import (
     read_optional,
     reference,
     repository_edits,
+    rules_files,
     write_text,
 )
+from legion.services.strategy._activity import clear_dismissed_pending
+from legion.services.strategy._read import StrategyError
 
 
 def _undo_edits(path: Path, edits: list[ExternalEdit]) -> None:
@@ -60,7 +63,7 @@ def _undo_edits(path: Path, edits: list[ExternalEdit]) -> None:
 def _rules_files(repo: Path) -> set[Path]:
     workflow = repo / ".legion/configuration/workflow.md"
     _no_links(repo, workflow)
-    paths = {repo / name for name in DEFAULT_RULES_FILES}
+    paths = {repo / name for name, _ in rules_files()}
     for line in read_optional(workflow).splitlines():
         choice = line.removeprefix(RULES_FILE_CHOICE)
         if choice != line and choice.startswith("`") and choice.endswith("`"):
@@ -133,7 +136,7 @@ def _step(line: str, target: str, path: Path, change: Callable[[], None], *, res
     return Step(line, target, path, run, stop_on_failure=True)
 
 
-def _steps(repo: Path) -> list[Step]:
+def _steps(repo: Path, guard_path: Path) -> list[Step]:
     steps: list[Step] = []
     edits = repository_edits(repo)
     ignore = repo / ".gitignore"
@@ -159,7 +162,16 @@ def _steps(repo: Path) -> list[Step]:
     for lane in _lane_worktrees(repo):
         steps.append(_step(f"Remove the lane worktree {lane}", "lane", lane, partial(_remove_worktree, repo, lane)))
     steps.append(_step("Run git worktree prune", "worktrees", repo, partial(_prune, repo), result="pruned"))
-    steps.append(_step("Remove .legion/", "legion", repo / ".legion", partial(shutil.rmtree, repo / ".legion", onexc=_force_remove)))
+    legion = repo / ".legion"
+
+    def remove_legion() -> None:
+        shutil.rmtree(legion, onexc=_force_remove)
+        try:
+            clear_dismissed_pending(guard_path)  # Only once the state is gone: a failed removal keeps the interrupted-write mark.
+        except StrategyError as error:
+            raise RepositoryError(str(error)) from None
+
+    steps.append(_step("Remove .legion/", "legion", legion, remove_legion))
     return steps
 
 
@@ -173,10 +185,10 @@ def dismiss(repo: Path, yes: bool) -> int:
         return 0
     if legion.is_symlink() or legion.is_junction() or not legion.is_dir():
         raise RepositoryError(".legion is a link or not a folder; remove it by hand")
-    with guard(repo):
+    with guard(repo, timeout=0) as guard_path:
         if holder := other_holder(repo):
             raise RepositoryError(f"dismiss requires the overseer lease (found {holder})")
         private = (legion / ".git").exists()
         notice = "Warning: this repository's legion history in .legion/ is deleted with it." if private else "The file changes stay uncommitted for you to review."
-        changes = Plan("dismiss", _steps(repo), [notice], summary="Dismissed: legion is released from this repository.")
+        changes = Plan("dismiss", _steps(repo, guard_path), [notice], summary="Dismissed: legion is released from this repository.")
         return apply(changes, yes=yes, errors=(RepositoryError, OSError)).exit_code

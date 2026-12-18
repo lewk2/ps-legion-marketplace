@@ -1,0 +1,27 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "uv run --no-project --no-python-downloads --offline --quiet --python \">=3.12\" \"${CLAUDE_PLUGIN_ROOT}/hooks/session_start.py\" --format text || echo \"legion: uv or Python 3.12 is missing, so mode detection did not run; run the legion installer. If LEGION_ROLE=member is set, load the legion-member skill.\"",
+            "commandWindows": "uv run --no-project --no-python-downloads --offline --quiet --python \">=3.12\" \"$env:CLAUDE_PLUGIN_ROOT\\hooks\\session_start.py\" --format text; if (-not $?) { 'legion: uv or Python 3.12 is missing, so mode detection did not run; run the legion installer. If LEGION_ROLE=member is set, load the legion-member skill.' }"
+          }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "legion _turn-end || echo '{}'",
+            "commandWindows": "legion _turn-end; if (-not $?) { '{}' }",
+            "timeout": 5
+          }
+        ]
+      }
+    ]
+  }
+}

@@ -26,3 +26,16 @@ Record the result in the handoff. For a pending import, record the reason and wh
 
 - **Success** Say `Legion baseline <id> imported.` if the owner's notes ask for knowledge updates.
 - **Pending** Tell the owner which step is waiting or failed. Point to [setup](llm-wiki-setup.md) for a missing hub. A session with the wiki plugin can resume once the blocker clears.
+
+## Verification
+
+### Guided baseline switch
+
+For import or consult changes, use the shipped baseline as A. Copy its source into scratch, edit one lesson and remove another for B.
+Rebuild and seal B as `docs/knowledge-sources/legion-baseline/README.md` describes. Use an isolated hub with a checksummed owner topic that overrides the changed lesson in one case.
+Run the check with `HOME` (and `USERPROFILE` on Windows) set to a scratch folder whose `.config/llm-wiki/config.json` names the throwaway hub, so the owner's hub is never touched.
+
+1. Import A and consult inside and outside the exception's scope. Run A again and compare the hub files, including the registry, topic and completion record. Confirm the second import wrote nothing.
+2. Put an owner fixture at B's intended name. Attempt B and confirm the fixture and A are unchanged. Set the fixture aside, then pause after B is registered and compiled, before archiving A. You can simulate a holder and a contender. Check that the contender writes nothing and the hook and lookup still use A.
+3. Resume the holder. Confirm A is archived under its original name and B is indexed before the record names B.
+4. Repeat with the real wiki plugin. Use native `init` and `checkpoint import`, compile and query with `--wiki <topic>`. Verify the archive and that the answer from `query --wiki <topic>` agrees with a direct read of the compiled pages. Check that the owner exception wins in scope, B applies elsewhere, and the withdrawn rule is absent in query and after a full compile. Compare fixture checksums and confirm the claim is gone.

@@ -1,16 +1,13 @@
 # The overseer lease names the session allowed to orchestrate a repository.
 
 import os
-import time
-from collections.abc import Callable, Iterator
-from contextlib import contextmanager, suppress
+from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
-from filelock import FileLock, Timeout
-
-from legion.core._atomic_write import atomic_write_bytes
+from legion.core._atomic_write import atomic_write_bytes, retry_busy
 from legion.core._context import deliver_pack
 from legion.core._home import resolve_directory, same_path
 from legion.core._launch_record import (
@@ -23,13 +20,18 @@ from legion.core._launch_record import (
 from legion.core._lease_record import (
     Lease,
     LeaseUnreadableError,
+    conversation_id,
+    hook_rules,
     lease_path,
     read_lease,
 )
+from legion.core._plugin import PackagedToolsError
 from legion.core._run import is_member
 from legion.services.installation._update import stale_skills
+from legion.services.repository._guard import guard
 
 State = Literal["free", "yours", "other", "unreadable"]
+Conversation = Mapping[str, object] | None  # MCP metadata or the local shell.
 
 
 class LeaseError(Exception):
@@ -46,39 +48,33 @@ def requesting_launch_id() -> str:
     return "" if is_member(os.environ) else os.environ.get(LAUNCH_ID, "")
 
 
-def _is_holder(lease: Lease, codex_thread: str | None, *, require_codex_thread: bool) -> bool:
-    if lease.launch_id != requesting_launch_id():
-        return False
-    if lease.tool != "codex":
-        return True
-    # An empty string explicitly says the caller has no request thread.
-    thread = os.environ.get("CODEX_THREAD_ID") if codex_thread is None else codex_thread
-    if not thread:
-        return not require_codex_thread
-    return lease.session == thread
+def conversation_evidence(tool: str, conversation: Conversation, *, allow_missing: bool = False) -> tuple[str, str]:
+    try:
+        thread_env, thread_meta, _ = hook_rules(tool)
+    except PackagedToolsError as error:
+        raise LeaseError(str(error)) from None
+    thread = conversation_id(conversation or {}, thread_meta)
+    return thread_env, conversation_id(os.environ, thread_env) if conversation is None or (allow_missing and not thread) else thread
 
 
-def state(repo: Path, *, codex_thread: str | None = None, require_codex_thread: bool = True) -> LeaseState:
+def state(repo: Path, *, conversation: Conversation = None, allow_missing: bool = False) -> LeaseState:
     try:
         lease = read_lease(repo)
     except LeaseUnreadableError:
         return LeaseState("unreadable")
     if lease is None:
         return LeaseState("free")
-    return LeaseState("yours" if _is_holder(lease, codex_thread, require_codex_thread=require_codex_thread) else "other", lease)
+    thread_env, thread = conversation_evidence(lease.tool, conversation, allow_missing=allow_missing)
+    yours = lease.launch_id == requesting_launch_id() and (lease.matches_conversation(thread_env, thread) or (allow_missing and not thread))
+    return LeaseState("yours" if yours else "other", lease)
 
 
-@contextmanager
-def guard_write(repo: Path, *, codex_thread: str | None = None) -> Iterator[None]:
-    # Keep takeover out until the strategy write and its Git commit have finished.
-    with guard(repo):
-        current = state(repo, codex_thread=codex_thread, require_codex_thread=False)
-        if current.state == "unreadable":
-            raise LeaseError("overseer lease is unreadable. Run `legion lease take`.")
-        if current.state == "other" and current.lease is not None:
-            holder = " ".join(f"{current.lease.tool} {current.lease.account}".split())
-            raise LeaseError(f"lease belongs to another session: {holder}. Stop overseer work.")
-        yield
+def require_guardian(repo: Path, home: Path) -> GuardianLaunch:
+    # Without a lease, the launch receipt proves the caller is a Guardian launched for this repository.
+    launch = read_guardian_launch(home, requesting_launch_id())
+    if launch is None or not same_path(launch.repo, resolve_directory(repo)):
+        raise LeaseError(f"open this repository through Legion: no Guardian launch for {repo}")
+    return launch
 
 
 def take(repo: Path, home: Path) -> str:
@@ -91,18 +87,18 @@ def take(repo: Path, home: Path) -> str:
         launch = read_guardian_launch(home, launch_id)
         if current.state == "yours" and current.lease is not None:
             result = "skip: lease take (already done)"
-            if launch is None or not same_path(launch.repo, resolve_directory(repo)) or launch.lease != replace(current.lease, session=None):
+            if launch is None or not same_path(launch.repo, resolve_directory(repo)) or not current.lease.matches_launch(launch.lease):
                 return f"{result}\ncontext pack not built: no matching Guardian launch receipt"
             return _with_context(result, home, launch)
         if launch is None:
             raise LeaseError("open this repository with legion")
         if not same_path(launch.repo, resolve_directory(repo)):
             raise LeaseError(f"this session was started for {launch.repo}")
-        thread = os.environ.get("CODEX_THREAD_ID") if launch.lease.tool == "codex" else None
-        if launch.lease.tool == "codex" and not thread:
-            raise LeaseError("Start or resume this Codex conversation through Legion to take the lease.")
-        data = replace(launch.lease, session=thread).to_json().encode("utf-8")
-        _write_change(lambda: atomic_write_bytes(path, data, keep_mode=False))
+        field, thread = conversation_evidence(launch.lease.tool, None)
+        if field and not thread:
+            raise LeaseError(f"Start or resume this {launch.lease.tool.title()} conversation through Legion to take the lease.")
+        data = replace(launch.lease, session=thread or None).to_json().encode("utf-8")
+        retry_busy(lambda: atomic_write_bytes(path, data, keep_mode=False), _lease_write_error)
         if current.lease is not None:
             result = f"lease taken, replacing {current.lease.tool} {current.lease.account}"
         elif current.state == "unreadable":
@@ -131,7 +127,7 @@ def release(repo: Path) -> str:
             return "skip: lease release (already done)"
         if current.state != "yours":
             raise LeaseError("lease belongs to another session; cannot release it")
-        _write_change(lambda: path.unlink(missing_ok=True))
+        retry_busy(lambda: path.unlink(missing_ok=True), _lease_write_error)
         if os.name == "posix":
             # FileLock rejects the unlinked inode if a contender already had it open.
             with suppress(OSError):
@@ -139,39 +135,8 @@ def release(repo: Path) -> str:
         return "lease released"
 
 
-@contextmanager
-def guard(repo: Path, *, timeout: float = 0) -> Iterator[Path]:
-    # Git keeps the guard available while dismiss removes .legion, including in a linked worktree.
-    git_dir = repo / ".git"
-    if git_dir.is_file():
-        marker = git_dir.read_text(encoding="utf-8").strip()
-        if marker.startswith("gitdir: "):
-            git_dir = resolve_directory(repo / marker.removeprefix("gitdir: "))
-    guard_path = (git_dir if git_dir.is_dir() else lease_path(repo).parent) / "overseer.lock.takeover"
-    lock = FileLock(guard_path, timeout=timeout)
-    try:
-        guard_path.parent.mkdir(parents=True, exist_ok=True)
-        lock.acquire()
-    except (Timeout, OSError):
-        raise LeaseError("lease change in progress in another session; retry") from None
-    try:
-        yield guard_path
-    finally:
-        lock.release()
-
-
-# A Windows reader can briefly prevent replacement or removal.
-def _write_change(operation: Callable[[], None]) -> None:
-    for _ in range(4):
-        try:
-            operation()
-            return
-        except OSError:
-            time.sleep(0.025)
-    try:
-        operation()
-    except OSError as error:
-        raise LeaseError(f"could not change the overseer lease: {error}") from None
+def _lease_write_error(error: OSError) -> LeaseError:
+    return LeaseError(f"could not change the overseer lease: {error}")
 
 
 def other_holder(repo: Path) -> str | None:

@@ -248,7 +248,67 @@ def test_copilot_plugin_commands_use_an_isolated_account_environment(tmp_path: P
         return RunResult(exit_code=0, output="[]", error="", timed_out=False)
 
     monkeypatch.setattr(_plugins, "run_command", run)
-    assert _plugins.registered_copy(entry, folder) is None
+    assert _plugins.registered_copy(entry, folder, source=_plugins.Source("BlackGad/ps-legion-marketplace", "release")) is None
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_account_add_repeats_with_an_explicit_fork(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+    lifecycle.enable("codex")
+    catalog = _catalog.load_catalog(lifecycle.source, "release")
+    monkeypatch.setattr(_lifecycle, "load_catalog", lambda *_args: catalog)
+    args = ("account", "add", "codex", "codex1", "--source", "sample/fork", "--yes")
+    folder = lifecycle.account("codex")
+    monkeypatch.setenv("FAKE_CLI_MARKETPLACE_CHECKOUT", str(lifecycle.source))
+    monkeypatch.setenv("FAKE_CLI_MARKETPLACE_REPO", "sample/fork")
+
+    lifecycle.invoke(*args)
+    previous = calls(folder / "fake-cli.log")
+    result = lifecycle.invoke(*args)
+    assert "skip: account codex1 (already done)" in result.output
+    assert all("list" in call for call in calls(folder / "fake-cli.log")[len(previous) :])
+
+
+@pytest.mark.parametrize("selection", ["checkout", "fork", "main", "default", "default-wrong-root"])
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_unverified_marketplace_repair(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, selection: str) -> None:
+    lifecycle.enable("claude")
+    lifecycle.install()
+    folder = lifecycle.outlander("claude")
+    state_file = folder / "fake-cli.json"
+    state = read_json(state_file)
+    unverified = {"root": str(lifecycle.home)} if selection == "default-wrong-root" else {"source": "unknown"}
+    state["marketplaces"] = {"ps-legion-marketplace": unverified}
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    entry = _catalog.catalog_tool(_catalog.load_catalog(lifecycle.source, "release"), "claude")
+
+    locations = {"checkout": lifecycle.source, "fork": "sample/fork"}
+    source = _plugins.Source.resolve(locations.get(selection, "BlackGad/ps-legion-marketplace"), "main" if selection == "main" else "release", selection in locations)
+    if selection.startswith("default"):
+        with pytest.raises(_plugins.PluginError, match="origin could not be verified"):
+            _plugins.install(entry, folder, source, False, lambda _line: None)
+    else:
+        lines: list[str] = []
+        monkeypatch.setenv("FAKE_CLI_MARKETPLACE_CHECKOUT", str(lifecycle.source))
+        if selection == "fork":
+            monkeypatch.setenv("FAKE_CLI_MARKETPLACE_REPO", "sample/fork")
+        _plugins.install(entry, folder, source, False, lines.append)
+        ordered("\n".join(lines), f"claude plugin uninstall {PLUGIN}", "claude plugin marketplace remove", "claude plugin marketplace add")
+        lifecycle.assert_plugin("claude", folder, lifecycle.version)
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_codex_refuses_ambiguous_plugin_listing(lifecycle: Lifecycle) -> None:
+    lifecycle.enable("codex")
+    lifecycle.install()
+    folder = lifecycle.outlander("codex")
+    state_file = folder / "fake-cli.json"
+    state = read_json(state_file)
+    state["plugins"].append(PLUGIN)
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+
+    result = lifecycle.install(code=1)
+    assert "codex plugin listing is ambiguous" in result.output
+    assert read_json(state_file) == state
 
 
 @pytest.mark.usefixtures("recorded_tool_commands")
@@ -2626,9 +2686,12 @@ def configured_repo(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> Pa
 @pytest.fixture
 def launch_repo(lifecycle: Lifecycle, configured_repo: Path) -> Path:
     repo = configured_repo
-    handoff = repo / ".legion/state/handoff.md"
+    handoff = repo / ".legion/state/handoff/fixture.md"
     handoff.parent.mkdir(parents=True)
     handoff.write_text("Continue the fake task.\n", encoding="utf-8")
+    for name in ("configuration/workflow.md", "scripts/index.md"):
+        (repo / ".legion" / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / ".legion" / name).write_text("fixture", encoding="utf-8")
     create_guardian(lifecycle.home, "fixture", "# Fixture\n")
     write_guardian(repo, "fixture")
     return repo

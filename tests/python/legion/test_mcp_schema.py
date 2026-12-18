@@ -30,6 +30,19 @@ def test_dispatch_lists_optional_attachments(tmp_path: Path) -> None:
     anyio.run(check)
 
 
+def test_dispatch_schema_exposes_optional_task_key(tmp_path: Path) -> None:
+    async def check() -> None:
+        async with create_connected_server_and_client_session(build(tmp_path)) as session:
+            dispatch = next(tool for tool in (await session.list_tools()).tools if tool.name == "dispatch")
+            request = dispatch.inputSchema["$defs"]["Request"]
+            assert "task_key" not in request["required"]
+            key = request["properties"]["task_key"]
+            assert key["default"] is None
+            assert any(option.get("type") == "string" and "pattern" in option for option in key["anyOf"])
+
+    anyio.run(check)
+
+
 def test_dispatch_accepts_request_object(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     requests: list[Request] = []
 
@@ -74,13 +87,41 @@ def test_dispatch_accepts_request_object(tmp_path: Path, monkeypatch: pytest.Mon
     assert requests == [Request.model_validate(arguments), Request.model_validate({**arguments, "attachments": [str(attachment)]})]
 
 
-def test_takeover_brief_advertises_when_to_take_the_lease(tmp_path: Path) -> None:
+def test_takeover_brief_advertises_the_context_refresh_first(tmp_path: Path) -> None:
     async def check() -> None:
         async with create_connected_server_and_client_session(build(tmp_path)) as session:
             brief = next(tool for tool in (await session.list_tools()).tools if tool.name == "takeover_brief")
             assert brief.description is not None
-            assert "legion lease take" in brief.description
-            assert "every takeover" in brief.description
+            assert "legion context refresh" in brief.description
+            assert "once per takeover" in brief.description
             assert "after context compaction" in brief.description
+
+    anyio.run(check)
+
+
+def test_activity_tool_schema_is_the_published_activity_log(tmp_path: Path) -> None:
+    async def check() -> None:
+        async with create_connected_server_and_client_session(build(tmp_path)) as session:
+            activity = next(tool for tool in (await session.list_tools()).tools if tool.name == "activity")
+            assert activity.inputSchema["required"] == ["since"]
+            assert set(activity.inputSchema["properties"]) == {"since", "repo"}
+            assert activity.outputSchema is not None
+            assert set(activity.outputSchema["properties"]) == {"entries", "interrupted"}
+
+    anyio.run(check)
+
+
+def test_write_schema_requires_tags(tmp_path: Path) -> None:
+    async def check() -> None:
+        async with create_connected_server_and_client_session(build(tmp_path)) as session:
+            tools = {tool.name: tool for tool in (await session.list_tools()).tools}
+            for name in ("goals_write", "backlog_write"):
+                schema = tools[name].inputSchema
+                assert "tags" in schema["required"]
+                tags = schema["properties"]["tags"]
+                assert "default" not in tags
+                assert "anyOf" not in tags
+                assert tags["type"] == "object"
+                assert tags["additionalProperties"] == {"type": "string"}
 
     anyio.run(check)

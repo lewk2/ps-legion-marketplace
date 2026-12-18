@@ -3,8 +3,10 @@
   "id": "codex", "command": "codex", "configEnv": "CODEX_HOME",
   "signinArgs": ["login", "--device-auth"], "loginFiles": {"ready": "auth.json"},
   "versionBanner": "codex-cli {version}(?:\\r?\\n)?",
-  "foundry": {"deploymentPrefix": "gpt", "aliases": []},
+  "foundry": {"deploymentPrefix": "gpt", "aliases": [], "preferredToken": "sol"},
+  "roles": ["overseer", "member"],
   "overseerArgs": [],
+  "inboxQueueArgs": ["queue", "--thread", "{session}", "--message", "{pointer}"],
   "identityEnvironment": {
     "localPresenceOnly": true,
     "prefixes": ["CODEX_", "OPENAI_", "AZURE_OPENAI_"],
@@ -13,6 +15,7 @@
   },
   "plugin": {
     "defaultConfigDir": "~/.codex",
+    "rootEnv": "PLUGIN_ROOT",
     "installedRoot": "plugins/cache/ps-legion-marketplace/legion",
     "marketplaceAddRef": ["plugin", "marketplace", "add", "{source}", "--ref", "{ref}"],
     "marketplaceAdd": ["plugin", "marketplace", "add", "{source}"],
@@ -26,7 +29,15 @@
     "list": ["plugin", "list", "--json", "--marketplace", "{marketplace}"],
     "listing": {"format": "json", "collectionField": "installed", "idField": "pluginId", "enabledField": "enabled"}
   },
-  "hooks": {"hint": "Codex: approve the legion hooks once with /hooks in a Codex session."},
+  "hooks": {
+    "hint": "Codex: approve the legion hooks once with /hooks in a Codex session.",
+    "rulesFile": "AGENTS.md",
+    "importPrefix": "@",
+    "threadEnv": "CODEX_THREAD_ID",
+    "threadMeta": "threadId",
+    "threadEvidence": ["hook_event_name", "SessionStart", "session_id"],
+    "turnEnd": ["hook_event_name", "Stop", "session_id"]
+  },
   "install": {
     "container": true,
     "sshSystems": ["windows", "linux", "macos"],

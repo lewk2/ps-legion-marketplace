@@ -2,7 +2,7 @@
 
 Run as many lanes as there is independent work (owner notes may set a cap), each in its own worktree `.legion/temp/t<N>/` on a branch named `t<N>`. Split by owner type and disjoint files, not by equal task counts. Name file ownership in each task prompt. If two tasks change the same owner or lifecycle path, run them sequentially. A legion member needing another lane's file stops and reports the dependency; the overseer resolves it.
 
-By default, allow two lanes to run the full test suite at once, or divide the test workers among the lanes to stay within the same worker budget.
+When the [task loop](task-loop.md#check-ownership) calls for a local full suite, by default allow two lanes to run the full test suite at once, or divide the test workers among the lanes to stay within the same worker budget.
 
 Dispatch planned tasks with the lane worktree as `request.worktree`. A build needs a linked worktree. Put its brief, report and logs under its own `.legion/temp/`. Supply local plans and any approved spec the lane cannot read yet through [dispatch attachments](task-loop.md#dispatch). Copy evidence out before removing the worktree.
 

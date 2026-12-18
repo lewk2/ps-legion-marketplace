@@ -35,8 +35,8 @@ def test_private_pack_precedence(sources: tuple[Path, Path, Path, Path, Path]) -
     notes.write_text("## Overrides\nGlobal override\n## Preferences\nGlobal preference\n", encoding="utf-8")
     profile.write_text("Profile tone\n", encoding="utf-8")
     (repo / "AGENTS.md").write_text("Read me separately\n", encoding="utf-8")
-    handoff = repo / ".legion/state/handoff.md"
-    handoff.parent.mkdir()
+    handoff = repo / ".legion/state/handoff/example.md"
+    handoff.parent.mkdir(parents=True)
     handoff.write_text("Current activity\n", encoding="utf-8")
 
     prior_owner = {
@@ -134,6 +134,19 @@ def test_repository_personal_notes_win_regardless_of_dates(sources: tuple[Path, 
     assert positions == sorted(positions)
 
 
+def test_pack_names_guardians_handoff(sources: tuple[Path, Path, Path, Path, Path]) -> None:
+    home, repo, *_ = sources
+    for guardian in ("example", "second"):
+        text = build_pack(read_pack_sources(home, repo, mode="Private", guardian=guardian), tool="codex").text
+        assert f"Handoff: {repo / '.legion/state/handoff' / (guardian + '.md')}" in text
+    assert "handoff.md" not in text
+
+
+def test_pack_without_guardian_omits_handoff_line(sources: tuple[Path, Path, Path, Path, Path]) -> None:
+    home, repo, *_ = sources
+    assert "Handoff:" not in build_pack(read_pack_sources(home, repo, mode="Private"), tool="codex").text
+
+
 def test_pack_labels_absent_non_regular_and_invalid_utf8_sources(sources: tuple[Path, Path, Path, Path, Path]) -> None:
     home, repo, notes, workflow, _ = sources
     notes.write_bytes(b"\xff")
@@ -144,7 +157,7 @@ def test_pack_labels_absent_non_regular_and_invalid_utf8_sources(sources: tuple[
     assert "notes.md (unreadable)" in pack.text
     assert "workflow.md (unreadable)" in pack.text
     assert "profile.md (missing)" in pack.text
-    assert f"Handoff: {repo / '.legion/state/handoff.md'}" in pack.text
+    assert f"Handoff: {repo / '.legion/state/handoff/example.md'}" in pack.text
     assert pack.fingerprints == {}
 
 

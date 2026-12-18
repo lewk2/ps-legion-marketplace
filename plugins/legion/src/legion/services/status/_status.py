@@ -49,7 +49,7 @@ def status_lines(report: StatusReport) -> list[str]:
         lines = [f"legion settings {problem}: {settings.path}; run legion setup"]
     if report.outlanders:
         lines.extend(["outlanders", *(f"  {row.tool}  {row.config_dir}  legion {row.legion_version or 'missing'}" for row in report.outlanders)])
-    lines.extend(f"channels {channel.id} ({channel.kind}) -> {channel.guardian}" for channel in report.channels)
+    lines.extend(f"channels {channel.id} ({channel.kind}) -> {channel.guardian}  supports: {', '.join(channel.tools) or 'none'}" for channel in report.channels)
     lines.append("guardians" if report.guardians else "guardians: none")
     for guardian in report.guardians:
         state = f"awake in {guardian.awake_in}" if guardian.awake_in else "asleep"

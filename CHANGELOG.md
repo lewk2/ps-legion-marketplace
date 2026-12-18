@@ -1,5 +1,107 @@
 # Changelog
 
+## [0.49.1](https://github.com/BlackGad/ps-legion-marketplace/compare/v0.49.0...v0.49.1) (2026-12-17)
+
+
+### Fixes
+
+* **install:** lock cryptography with a Windows ARM64 wheel ([#388](https://github.com/BlackGad/ps-legion-marketplace/issues/388)) ([11acfdf](https://github.com/BlackGad/ps-legion-marketplace/commit/11acfdf9e5249d46eb208942e87631b4223ff019))
+
+## [0.49.0](https://github.com/BlackGad/ps-legion-marketplace/compare/v0.48.2...v0.49.0) (2026-12-17)
+
+
+### Features
+
+* **dispatch:** refuse tools without the member role ([#385](https://github.com/BlackGad/ps-legion-marketplace/issues/385)) ([c0ae418](https://github.com/BlackGad/ps-legion-marketplace/commit/c0ae418df91280bdaa8fd926f84a62f0e88a1c77))
+* **launcher:** offer only accounts that can oversee ([#386](https://github.com/BlackGad/ps-legion-marketplace/issues/386)) ([6a5d295](https://github.com/BlackGad/ps-legion-marketplace/commit/6a5d2955e72da38aca1e26e7f87a9faa8e626174))
+* **strategy:** render the roadmap and closing progress in goals list ([#382](https://github.com/BlackGad/ps-legion-marketplace/issues/382)) ([b2f9c1d](https://github.com/BlackGad/ps-legion-marketplace/commit/b2f9c1d12bd24b954e7c336a1a32d5425d36c8c0))
+* **tools:** declare and validate tool roles ([#383](https://github.com/BlackGad/ps-legion-marketplace/issues/383)) ([9c29ce4](https://github.com/BlackGad/ps-legion-marketplace/commit/9c29ce4c014c5f4736130ddda52084d5c6d2d835))
+
+
+### Documentation
+
+* **overseer:** relay the recorded roadmap unchanged for where requests ([#381](https://github.com/BlackGad/ps-legion-marketplace/issues/381)) ([d5f6dbf](https://github.com/BlackGad/ps-legion-marketplace/commit/d5f6dbf4e932eb1f1287bf8228958ada1a288971))
+
+## [0.48.2](https://github.com/BlackGad/ps-legion-marketplace/compare/v0.48.1...v0.48.2) (2026-12-16)
+
+
+### Fixes
+
+* **skills:** respect member strategy access by capability ([#373](https://github.com/BlackGad/ps-legion-marketplace/issues/373)) ([e02c83c](https://github.com/BlackGad/ps-legion-marketplace/commit/e02c83c4f1571cd885062bf322d4f4f3d8e369b8))
+* **skills:** respect placement rules and verified capabilities ([#370](https://github.com/BlackGad/ps-legion-marketplace/issues/370)) ([cc74e77](https://github.com/BlackGad/ps-legion-marketplace/commit/cc74e779883f4fd91423b06a3bb868fefcbf25f1))
+
+
+### Refactoring
+
+* **skills:** centralize pending result handling ([#369](https://github.com/BlackGad/ps-legion-marketplace/issues/369)) ([80d37e2](https://github.com/BlackGad/ps-legion-marketplace/commit/80d37e29674212e479d5f50f52388f37f0614824))
+* **skills:** order oversight entry and owner decisions ([#378](https://github.com/BlackGad/ps-legion-marketplace/issues/378)) ([eaf01e3](https://github.com/BlackGad/ps-legion-marketplace/commit/eaf01e38c444a013cf0c42294aee0c23c730ad62))
+* **skills:** scope review checks to the brief ([#375](https://github.com/BlackGad/ps-legion-marketplace/issues/375)) ([2153228](https://github.com/BlackGad/ps-legion-marketplace/commit/2153228106233bbf55feb4dfdb1a904c5333c461))
+* **skills:** separate account setup from tool recipes ([#371](https://github.com/BlackGad/ps-legion-marketplace/issues/371)) ([44dc7f4](https://github.com/BlackGad/ps-legion-marketplace/commit/44dc7f473136121d5c1fdbeb706e0e1d2fd8e569))
+* **skills:** separate knowledge lookup from reflection ([#374](https://github.com/BlackGad/ps-legion-marketplace/issues/374)) ([3f4493a](https://github.com/BlackGad/ps-legion-marketplace/commit/3f4493af17f3cf4ca0be65fd76d0be20f6869f98))
+* **skills:** separate owner setup from worker checks ([#368](https://github.com/BlackGad/ps-legion-marketplace/issues/368)) ([da4c5a6](https://github.com/BlackGad/ps-legion-marketplace/commit/da4c5a620c4efc5a8fd9ada0f597c76a970f936f))
+* **skills:** share tool rules and explain local Codex reasoning ([#376](https://github.com/BlackGad/ps-legion-marketplace/issues/376)) ([d5834f3](https://github.com/BlackGad/ps-legion-marketplace/commit/d5834f3209ef52b856fa0b305e748da5860b57e2))
+
+
+### Tests
+
+* **skills:** validate packaged links and anchors and retire size gates ([#365](https://github.com/BlackGad/ps-legion-marketplace/issues/365)) ([05ad632](https://github.com/BlackGad/ps-legion-marketplace/commit/05ad63258a7da2e146129f3e8ce83206d6cfbf50))
+
+## [0.48.1](https://github.com/BlackGad/ps-legion-marketplace/compare/v0.48.0...v0.48.1) (2026-12-16)
+
+
+### Fixes
+
+* **distribution:** allow packaged channel tool references ([#364](https://github.com/BlackGad/ps-legion-marketplace/issues/364)) ([06586db](https://github.com/BlackGad/ps-legion-marketplace/commit/06586db88c562a3cf721694183a8932727015dbe))
+
+
+### Refactoring
+
+* **channels:** keep each CLI's channel integration in the channel skill ([#360](https://github.com/BlackGad/ps-legion-marketplace/issues/360)) ([042f33e](https://github.com/BlackGad/ps-legion-marketplace/commit/042f33ee189ed26f1b5d0f9f72df3e33121cccc6))
+* simplify after the one-way refactors ([#363](https://github.com/BlackGad/ps-legion-marketplace/issues/363)) ([fc6160a](https://github.com/BlackGad/ps-legion-marketplace/commit/fc6160aaf1f6edad905c00ba0fdf67040c179f1a))
+
+## [0.48.0](https://github.com/BlackGad/ps-legion-marketplace/compare/v0.47.0...v0.48.0) (2026-12-16)
+
+
+### Features
+
+* **hooks:** generate native startup files from skill templates ([#351](https://github.com/BlackGad/ps-legion-marketplace/issues/351)) ([fad2713](https://github.com/BlackGad/ps-legion-marketplace/commit/fad2713bcb48681b05dd3c14752721907dd3c376))
+* **tools:** recognize packaged CLIs in both packs and status ([#338](https://github.com/BlackGad/ps-legion-marketplace/issues/338)) ([10cd63f](https://github.com/BlackGad/ps-legion-marketplace/commit/10cd63f86316670a8a6e7478500677326e9f3e7e))
+* **workers:** check placement and version before launch ([#339](https://github.com/BlackGad/ps-legion-marketplace/issues/339)) ([8f072a2](https://github.com/BlackGad/ps-legion-marketplace/commit/8f072a24c953872de22d066a4a72e2fcd58f7877))
+
+
+### Fixes
+
+* **accounts:** isolate launch and probe environments ([#340](https://github.com/BlackGad/ps-legion-marketplace/issues/340)) ([b6f556d](https://github.com/BlackGad/ps-legion-marketplace/commit/b6f556de217387b11cb6d17ca48ec6170e44e013))
+* **accounts:** verify sign-in before quota and clear pins on removal ([#342](https://github.com/BlackGad/ps-legion-marketplace/issues/342)) ([3f0f202](https://github.com/BlackGad/ps-legion-marketplace/commit/3f0f2021ae1b79340245df3fc1584c482e1713c8))
+* **dispatch:** collect Windows runs with read-only hardlinks ([#336](https://github.com/BlackGad/ps-legion-marketplace/issues/336)) ([919632e](https://github.com/BlackGad/ps-legion-marketplace/commit/919632e065312d426f6bb062a2a25d3f3a33847e))
+* **launch:** resume only the recorded session ([#349](https://github.com/BlackGad/ps-legion-marketplace/issues/349)) ([f6fe699](https://github.com/BlackGad/ps-legion-marketplace/commit/f6fe69972c9b78bc772205a5b1487cd5a388b23f))
+* **lease:** resolve conversation identity consistently ([#348](https://github.com/BlackGad/ps-legion-marketplace/issues/348)) ([3281a24](https://github.com/BlackGad/ps-legion-marketplace/commit/3281a24b50ada1e8cc49dfb505d9ac6c582eaa44))
+* **limits:** keep the quota result when temporary cleanup fails ([#352](https://github.com/BlackGad/ps-legion-marketplace/issues/352)) ([17fa893](https://github.com/BlackGad/ps-legion-marketplace/commit/17fa8933a9b583e472f3bf0593aeda9bc25dab8d))
+* repair process tests broken by the one-way refactors ([17fa893](https://github.com/BlackGad/ps-legion-marketplace/commit/17fa8933a9b583e472f3bf0593aeda9bc25dab8d))
+
+
+### Documentation
+
+* make the stress workflow an on-demand diagnostic ([#359](https://github.com/BlackGad/ps-legion-marketplace/issues/359)) ([f1e034e](https://github.com/BlackGad/ps-legion-marketplace/commit/f1e034e35b9f65a799987b38811dc0d4bbc345ea))
+* **tools:** add a spec for adding a new CLI ([#353](https://github.com/BlackGad/ps-legion-marketplace/issues/353)) ([7541129](https://github.com/BlackGad/ps-legion-marketplace/commit/7541129072bdaaf80a9a1ee16c7a4bc109a60b2c))
+
+
+### Refactoring
+
+* **accounts:** prepare profiles from skill formats ([#341](https://github.com/BlackGad/ps-legion-marketplace/issues/341)) ([9a669f4](https://github.com/BlackGad/ps-legion-marketplace/commit/9a669f4a8b718962906f8ef8b22a7a336227ceb7))
+* **foundry:** select provider recipes from packaged skills ([#345](https://github.com/BlackGad/ps-legion-marketplace/issues/345)) ([95f5d43](https://github.com/BlackGad/ps-legion-marketplace/commit/95f5d43dda008d8774b48f31258d4e2e88314a2a))
+* **install:** discover plugin origin and installed copies through skills ([#350](https://github.com/BlackGad/ps-legion-marketplace/issues/350)) ([bdddade](https://github.com/BlackGad/ps-legion-marketplace/commit/bdddade5019d6645c71cfe90dc3257849f3ca35a))
+* **launch:** classify interactive modes from skill data ([#347](https://github.com/BlackGad/ps-legion-marketplace/issues/347)) ([b067503](https://github.com/BlackGad/ps-legion-marketplace/commit/b067503f827737e98129df8e89b226fd1e90d033))
+* **limits:** read quota and model failures through the selected skill ([#343](https://github.com/BlackGad/ps-legion-marketplace/issues/343)) ([37b8af0](https://github.com/BlackGad/ps-legion-marketplace/commit/37b8af0823eedcceffb1e7eed5bdb7c1a234f1eb))
+
+
+### Tests
+
+* **dispatch:** wait for Windows runners to release logs ([#356](https://github.com/BlackGad/ps-legion-marketplace/issues/356)) ([23e4c58](https://github.com/BlackGad/ps-legion-marketplace/commit/23e4c58294572d1733a559d0f06be9b5a29dbacd))
+* **lifecycle:** keep launcher fakes importable in child processes ([#355](https://github.com/BlackGad/ps-legion-marketplace/issues/355)) ([5108f5d](https://github.com/BlackGad/ps-legion-marketplace/commit/5108f5df3fc558741a0fbd408ab6f197a218bf3d))
+* **limits:** wait for probe child execution to end ([#354](https://github.com/BlackGad/ps-legion-marketplace/issues/354)) ([e902986](https://github.com/BlackGad/ps-legion-marketplace/commit/e902986ea9b7fbcb8f8521dc4f6889e27082fa14))
+* **tools:** capture current clients and rehearse adding a fourth ([#334](https://github.com/BlackGad/ps-legion-marketplace/issues/334)) ([6d49c03](https://github.com/BlackGad/ps-legion-marketplace/commit/6d49c032b2eed853ddc68b97ca98acb5ac8b7646))
+
 ## [0.47.0](https://github.com/BlackGad/ps-legion-marketplace/compare/v0.46.0...v0.47.0) (2026-12-14)
 
 

@@ -3,7 +3,8 @@
   "id": "claude", "command": "claude", "configEnv": "CLAUDE_CONFIG_DIR",
   "signinArgs": [], "loginFiles": {"ready": ".credentials.json"},
   "versionBanner": "{version} \\(Claude Code\\)(?:\\r?\\n)?",
-  "foundry": {"deploymentPrefix": "claude", "aliases": ["opus", "sonnet", "haiku", "fable"]},
+  "foundry": {"deploymentPrefix": "claude", "aliases": ["opus", "sonnet", "haiku", "fable"], "preferredToken": "sonnet"},
+  "roles": ["overseer", "member"],
   "overseerArgs": [],
   "overseerNameArgs": {"arguments": ["--name", "{name}"], "onResume": true},
   "allowRules": ["Bash(LEGION_ROLE=member *)"],
@@ -12,12 +13,14 @@
     "localPresenceOnly": true,
     "prefixes": ["ANTHROPIC_"],
     "reserved": ["ANTHROPIC_BASE_URL", "CLAUDE_ENV_FILE"],
+    "grantPrefixes": ["CLAUDE_CODE_"],
     "clearOnLaunch": ["CLAUDECODE", "CLAUDE_CODE_OAUTH_TOKEN"],
     "probeDefaults": {"DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"},
     "guestDefaults": {"DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1"}
   },
   "plugin": {
     "defaultConfigDir": "~/.claude",
+    "rootEnv": "CLAUDE_PLUGIN_ROOT",
     "installedRoot": "plugins/cache/ps-legion-marketplace/legion",
     "marketplaceAddRef": ["plugin", "marketplace", "add", "{source}#{ref}"],
     "marketplaceAdd": ["plugin", "marketplace", "add", "{source}"],
@@ -32,7 +35,7 @@
     "list": ["plugin", "list", "--json"],
     "listing": {"format": "json", "idField": "id", "enabledField": "enabled"}
   },
-  "hooks": {"hint": ""},
+  "hooks": {"hint": "", "rulesFile": "CLAUDE.md", "importPrefix": "@", "turnEnd": ["hook_event_name", "Stop"]},
   "install": {
     "container": true,
     "sshSystems": ["windows", "linux", "macos"],

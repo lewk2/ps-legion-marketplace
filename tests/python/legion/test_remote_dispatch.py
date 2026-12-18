@@ -22,7 +22,7 @@ from fake_cli import (
     PLUGIN,
     plugin_root,
 )
-from lease_fakes import write_lease
+from lease_fakes import authorize
 from mcp_protocol_fake import Connection
 from ssh_fake import (
     SYSTEM,
@@ -34,7 +34,6 @@ from ssh_fake import (
 
 from legion.cli import main
 from legion.core import _home, _plugin, _stop_event
-from legion.core._launch_record import LAUNCH_ID
 from legion.core._pack import build_member_pack
 from legion.services.dispatch import (
     DispatchError,
@@ -251,7 +250,7 @@ class Bench:
             snapshot.reserved = True
 
     def collect(self) -> str:
-        return collect(self.home, ID, codex_thread=SESSION)
+        return collect(self.home, ID)
 
     def cli(self, *words: str) -> Result:
         return CliRunner().invoke(main, ["--home", str(self.home), *words])
@@ -286,9 +285,7 @@ def bench(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPa
     output = home / "wt/.legion/temp"
     output.mkdir(parents=True)
     (output / "brief.md").write_text("brief contents + ", encoding="utf-8")
-    write_lease(home / "repo", launchId=HOST_LAUNCH, session=SESSION)
-    monkeypatch.setenv(LAUNCH_ID, HOST_LAUNCH)
-    monkeypatch.setenv("CODEX_THREAD_ID", SESSION)
+    authorize(repo, monkeypatch, "c")
     monkeypatch.delenv("LEGION_ROLE", raising=False)
     monkeypatch.delenv("LEGION_TASK", raising=False)
 
@@ -528,7 +525,7 @@ def test_remote_dispatch_wait_collect_and_close(bench: Bench, monkeypatch: pytes
         worktree=worktree,
         attachments=[attachment],
     )
-    receipt = start(bench.home, request, codex_thread=SESSION)
+    receipt = start(bench.home, request)
     (plan_request,) = plan_requests
     assert Path(plan_request["run"]).parent == bench.run.parent
     assert Path(plan_request["run"]) == Path(plan_request["brief"]).parent
@@ -568,11 +565,11 @@ def test_remote_dispatch_wait_collect_and_close(bench: Bench, monkeypatch: pytes
         connection.close()
 
     calls = bench.verbs()
-    assert start(bench.home, request, codex_thread=SESSION).skip
+    assert start(bench.home, request).skip
     assert bench.verbs() == calls
     assert bench.row()["session_id"] == SESSION
     resumed = request.model_copy(update={"id": "resumed", "resume": ID, "report": output / "resumed.md"})
-    assert not start(bench.home, resumed, codex_thread=SESSION).skip
+    assert not start(bench.home, resumed).skip
     waited = bench.cli("wait", "resumed", "--timeout", "45")
     assert waited.exit_code == 0, waited.output
     row = _journal.get(bench.home, "resumed")
@@ -590,7 +587,7 @@ def test_remote_dispatch_wait_collect_and_close(bench: Bench, monkeypatch: pytes
         DispatchError,
         match=rf"^cannot resume {ID}; the worker checkout path changed\. Start a fresh dispatch with a new id\.$",
     ):
-        start(bench.home, moved_resume, codex_thread=SESSION)
+        start(bench.home, moved_resume)
     assert _journal.get(bench.home, "moved-resume") is None
 
 
@@ -612,7 +609,7 @@ def test_wait_returns_the_remote_claude_response_when_no_report_was_written(benc
         worktree=worktree,
         attachments=[attachment],
     )
-    receipt = start(bench.home, request, codex_thread=SESSION)
+    receipt = start(bench.home, request)
     assert receipt.runner_pid is not None
     try:
         outcome = wait(bench.home, ID, 45)
@@ -636,7 +633,7 @@ def test_admission_refuses_an_existing_remote_stream_tail(bench: Bench, suffix: 
     tail.write_bytes(b"existing evidence")
     request = Request(id=ID, account=ACCOUNT, mode="build", brief=output / "brief.md", report=output / "report.md", repo=bench.home / "repo", worktree=worktree, intent=INTENT)
     with pytest.raises(DispatchError, match="output exists") as refused:
-        start(bench.home, request, codex_thread=SESSION)
+        start(bench.home, request)
     assert str(tail) in str(refused.value)
     assert tail.read_bytes() == b"existing evidence"
     assert _journal.get(bench.home, ID) is None
@@ -664,7 +661,7 @@ def test_copilot_admission_refuses_an_unproven_worker(bench: Bench) -> None:
     output = worktree / ".legion/temp"
     request = Request(id=ID, account=ACCOUNT, mode="build", brief=output / "brief.md", report=output / "report.md", repo=bench.home / "repo", worktree=worktree, intent=INTENT)
     with pytest.raises(DispatchError, match="Copilot CLI does not support SSH workers"):
-        start(bench.home, request, codex_thread=SESSION)
+        start(bench.home, request)
     assert _journal.get(bench.home, ID) is None
     assert bench.verbs() == []
 
@@ -695,7 +692,7 @@ def test_copilot_admission_refuses_old_or_missing_worker_version(bench: Bench, v
     output = worktree / ".legion/temp"
     request = Request(id=ID, account=ACCOUNT, mode="build", brief=output / "brief.md", report=output / "report.md", repo=bench.home / "repo", worktree=worktree, intent=INTENT)
     with pytest.raises(DispatchError) as refused:
-        start(bench.home, request, codex_thread=SESSION)
+        start(bench.home, request)
     assert str(refused.value) == reason
     assert _journal.get(bench.home, ID) is None
     assert bench.verbs() == ["hello", "versions"]
@@ -795,7 +792,7 @@ def test_lost_start_reply_still_imports_checked_commit_and_attachment(bench: Ben
         mode="build",
         attachments=[attachment],
     )
-    receipt = start(bench.home, request, codex_thread=SESSION)
+    receipt = start(bench.home, request)
     assert receipt.guest_check_pending
     assert receipt.runner_pid is not None
     try:

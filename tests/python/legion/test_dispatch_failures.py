@@ -6,10 +6,9 @@ from pathlib import Path
 import psutil
 import pytest
 from dispatch_fakes import reserve
-from lease_fakes import write_lease
+from lease_fakes import authorize
 
 from legion.core import _home
-from legion.core._launch_record import LAUNCH_ID
 from legion.services.dispatch import _journal, collect, wait
 from legion.services.dispatch._local_run import LocalRun
 from legion.services.dispatch._runner import collect_result
@@ -43,7 +42,7 @@ def test_runner_keeps_safe_failure_reasons(tmp_path: Path, monkeypatch: pytest.M
 
     first = collect_result(tmp_path, "task-1", LocalRun(tmp_path, TOKEN), runner_pid=process.pid)
     waited = wait(tmp_path, "task-1", timeout=0)
-    repeated = collect(tmp_path, "task-1", codex_thread=SESSION)
+    repeated = collect(tmp_path, "task-1")
     assert waited.code == int(code != 0)
     assert first.startswith("collected: dispatch task-1")
     assert repeated.startswith("skip: dispatch task-1 (already collected)")
@@ -67,11 +66,11 @@ def test_late_collection_keeps_the_model_failure(tmp_path: Path, monkeypatch: py
     assert wait(tmp_path, "task-1", timeout=0).code == 4
     _seal(tmp_path, COPILOT_ERROR, 1, has_report=False)
 
-    assert collect(tmp_path, "task-1", codex_thread=SESSION) == f"collected: dispatch task-1: collected later. {MODEL_REASON}"
+    assert collect(tmp_path, "task-1") == f"collected: dispatch task-1: collected later. {MODEL_REASON}"
     waited = wait(tmp_path, "task-1", timeout=0)
     assert waited.code == 1
     assert MODEL_REASON in waited.lines[0]
-    assert MODEL_REASON in collect(tmp_path, "task-1", codex_thread=SESSION)
+    assert MODEL_REASON in collect(tmp_path, "task-1")
 
 
 @pytest.mark.parametrize(
@@ -102,9 +101,7 @@ def test_copilot_settlement_retains_the_admitted_session_only_on_success(tmp_pat
 def _reserve(home: Path, monkeypatch: pytest.MonkeyPatch, tool: str) -> Path:
     stderr_path = home / "wt/.legion/temp/report.md.log.member-stderr"
     stderr_path.parent.mkdir(parents=True)
-    launch_id = "b" * 32
-    write_lease(home / "repo", launchId=launch_id, session=SESSION)
-    monkeypatch.setenv(LAUNCH_ID, launch_id)
+    authorize(home / "repo", monkeypatch)
     monkeypatch.delenv("LEGION_ROLE", raising=False)
     assert reserve(
         home,

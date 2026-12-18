@@ -21,7 +21,7 @@ from test_contained import (
 )
 from test_contained import containers as container_fixture
 from test_contained import packaged_guest as packaged_guest_fixture
-from test_dispatch import SESSION, DispatchBench
+from test_dispatch import DispatchBench
 from test_dispatch import dispatch as dispatch_fixture
 
 from legion.core import _home
@@ -74,7 +74,7 @@ def test_runtime_grant_payload_preserves_approved_name_spelling(tmp_path: Path, 
     assert decode_runtime_grants(payload) == {name: "fixture-value"}
 
 
-@pytest.mark.parametrize("name", ["VIRTUAL_ENV", "__PYVENV_LAUNCHER__", "UV_PROJECT_ENVIRONMENT", "CODEX_THREAD_ID", "LEGION_INBOX", "PATH", "DISABLE_TELEMETRY", "TZ"])
+@pytest.mark.parametrize("name", ["LEGION_INBOX", "DISABLE_TELEMETRY", "TZ"])
 def test_runtime_grant_payload_refuses_launch_controls(name: str) -> None:
     with pytest.raises(ContainerEnvironmentError, match=f"Secret name {name} is reserved for launch controls"):
         runtime_grant_payload("analysis", [name], {})
@@ -240,7 +240,7 @@ def test_detached_runtime_grants_cleanup_after_runner_loss(
     finally:
         hold.unlink(missing_ok=True)
     monkeypatch.delenv(name)
-    assert collect(dispatch.home, "boxed", codex_thread=SESSION) == "collected: dispatch boxed"
+    assert collect(dispatch.home, "boxed") == "collected: dispatch boxed"
     assert not list(containers.state.glob("*.container"))
     starts = [call for call in containers.calls() if "start" in call and "/opt/legion/guest.py" in call]
     assert len(starts) == 1

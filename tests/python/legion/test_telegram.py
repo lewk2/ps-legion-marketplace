@@ -123,7 +123,7 @@ def test_send_uses_the_descriptors_token_filename(bot_folder: Path, tmp_path: Pa
     shutil.copyfile(_validate.PLUGIN_ROOT / "tools.json", plugin / "tools.json")
     descriptor = plugin / "skills/legion-telegram/channel.json"
     data = json.loads(descriptor.read_text(encoding="utf-8"))
-    data["state"]["codex"]["tokenFile"] = "custom.env"
+    data["state"]["tokenFile"] = "custom.env"
     descriptor.write_text(json.dumps(data), encoding="utf-8")
     monkeypatch.setattr(_validate, "PLUGIN_ROOT", plugin)
     (bot_folder / ".env").rename(bot_folder / "custom.env")

@@ -9,12 +9,12 @@ from pathlib import Path
 import psutil
 import pytest
 from dispatch_fakes import reserve
-from lease_fakes import write_lease
+from lease_fakes import authorize
 from ssh_fake import SYSTEM, Workers
 
 from legion.core import _home
 from legion.core._exchange_archive import RESULT_LIMITS
-from legion.core._launch_record import LAUNCH_ID
+from legion.core._launch_record import launch_path
 from legion.services.dispatch import (
     _exchange,
     _journal,
@@ -23,6 +23,7 @@ from legion.services.dispatch import (
     collect,
 )
 from legion.core._lifetime import administrator
+from legion.services.repository._lease import LeaseError
 from legion.services.workers import _ssh
 
 pytestmark = pytest.mark.integration
@@ -32,7 +33,6 @@ WORKER = "build-box"
 IDENTITY = "a" * 32
 TOKEN = "b" * 32
 SESSION = "13131313-1313-1313-1313-131313131313"
-HOST_LAUNCH = "c" * 32
 
 # The fake Legion process reads state or sealed files from its own login's home.
 WORKER_SCRIPT = """
@@ -50,10 +50,8 @@ if identity != (root / 'identity').read_text().strip():
     sys.exit(2)
 run = root / token
 if verb == 'state':
-    if (run / 'lease-to-replace').exists():
-        lease = Path((run / 'lease-to-replace').read_text())
-        with FileLock(lease.with_name('overseer.lock.takeover'), timeout=0):
-            lease.write_text(lease.read_text().replace('c' * 32, 'e' * 32))
+    if (run / 'receipt-to-remove').exists():
+        Path((run / 'receipt-to-remove').read_text()).unlink()
     if (run / 'collection-lock').exists():
         lock = FileLock((run / 'collection-lock').read_text())
         try:
@@ -129,7 +127,7 @@ class Bench:
         assert self.row()["state"] == state
 
     def collect(self, *, abandon: bool = False) -> str:
-        return collect(self.home, ID, abandon=abandon, codex_thread=SESSION)
+        return collect(self.home, ID, abandon=abandon)
 
 
 @pytest.fixture
@@ -137,8 +135,7 @@ def bench(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Bench:
     home = tmp_path / "host"
     output = home / "wt/.legion/temp"
     output.mkdir(parents=True)
-    write_lease(home / "repo", launchId=HOST_LAUNCH, session=SESSION)
-    monkeypatch.setenv(LAUNCH_ID, HOST_LAUNCH)
+    authorize(home / "repo", monkeypatch)
     monkeypatch.delenv("LEGION_ROLE", raising=False)
     assert reserve(
         home,
@@ -277,13 +274,13 @@ def test_a_cleared_pre_staging_failure_reports_failed(bench: Bench) -> None:
     assert bench.verbs() == []
 
 
-def test_collection_rechecks_the_lease_after_worker_state(bench: Bench) -> None:
+def test_collection_rechecks_the_receipt_after_worker_state(bench: Bench) -> None:
     bench.claim("lost")
     bench.seal()
-    path = write_lease(bench.home / "repo", launchId=HOST_LAUNCH, session=SESSION)
-    (bench.run / "lease-to-replace").write_text(str(path), encoding="utf-8")
+    path = launch_path(bench.home, os.environ["LEGION_LAUNCH_ID"])
+    (bench.run / "receipt-to-remove").write_text(str(path), encoding="utf-8")
 
-    with pytest.raises(_journal.DispatchError, match="collect requires the overseer lease for the repository"):
+    with pytest.raises(LeaseError, match="no Guardian launch for"):
         bench.collect()
 
     assert bench.verbs() == ["state"]
@@ -361,12 +358,14 @@ def test_a_late_quota_hit_is_a_run_event_and_saves_no_limits(bench: Bench) -> No
     assert not (bench.home / ".legion/temp/limits").exists()
 
 
-def test_collect_checks_the_codex_lease_before_any_ssh(bench: Bench) -> None:
+def test_collect_refuses_other_repository_before_any_ssh(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    authorize(bench.home / "other-repo", monkeypatch, home=bench.home)
     bench.claim("lost")
     for abandon in (False, True):
-        with pytest.raises(_journal.DispatchError, match="collect requires the overseer lease for the repository"):
-            collect(bench.home, ID, abandon=abandon, codex_thread="other-thread")
+        with pytest.raises(LeaseError, match="no Guardian launch for"):
+            collect(bench.home, ID, abandon=abandon)
     assert bench.workers.calls() == []
+    assert not list(bench.output.iterdir())
 
 
 def test_collect_leaves_an_active_runner_in_charge(bench: Bench) -> None:

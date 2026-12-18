@@ -1,7 +1,6 @@
 # Managed folders and the plugin copies on disk.
 
 import hashlib
-import json
 import os
 import shutil
 from pathlib import Path
@@ -9,10 +8,12 @@ from pathlib import Path
 from legion.core._home import (
     full_path,
     home_path,
-    is_under,
+    is_reparse,
+    owner_path_safe,
     resolve_directory,
     same_path,
 )
+from legion.core._plugin import packaged_skills
 from legion.core._settings_models import (
     Agent,
     CatalogTool,
@@ -23,12 +24,18 @@ from legion.core._settings_models import (
     UnknownWorkerError,
     resolve_worker,
 )
+from legion.core._skill_limits import load_skill
 from legion.core._validate import read_text
 from legion.services.accounts._launchers import registered_command
 from legion.services.installation._update import compare_versions
 
 LEGION_MARKETPLACE = "ps-legion-marketplace"
 LEGION_PLUGIN = f"legion@{LEGION_MARKETPLACE}"
+LEGION_PATH = Path("plugins/legion")
+
+
+class PluginError(ValueError):
+    pass
 
 
 # Host setup and update maintain local accounts.
@@ -76,74 +83,70 @@ def folders(home: Path, tool: CatalogTool, settings: PersonalisationSettings) ->
     return list(targets.values())
 
 
-def _copilot_local_manifest(folder: Path) -> Path | None:
-    try:
-        settings = json.loads(read_text(folder / "settings.json"))
-        source = settings["extraKnownMarketplaces"][LEGION_MARKETPLACE]["source"]
-        if source["source"] != "directory" or not isinstance(settings["enabledPlugins"][LEGION_PLUGIN], bool):
-            return None
-        root = resolve_directory(Path(source["path"]))
-        registry = json.loads(read_text(root / ".claude-plugin/marketplace.json"))
-        if registry["name"] == LEGION_MARKETPLACE:
-            for plugin in registry["plugins"]:
-                if plugin["name"] == "legion" and isinstance(plugin["source"], str):
-                    path = resolve_directory(root / plugin["source"])
-                    if is_under(path, root, allow_equal=True):
-                        return path / "plugin.json"
-    except (OSError, ValueError, TypeError, KeyError):
-        pass
-    return None
-
-
-def _claude_manifests(folder: Path, cache: Path) -> list[Path]:
-    try:
-        registration = json.loads(read_text(folder / "plugins/installed_plugins.json"))["plugins"][LEGION_PLUGIN]
-        return [
-            path / "plugin.json"
-            for record in registration
-            if record.get("scope", "user") == "user"
-            and isinstance(record.get("installPath"), str)
-            and (path := Path(record["installPath"])).is_absolute()
-            and is_under(resolve_directory(path), resolve_directory(cache), allow_equal=True)
-        ]
-    except (OSError, ValueError, TypeError, KeyError, AttributeError):
-        return []
-
-
 def plugin_names(pin: PluginPin) -> dict[str, str]:
     return {LEGION_MARKETPLACE: pin.marketplace, LEGION_PLUGIN: pin.plugin_id, "legion": pin.plugin_id.split("@", 1)[0]}
 
 
-def plugin_copy(folder: Path, tool: CatalogTool | ToolDescriptor, pin: PluginPin | None = None, *, version: str | None = None) -> tuple[str, Path] | None:
-    root = tool.plugin.installed_root
-    name = "legion"
-    if pin:
-        names = plugin_names(pin)
-        name = names["legion"]
-        if root:
-            root = "/".join(names.get(part, part) for part in root.split("/"))
-    local = _copilot_local_manifest(folder) if pin is None and tool.id == "copilot" else None
-    cache = folder / root if root else None
-    files = [local] if local is not None else sorted(cache.rglob("plugin.json")) if cache else []
-    if cache is not None and pin is None and tool.id == "claude":
-        files = _claude_manifests(folder, cache) or files
-    latest = None
-    for file in files:
-        if pin is None and file.parent.name in (".claude-plugin", ".codex-plugin"):
+def plugin_copy(
+    folder: Path,
+    tool: CatalogTool | ToolDescriptor,
+    pin: PluginPin | None = None,
+    *,
+    version: str | None = None,
+    origin: Path | tuple[str, object] | None = None,
+) -> tuple[str, Path] | None:
+    names = plugin_names(pin) if pin else {}
+    name = names.get("legion", "legion")
+    manifest_path = Path(tool.plugin.manifest_path)
+    installed_root = tool.plugin.installed_root
+    cache = folder.joinpath(*(names.get(part, part) for part in installed_root.split("/"))) if installed_root else None
+    if cache is not None and (is_reparse(folder) or not owner_path_safe(cache, folder)):
+        raise PluginError("installed plugin root contains a link")
+    plan = load_skill(tool.id, "plan.py") if not pin and tool.id in packaged_skills() else None
+    discover = getattr(plan, "installed_manifests", None)
+    candidates = discover(folder, cache, LEGION_PLUGIN, manifest_path) if discover else None
+    if candidates is None:
+        if cache is None:
+            return None
+        candidates = cache, cache.rglob(manifest_path.as_posix())
+    root, files = candidates
+    expected = root / LEGION_PATH if root != cache else None
+    if expected is not None and (not root.is_absolute() or is_reparse(root) or (origin is not None and (not isinstance(origin, Path) or not same_path(resolve_directory(root), origin)))):
+        raise PluginError("installed plugin origin differs from its marketplace or contains a link")
+    copies: list[tuple[str, Path]] = []
+    for candidate in files:
+        file = full_path(candidate)
+        copy = file.parents[len(manifest_path.parts) - 1]
+        if not pin and copy != root and copy.name.startswith("."):
             continue
+        try:
+            safe = owner_path_safe(file, root)
+        except ValueError:
+            safe = False
+        if not safe or (expected is not None and not same_path(copy, full_path(expected))):
+            raise PluginError("installed plugin manifest is outside its expected root or contains a link")
         try:
             manifest = PluginManifest.model_validate_json(read_text(file))
             if manifest.name != name or (version is not None and manifest.version != version):
                 continue
-            if compare_versions(manifest.version, latest[0] if latest else manifest.version) > 0 or latest is None:
-                latest = manifest.version, file.parent
+            order = compare_versions(manifest.version, copies[0][0] if copies else manifest.version)
         except (OSError, ValueError):
             continue
-    return latest
+        if order > 0:
+            copies.clear()
+        match = (manifest.version, copy)
+        if order >= 0 and match not in copies:
+            copies.append(match)
+    if len(copies) > 1:
+        raise PluginError("ambiguous installed plugin copies")
+    return copies[0] if copies else None
 
 
 def installed_version(folder: Path, tool: CatalogTool | ToolDescriptor, pin: PluginPin | None = None) -> str | None:
-    copy = plugin_copy(folder, tool, pin)
+    try:
+        copy = plugin_copy(folder, tool, pin)
+    except PluginError:
+        return None
     return copy[0] if copy else None
 
 

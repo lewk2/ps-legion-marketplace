@@ -51,5 +51,31 @@ def skill_file(folder: Path, name: str) -> Path:
 def tool_file(tool: str, name: str) -> Path:
     folder = packaged_skills().get(tool)
     if folder is None:
-        raise PackagedToolsError(UPDATE_PLUGIN)
+        raise PackagedToolsError(f"Tool {tool!r} is missing from Legion's packaged index. Please run legion update and restart the session.")
     return skill_file(folder, name)
+
+
+def read_channel_tool(path: Path) -> str:
+    block, separator, _ = path.read_text(encoding="utf-8").partition("\n~~~")
+    if not separator or not block.startswith("~~~json\n"):
+        raise ValueError(f"missing JSON block in {path}")
+    return block.removeprefix("~~~json\n")
+
+
+def channel_pairing_tool(kind: str) -> str | None:
+    # Session start runs without Pydantic. The generator validates the packaged references.
+    folder = PLUGIN_ROOT / "skills" / f"legion-{kind}"
+    try:
+        descriptor = json.loads(skill_file(folder, "channel.json").read_bytes())
+        if not isinstance(descriptor, dict) or descriptor.get("id") != kind:
+            return None
+        tools = []
+        for path in (folder / "references/tools").glob("*.md"):
+            if not owner_path_safe(path, PLUGIN_ROOT):
+                return None
+            reference = json.loads(read_channel_tool(path))
+            if isinstance(reference, dict) and isinstance(reference.get("pairing"), dict):
+                tools.append(path.stem)
+        return tools[0] if len(tools) == 1 else None
+    except (OSError, ValueError):
+        return None

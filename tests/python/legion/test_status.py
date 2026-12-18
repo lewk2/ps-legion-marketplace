@@ -14,7 +14,7 @@ from lease_fakes import register_launch
 from strategy_fixtures import GOAL, seed
 from legion.core._stop_event import registered
 from legion.core._run import RunResult
-from legion.core._home import dispatch_journal
+from legion.core._home import dispatch_journal, repo_key
 from legion.services.dispatch import _journal
 
 from legion.services.repository import _lease, _repository
@@ -118,7 +118,7 @@ def test_status_reports_container_login_without_inspecting_host_plugins_or_chann
         (folder / ".credentials.json").touch()
     channels = _validate.load_descriptors(ChannelDescriptor, "channel.json")
     telegram = next(channel for channel in channels if channel.id == "telegram")
-    state = (telegram.state or {})["claude"]
+    state = telegram.states["claude"]
     write(folder / state.folder / state.token_file, "fixture")
     write(
         home / ".legion/configuration/personalisation.json",
@@ -258,9 +258,9 @@ def test_recent_dispatches_keep_the_newest_twenty_for_this_repo(tmp_path: Path, 
 def test_status_lists_channel_to_guardian_in_text_and_json(parity_home: tuple[Path, Path], capsys: pytest.CaptureFixture[str]) -> None:
     _, home = parity_home
     assert run(["--home", str(home), "status"]) == 0
-    assert "channels main (telegram) -> keeper" in capsys.readouterr().out.splitlines()
+    assert "channels main (telegram) -> keeper  supports: claude, codex" in capsys.readouterr().out.splitlines()
     assert run(["--home", str(home), "status", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["channels"] == [{"id": "main", "kind": "telegram", "guardian": "keeper"}]
+    assert json.loads(capsys.readouterr().out)["channels"] == [{"id": "main", "kind": "telegram", "guardian": "keeper", "tools": ["claude", "codex"]}]
 
 
 @pytest.mark.integration
@@ -273,7 +273,7 @@ def test_awake_guardian_shows_its_admitted_channel_in_text_and_json(parity_home:
     receipt = json.loads(path.read_text(encoding="utf-8"))
     path.write_text(json.dumps(receipt | {"channel": channel}), encoding="utf-8")
     location = str(repo.resolve())
-    with registered(home, account=("codex", "codex-a"), launch_id=launch_id, guardian="keeper", repo=location):
+    with registered(home, account=("codex", "codex-a"), launch_id=launch_id, guardian="keeper", repo=repo_key(repo)):
         assert run(["--home", str(home), "status", "--json"]) == 0
         assert json.loads(capsys.readouterr().out)["guardians"] == [{"id": "keeper", "awake_in": location, "channel": channel}]
         assert run(["--home", str(home), "status"]) == 0
@@ -318,10 +318,10 @@ def test_status_report_matches_status_lines(parity_home: tuple[Path, Path]) -> N
         "  codex-a  codex  local  ~/.codex  legion missing",
         "  copilot-box  copilot  container  login checked at run",
         *(["outlanders", *(f"  {row.tool}  {row.config_dir}  legion missing" for row in report.outlanders)] if report.outlanders else []),
-        "channels main (telegram) -> keeper",
+        "channels main (telegram) -> keeper  supports: claude, codex",
         "guardians: none",
         "knowledge: off (not asked)",
-        "repo Shared   lease: free   handoff: yes",
+        "repo Shared   lease: free   handoff: no",
         "assigned Guardian: none",
         "strategy: no current work | backlog: 0",
     ]
@@ -340,12 +340,12 @@ def test_status_lists_valid_guardians_and_current_assignment(parity_home: tuple[
         write(guardians / "keeper/profile.md", "# Keeper\n")
         _repository.write_guardian(repo, "vanished" if case == "missing" else "keeper")
     location = repo if case == "here" else tmp_path / "other repo"
-    registration = (
-        registered(home, account=("codex", "codex-a"), launch_id="launch", guardian="keeper", repo=str(location.resolve()))
-        if case in ("here", "elsewhere")
-        else registered(home, account=("codex", "codex-a", "member"))
-    )
-    write(home / ".legion/run/0.pid", f"0\ncodex\ncodex-a\nstale\nkeeper\n{location}")
+    if case in ("here", "elsewhere"):
+        launch_id = register_launch(home, tool="codex", account="codex-a", repo=location, guardian="keeper")
+        registration = registered(home, account=("codex", "codex-a"), launch_id=launch_id, guardian="keeper", repo=repo_key(location))
+    else:
+        registration = registered(home, account=("codex", "codex-a", "member"))
+    write(home / ".legion/run/0.pid", f"0\ncodex\ncodex-a\nstale\nkeeper\n{repo_key(location)}")
     version = json.loads((REPO / "plugins/legion/plugin.json").read_text(encoding="utf-8-sig"))["version"]
     write(home / ".legion/version", f"{version}\n")
     assigned = "keeper" if case in ("asleep", "here", "elsewhere") else None
@@ -354,14 +354,31 @@ def test_status_lists_valid_guardians_and_current_assignment(parity_home: tuple[
         before = snapshot(home), snapshot(repo)
         assert run(["--home", str(home), "status", "--json"]) == 0
         report = json.loads(capsys.readouterr().out)
-        assert report["guardians"] == ([] if case == "none" else [{"id": "keeper", "awake_in": awake_in, "channel": None}])
+        assert report["guardians"] == ([] if case == "none" else [{"id": "keeper", "awake_in": awake_in, "channel": "" if awake_in else None}])
         assert report["repository"]["guardian"] == assigned
         assert (snapshot(home), snapshot(repo)) == before
         assert run(["--home", str(home), "status"]) == 0
         lines = capsys.readouterr().out.splitlines()
         assert f"assigned Guardian: {assigned or 'none'}" in lines
-        assert ("guardians: none" if case == "none" else f"  keeper  {f'awake in {awake_in}' if awake_in else 'asleep'}") in lines
+        assert ("guardians: none" if case == "none" else f"  keeper  {f'awake in {awake_in}  console only' if awake_in else 'asleep'}") in lines
         assert (snapshot(home), snapshot(repo)) == before
+
+
+@pytest.mark.integration
+def test_status_handoff_reports_assigned_guardian_file(parity_home: tuple[Path, Path]) -> None:
+    repo, home = parity_home
+    (repo / ".legion/state/handoff/keeper.md").unlink()
+    assert status(repo, home).repository.handoff is False
+    write(home / ".legion/guardians/keeper/profile.md", "# Keeper\n")
+    write(home / ".legion/guardians/other/profile.md", "# Other\n")
+    _repository.write_guardian(repo, "keeper")
+    assert status(repo, home).repository.handoff is False
+    write(repo / ".legion/state/handoff/other.md", "peer")
+    assert status(repo, home).repository.handoff is False
+    write(repo / ".legion/state/handoff/keeper.md", "mine")
+    report = status(repo, home)
+    assert report.repository.handoff is True
+    assert "repo Shared   lease: free   handoff: yes" in _status.status_lines(report)
 
 
 @pytest.mark.integration
@@ -496,7 +513,7 @@ def test_configured_status_preserves_home_and_never_launches_a_cli(tmp_path: Pat
         "accounts",
         "  claude-a  claude  local  ~/.claude  legion 0.6.0",
         "  codex-a  codex  local  ~/.codex-work  legion missing",
-        "channels my-telegram (telegram) -> keeper",
+        "channels my-telegram (telegram) -> keeper  supports: claude, codex",
         "guardians: none",
         "knowledge: on",
         "  knowledge hub missing: ~/.legion/knowledge",
@@ -540,12 +557,10 @@ def test_repository_requires_complete_tracked_scaffold_and_inner_private_history
     assert _status.repository_line(status_service.repository_status(tmp_path)) == "repo none"
     git(legion, "add", "--", *REQUIRED)
     assert _status.repository_line(status_service.repository_status(tmp_path)) == "repo Private   lease: free   handoff: no"
-    write(legion / "state/handoff.md", "handoff")
-    assert _status.repository_line(status_service.repository_status(tmp_path)) == "repo Private   lease: free   handoff: yes"
     monkeypatch.setenv("LEGION_LAUNCH_ID", register_launch(tmp_path))
     assert _lease.take(tmp_path, tmp_path).splitlines()[0] == "lease taken"
     before = snapshot(legion)
-    assert _status.repository_line(status_service.repository_status(tmp_path)) == "repo Private   lease: yours   handoff: yes"
+    assert _status.repository_line(status_service.repository_status(tmp_path)) == "repo Private   lease: yours   handoff: no"
     assert snapshot(legion) == before
     assert _lease.release(tmp_path) == "lease released"
 
@@ -581,18 +596,16 @@ def test_installed_versions_use_descriptor_root_and_semantic_order(tmp_path: Pat
     assert _targets.installed_version(tmp_path, tool) == "0.10.0"
 
 
-@pytest.mark.parametrize("registration", ["directory", "disabled-value", "not-enabled", "remote", "broken", "missing-manifest"])
+@pytest.mark.parametrize("registration", ["directory", "disabled-value", "not-enabled", "remote", "broken", "missing-manifest", "wrong-root"])
 def test_copilot_local_marketplace_takes_precedence(tmp_path: Path, registration: str) -> None:
     tool = next(tool for tool in _validate.load_descriptors(ToolDescriptor, "tool.json") if tool.id == "copilot")
     assert tool.plugin.installed_root is not None
     write(tmp_path / tool.plugin.installed_root / "cached/plugin.json", '{"name":"legion","version":"9.0.0"}')
     marketplace = tmp_path / "local marketplace"
-    write(
-        marketplace / ".claude-plugin/marketplace.json",
-        '{"name":"ps-legion-marketplace","plugins":[{"name":"other","source":{"source":"github","repo":"example/other"}},{"name":"legion","source":"./plugins/legion"}]}',
-    )
+    plugin_path = "other/legion" if registration == "wrong-root" else "plugins/legion"
+    write(marketplace / ".claude-plugin/marketplace.json", json.dumps({"name": "ps-legion-marketplace", "plugins": [{"name": "legion", "source": plugin_path}]}))
     if registration != "missing-manifest":
-        write(marketplace / "plugins/legion/plugin.json", '{"name":"legion","version":"0.7.0"}')
+        write(marketplace / plugin_path / "plugin.json", '{"name":"legion","version":"0.7.0"}')
     enabled = {} if registration == "not-enabled" else {"legion@ps-legion-marketplace": registration != "disabled-value"}
     data = {
         "enabledPlugins": enabled,
@@ -602,7 +615,7 @@ def test_copilot_local_marketplace_takes_precedence(tmp_path: Path, registration
         },
     }
     write(tmp_path / "settings.json", "{" if registration == "broken" else json.dumps(data))
-    expected = None if registration == "missing-manifest" else "0.7.0" if registration in ("directory", "disabled-value") else "9.0.0"
+    expected = None if registration in ("missing-manifest", "wrong-root") else "0.7.0" if registration in ("directory", "disabled-value") else "9.0.0"
     assert _targets.installed_version(tmp_path, tool) == expected
 
 

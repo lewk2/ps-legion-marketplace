@@ -2,12 +2,21 @@
 
 import json
 import re
+from collections.abc import Mapping
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
 from legion.core._atomic_write import atomic_write_bytes
-from legion.core._home import check_guardian_id, resolve_directory, run_folder
-from legion.core._lease_record import Lease
+from legion.core._home import (
+    check_guardian_id,
+    owner_path_safe,
+    repo_key,
+    resolve_directory,
+    run_folder,
+)
+from legion.core._lease_record import Lease, conversation_id
+from legion.core._plugin import tool_file
 
 LAUNCH_ID = "LEGION_LAUNCH_ID"
 PAIRING = "LEGION_PAIRING"
@@ -26,6 +35,37 @@ class GuardianLaunch:
 
 def launch_path(home: Path, launch_id: str) -> Path:
     return run_folder(home) / f"{launch_id}.launch"
+
+
+def context_path(home: Path, launch_id: str) -> Path:
+    if not LAUNCH_ID_PATTERN.fullmatch(launch_id):
+        raise ValueError("invalid context launch ID")
+    return launch_path(home.absolute(), launch_id).with_suffix(".context")
+
+
+def record_thread(home: Path, launch: GuardianLaunch, event: Mapping[str, object]) -> None:
+    with suppress(OSError, ValueError):
+        hooks = json.loads(tool_file(launch.lease.tool, "tool.json").read_bytes())["hooks"]
+        if not (rule := hooks.get("threadEvidence")):
+            return
+        field, expected, session_field = rule
+        if event.get(field) != expected or not (thread := conversation_id(event, session_field)):
+            return
+        path = context_path(home, launch.lease.launch_id) / "thread.json"
+        if owner_path_safe(path, home):
+            path.parent.mkdir(parents=True, exist_ok=True)
+            with path.open("x", encoding="utf-8") as stream:
+                json.dump(thread, stream)
+
+
+def read_thread(home: Path, launch_id: str) -> str:
+    with suppress(OSError, ValueError, RecursionError):
+        path = context_path(home, launch_id) / "thread.json"
+        if owner_path_safe(path, home):
+            thread = json.loads(path.read_bytes())
+            if isinstance(thread, str):
+                return thread
+    return ""
 
 
 def publish_launch(launch: Path, tool: str, account: str, *, guardian: str, repo: Path | None, channel: str, channel_kind: str = "") -> None:
@@ -61,4 +101,14 @@ def read_guardian_launch(home: Path, launch_id: str) -> GuardianLaunch | None:
             return GuardianLaunch(Lease(tool, account, launch_id), guardian, resolve_directory(repo), channel, channel_kind)
     except (OSError, ValueError, TypeError):
         pass
+    return None
+
+
+def read_registered_guardian_launch(home: Path, launch_id: str, guardian: str, registration_key: str) -> GuardianLaunch | None:
+    # The registration stores a repository key. Only the matching receipt holds the path.
+    if not LAUNCH_ID_PATTERN.fullmatch(launch_id) or not owner_path_safe(launch_path(home, launch_id), home):
+        return None
+    receipt = read_guardian_launch(home, launch_id)
+    if receipt is not None and receipt.guardian == guardian and repo_key(receipt.repo) == registration_key:
+        return receipt
     return None

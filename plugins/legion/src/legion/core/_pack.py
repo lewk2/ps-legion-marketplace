@@ -10,11 +10,12 @@ from typing import Literal
 
 from legion.core._home import (
     check_guardian_id,
+    handoff_path,
     owner_path_safe,
     repository_notes_path,
     settings_path,
 )
-from legion.core._plugin import packaged_skills
+from legion.core._plugin import NAME_PATTERN, packaged_skills
 from legion.core._text import (
     OVERRIDES_HEADING,
     RULES_FILE_CHOICE,
@@ -85,6 +86,7 @@ class PackSources:
     workflow: _Notes
     profile: _Source
     shared: bool
+    guardian: str | None
     fingerprints: dict[str, str]
 
 
@@ -197,7 +199,7 @@ def read_pack_sources(home: Path, repo: Path, *, mode: str, guardian: str | None
     if shared:
         fingerprint_parts[workflow.source.label] = workflow.source.text
     fingerprint_parts[profile.label] = profile.text
-    return PackSources(home, repo, personal, global_notes, workflow, profile, shared, _fingerprints(fingerprint_parts))
+    return PackSources(home, repo, personal, global_notes, workflow, profile, shared, guardian, _fingerprints(fingerprint_parts))
 
 
 # Callers supply session facts and a confirmed stale version pair.
@@ -211,12 +213,12 @@ def build_pack(
     knowledge: str = "",
     stale_skills: tuple[str, str] | None = None,
 ) -> ContextPack:
-    if channel is not None and not re.fullmatch(r"[a-z][a-z0-9-]*", channel):
+    if channel is not None and not re.fullmatch(NAME_PATTERN, channel):
         raise ValueError("Context pack requires a valid tool and channel kind")
     _require_packaged_tool(tool)
 
     personal, global_notes, workflow, profile = sources.personal, sources.global_notes, sources.workflow, sources.profile
-    handoff = sources.repo / ".legion/state/handoff.md"
+    handoff_line = f"Handoff: {handoff_path(sources.repo, sources.guardian)}\n" if sources.guardian else ""
     candidates = sources.home / KNOWLEDGE_CANDIDATES
     sections = [
         _HEADER,
@@ -230,7 +232,7 @@ def build_pack(
             workflow.source.display(workflow.body) if sources.shared else "",
             _rules_reference(workflow.body if sources.shared else workflow.source.text),
         ),
-        _section("State", f"Handoff: {handoff}\nUse the takeover brief to recover current work.", session, knowledge, f"Lesson candidates: {candidates}"),
+        _section("State", f"{handoff_line}Use the takeover brief to recover current work.", session, knowledge, f"Lesson candidates: {candidates}"),
         _section("Skills", _skills(tool, channel, stale_skills)),
     ]
 

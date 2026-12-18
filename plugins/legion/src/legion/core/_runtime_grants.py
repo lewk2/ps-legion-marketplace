@@ -64,7 +64,6 @@ _RESERVED_PREFIXES = (
     "XDG_",
     "UV_",
     "GIT_CONFIG_",
-    "CLAUDE_CODE_",
 )
 RUNTIME_GRANT_LIMIT = 64 * 1024
 _OVERSIZED = "Runtime secrets exceed the 64 KiB start limit."
@@ -78,7 +77,8 @@ class ContainerEnvironmentError(ValueError):
 
 
 def canonical_grants(build: Iterable[str], runtime: Iterable[str], *, source_kind: SourceKind) -> tuple[tuple[str, ...], tuple[str, ...]]:
-    reserved, _ = identity_controls(grants=True)
+    reserved, prefixes = identity_controls(grants=True)
+    reserved_prefixes = _RESERVED_PREFIXES + prefixes
     seen: dict[str, str] = {}
     phases: list[tuple[str, ...]] = []
     for phase in (build, runtime):
@@ -87,7 +87,7 @@ def canonical_grants(build: Iterable[str], runtime: Iterable[str], *, source_kin
             if not isinstance(name, str) or not ENV_IDENTIFIER.fullmatch(name):
                 raise ContainerEnvironmentError("Use a portable environment variable name for each secret.")
             upper = name.upper()
-            if upper in reserved or upper in _RESERVED or upper.startswith(_RESERVED_PREFIXES):
+            if upper in reserved or upper in _RESERVED or upper.startswith(reserved_prefixes):
                 raise ContainerEnvironmentError(f"Secret name {name} is reserved for launch controls.")
             if seen.setdefault(upper, name) != name:
                 raise ContainerEnvironmentError("Secret names differ only by case.")

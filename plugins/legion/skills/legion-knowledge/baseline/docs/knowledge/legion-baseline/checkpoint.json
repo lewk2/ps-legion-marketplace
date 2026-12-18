@@ -1,12 +1,12 @@
 {
   "audience": "public",
-  "checkpoint_id": "sha256:f87eced8e7244bf8f57891f4b870ca64cb07a18ab2e0d27ee63d11d3a4446315",
+  "checkpoint_id": "sha256:c7e2618177e0c5f8fa2bfcafc4d613f543a53843c79b1daed3d0535d77bf419d",
   "coverage": {
-    "knowledge_word_count": 10744,
+    "knowledge_word_count": 10766,
     "minimum_retention_ratio": 0.2,
     "mode": "comprehensive",
     "omissions": [],
-    "retention_ratio": 0.8854,
+    "retention_ratio": 0.8862,
     "section_map": [
       {
         "section": "How the work fits together",
@@ -98,7 +98,7 @@
         ]
       }
     ],
-    "source_word_count": 12134
+    "source_word_count": 12149
   },
   "created_at": "2026-11-29T18:07:00Z",
   "exclusions": [
@@ -112,7 +112,7 @@
     },
     {
       "path": "project-knowledge.md",
-      "sha256": "aa4e619a27f700e05cf63eeb9cd287817f935284588b5b5a3aba741881a594e2"
+      "sha256": "92eebc11ae7e0ac85231fe82d1e9e1fb8b13608b18fa1d753067a3e248642f31"
     },
     {
       "path": "sources.md",
@@ -141,9 +141,9 @@
       "path": "docs/knowledge-sources/legion-baseline/lb-check-hook-trust.md",
       "reason": "Explains hook trust after installation and updates.",
       "reuse": "Public guidance with evidence linked in the lesson.",
-      "sha256": "470eaee1e0499a6fa590e699da11c529d6042b76f3b22b0c859e104b206c59e8",
+      "sha256": "2ab390f56c28a83578294816bc95a38acb2e003947085b3958caeba17f35cb59",
       "wiki": "legion-baseline",
-      "words": 103
+      "words": 106
     },
     {
       "access": "public",
@@ -383,9 +383,9 @@
       "path": "docs/knowledge-sources/legion-baseline/lb-set-up-member-runs.md",
       "reason": "Covers the member working directory and tool-specific start steps.",
       "reuse": "Public guidance with evidence linked in the lesson.",
-      "sha256": "f7ea2f3c41e2360361c4de49e467c0b89697858f689ab7ab5ce086b1d466c493",
+      "sha256": "ed7994613901cd38d4208b25f17a38f115a2352a64661fd80d0e24db01cc1339",
       "wiki": "legion-baseline",
-      "words": 124
+      "words": 136
     },
     {
       "access": "public",

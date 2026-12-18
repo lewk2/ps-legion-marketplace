@@ -1,7 +1,7 @@
 name: stress
 
-# Proof that the process tests are not flaky: run them again and again in parallel
-# on all three systems. Run it before a release; done means zero failures.
+# On-demand diagnostic for flaky failures. Repeat the process tests in parallel
+# on all three systems.
 # `uv run --no-project python tools/flaky.py --workflow stress.yml --since <sha>` reads the result.
 on:
   workflow_dispatch:

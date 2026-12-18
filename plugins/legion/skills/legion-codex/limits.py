@@ -20,7 +20,6 @@ if TYPE_CHECKING:
     from legion.services.limits.limit_probes._stdio import Stdio
 
 
-CONFIG_ENV = "CODEX_HOME"
 LABEL = TITLE = "Codex"
 ICON = "🔵"
 BAR_WINDOWS = (("5h",), ("7d",), None)

@@ -1,0 +1,496 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<title>Narrator · Legion</title>
+<style>
+:root {
+  color-scheme: light dark;
+  --sans: ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  --mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+
+  --bg: #f4f5f8;
+  --panel: #ffffff;
+  --panel-subtle: #f1f3f7;
+  --panel-hover: #f7f8fb;
+  --text: #111520;
+  --text-2: #363e52;
+  --muted: #646f85;
+  --line: #e2e6ef;
+  --line-strong: #cdd4e3;
+  --shadow: 0 1px 2px rgba(15, 23, 42, 0.045);
+
+  --accent: #3b63e6;
+  --accent-soft: rgba(59, 99, 230, 0.10);
+  --accent-border: rgba(59, 99, 230, 0.25);
+  --hero-bg: linear-gradient(135deg, #ffffff 0%, #f4f7ff 100%);
+  --hero-rule: rgba(59, 99, 230, 0.16);
+
+  --ok: #15803d;
+  --ok-dot: #16a34a;
+  --ok-soft: rgba(22, 163, 74, 0.10);
+  --warn: #b45309;
+  --warn-dot: #d97706;
+  --warn-soft: rgba(217, 119, 6, 0.11);
+  --bad: #dc2626;
+  --bad-dot: #ef4444;
+  --bad-soft: rgba(239, 68, 68, 0.10);
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0b0d12;
+    --panel: #12151d;
+    --panel-subtle: #181c26;
+    --panel-hover: #171b24;
+    --text: #edf0f7;
+    --text-2: #c5cbd9;
+    --muted: #7f889e;
+    --line: #212634;
+    --line-strong: #2e3547;
+    --shadow: 0 1px 3px rgba(0, 0, 0, 0.28);
+
+    --accent: #6c93ff;
+    --accent-soft: rgba(108, 147, 255, 0.13);
+    --accent-border: rgba(108, 147, 255, 0.28);
+    --hero-bg: linear-gradient(135deg, #151b2b 0%, #12151f 62%, #13161f 100%);
+    --hero-rule: rgba(108, 147, 255, 0.18);
+
+    --ok: #4ade80;
+    --ok-dot: #34d399;
+    --ok-soft: rgba(52, 211, 153, 0.12);
+    --warn: #f5b942;
+    --warn-dot: #f59e0b;
+    --warn-soft: rgba(245, 185, 66, 0.13);
+    --bad: #f87171;
+    --bad-dot: #f87171;
+    --bad-soft: rgba(248, 113, 113, 0.13);
+  }
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--text);
+  font: 400 14px/1.45 var(--sans);
+  -webkit-font-smoothing: antialiased;
+}
+main { padding: 6px 20px 10px; }
+header, footer, .line, .entry, .brand, .stats, .strip {
+  display: flex; align-items: center; gap: 8px; min-width: 0;
+}
+
+header { justify-content: space-between; padding: 4px 0 6px; gap: 16px; }
+.brand { font-size: 16.5px; font-weight: 650; letter-spacing: -.025em; gap: 9px; }
+.brand::before {
+  content: ""; width: 20px; height: 20px; flex: none; border-radius: 6px;
+  background: repeating-linear-gradient(120deg, var(--accent) 0 3.5px, transparent 3.5px 6.5px);
+  box-shadow: inset 0 0 0 1px var(--accent-border);
+}
+.identity { min-width: 0; }
+#identity { margin-top: 1px; }
+
+.stats {
+  gap: 14px; background: var(--panel); border: 1px solid var(--line); border-radius: 9px;
+  padding: 5px 14px; box-shadow: var(--shadow); font-size: 12.5px; color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.stats span { white-space: nowrap; display: inline-flex; align-items: baseline; gap: 5px; }
+.stats b { font-size: 15px; font-weight: 650; color: var(--text); }
+.stats .has-active b { color: var(--accent); }
+
+.status-box { text-align: right; display: flex; flex-direction: column; align-items: flex-end; gap: 2px; }
+#mode {
+  font: 600 10.5px/1 var(--mono); letter-spacing: .06em; text-transform: uppercase;
+  padding: 3px 7px; border-radius: 5px;
+  background: var(--panel); border: 1px solid var(--line); color: var(--text-2);
+}
+#feed {
+  display: inline-flex; align-items: center; gap: 6px;
+  font: 500 11.5px/1.3 var(--mono); color: var(--muted); font-variant-numeric: tabular-nums;
+}
+#feed::before { content: ""; width: 6px; height: 6px; border-radius: 50%; background: var(--muted); flex: none; }
+#feed[data-live="true"] { color: var(--ok); }
+#feed[data-live="true"]::before { background: var(--ok-dot); box-shadow: 0 0 0 3px var(--ok-soft); }
+#feed[data-stale="true"] { color: var(--warn); }
+#feed[data-stale="true"]::before { background: var(--warn-dot); }
+
+small, .meta, .more { font: 400 11.5px/1.4 var(--mono); color: var(--muted); font-variant-numeric: tabular-nums; }
+.empty { color: var(--muted); font: 400 12.5px/1.5 var(--sans); padding-top: 2px; }
+.warn { color: var(--warn); }
+.bad { color: var(--bad); font-weight: 600; }
+.ok { color: var(--ok); }
+.clip { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; min-width: 0; }
+.grow { flex: 1; }
+.fixed, .more { flex: none; }
+
+.hero {
+  position: relative; background: var(--hero-bg); border: 1px solid var(--accent-border);
+  border-radius: 13px; padding: 13px 18px 13px 20px; box-shadow: var(--shadow); overflow: hidden;
+}
+.hero::before { content: ""; position: absolute; inset: 0 auto 0 0; width: 3px; background: var(--accent); }
+.hero .line { justify-content: space-between; }
+.label { font: 600 11px/1 var(--mono); letter-spacing: .09em; text-transform: uppercase; color: var(--accent); }
+#at {
+  font: 500 11px/1.2 var(--mono); color: var(--muted);
+  background: var(--panel-subtle); border: 1px solid var(--line); padding: 3px 8px; border-radius: 999px;
+}
+#at:empty { display: none; }
+#at.stale { color: var(--warn); border-color: var(--warn-soft); background: var(--warn-soft); }
+
+h1 { font: 600 clamp(18px, 1.65vw, 24px)/1.26 var(--sans); letter-spacing: -.022em; color: var(--text); margin: 8px 0 11px; }
+.details { display: grid; grid-template-columns: 1.35fr 1fr; gap: 10px; padding-top: 9px; border-top: 1px solid var(--hero-rule); }
+.detail-well {
+  min-width: 0; background: var(--panel-subtle); border: 1px solid var(--line);
+  border-radius: 8px; padding: 7px 11px;
+}
+.detail-well.attention { border-color: rgba(245, 185, 66, 0.35); background: var(--warn-soft); }
+.detail-well small {
+  display: block; font: 600 10.5px/1.2 var(--mono); letter-spacing: .06em; text-transform: uppercase; color: var(--muted);
+}
+.detail-well.attention small { color: var(--warn); }
+.detail-well p { margin: 3px 0 0; font: 400 13px/1.36 var(--sans); color: var(--text-2); }
+.detail-well.attention p { color: var(--text); font-weight: 500; }
+.clamp { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; overflow-wrap: anywhere; }
+h1.clamp { -webkit-line-clamp: 3; }
+
+.panel {
+  display: flex; flex-direction: column; min-height: 0; min-width: 0;
+  background: var(--panel); border: 1px solid var(--line); border-radius: 12px;
+  padding: 10px 14px; box-shadow: var(--shadow);
+}
+h2 { font: 600 11px/1.2 var(--mono); letter-spacing: .08em; text-transform: uppercase; color: var(--muted); margin: 0 0 6px; }
+
+.list { --row: 23px; flex: 1; min-height: 0; }
+.entry { height: var(--row); border-top: 1px solid var(--line); font-size: 13px; color: var(--text-2); }
+.entry:first-child { border-top-color: transparent; }
+.more { font: 500 11px/1.4 var(--mono); color: var(--muted); padding-top: 2px; }
+.more:empty { display: none; }
+.list > .more { display: block; }
+
+#stage { --row: 22px; }
+#stage .entry { border-top: 0; border-left: 2px solid var(--line-strong); padding-left: 10px; color: var(--text-2); font-size: 13.5px; }
+#stage .entry:first-child { border-left-color: var(--accent); color: var(--text); font-weight: 600; }
+
+#activity { --row: 44px; }
+#activity .entry {
+  display: flex; align-items: stretch; flex-direction: column; justify-content: center;
+  gap: 2px; padding: 0 4px; border-radius: 6px;
+}
+#activity .entry:hover { background: var(--panel-hover); }
+#activity .detail { font: 450 13.5px/1.3 var(--sans); color: var(--text); }
+
+#road-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 3px; }
+#road-head .line, #closed, #other-goals { min-height: 19px; }
+#road-head .goal-title { font-size: 13.5px; font-weight: 600; color: var(--text); }
+#road-head .mile-title { font-size: 13px; color: var(--text-2); }
+#closed:empty, #other-goals:empty { display: none; }
+#other-goals, #closed { padding-top: 3px; border-top: 1px solid var(--line); margin-top: 2px; }
+.strip { white-space: nowrap; overflow: hidden; gap: 6px; }
+.strip > * { flex: none; }
+.strip > b { font: 600 11px/1.3 var(--mono); color: var(--muted); }
+.chip {
+  font: 500 11px/1.35 var(--mono); background: var(--panel-subtle);
+  border: 1px solid var(--line); color: var(--text-2); padding: 0 6px; border-radius: 5px;
+}
+.marker { width: 14px; text-align: center; font-size: 12px; }
+.marker[data-status="done"] { color: var(--ok); }
+.marker[data-status="active"] { color: var(--accent); }
+.marker[data-status="waiting"] { color: var(--warn); }
+.marker[data-status="dropped"] { color: var(--bad); }
+.marker[data-status="planned"] { color: var(--muted); }
+
+.badge {
+  font: 600 10.5px/1.4 var(--mono); padding: 1px 7px; background: var(--accent-soft);
+  color: var(--accent); border: 1px solid var(--accent-border); border-radius: 999px;
+}
+.pr-num { font: 600 12.5px/1 var(--mono); color: var(--accent); }
+.sha {
+  font: 500 11px/1.3 var(--mono); background: var(--panel-subtle);
+  border: 1px solid var(--line); color: var(--muted); padding: 1px 5px; border-radius: 4px;
+}
+
+progress {
+  appearance: none; -webkit-appearance: none; background: var(--panel-subtle);
+  border: 1px solid var(--line); border-radius: 999px; overflow: hidden; height: 6px; width: 64px;
+}
+progress::-webkit-progress-bar { background: transparent; }
+progress::-webkit-progress-value { background: var(--accent); border-radius: 999px; }
+progress::-moz-progress-bar { background: var(--accent); border-radius: 999px; }
+progress.lvl-warn::-webkit-progress-value { background: var(--warn-dot); }
+progress.lvl-warn::-moz-progress-bar { background: var(--warn-dot); }
+progress.lvl-bad::-webkit-progress-value { background: var(--bad-dot); }
+progress.lvl-bad::-moz-progress-bar { background: var(--bad-dot); }
+.pct { width: 34px; text-align: right; color: var(--text); font-weight: 500; }
+
+footer { font: 400 11.5px/1.4 var(--mono); color: var(--muted); padding: 4px 2px 0; border-top: 1px solid var(--line); }
+footer strong { font: 600 10.5px/1.4 var(--mono); letter-spacing: .07em; text-transform: uppercase; color: var(--muted); flex: none; }
+#health { flex: 1; gap: 14px; }
+.src-item { display: inline-flex; align-items: center; gap: 5px; }
+.src-dot { width: 6px; height: 6px; border-radius: 50%; background: var(--muted); flex: none; }
+.src-dot.current { background: var(--ok-dot); }
+.src-dot.warn { background: var(--warn-dot); }
+
+@media (min-width: 1000px) and (min-height: 620px) {
+  main {
+    height: 100dvh; display: grid; gap: 8px 10px;
+    grid-template-columns: minmax(0, 1.42fr) minmax(0, 1fr);
+    grid-template-rows: auto auto clamp(96px, 14vh, 134px) minmax(0, 1fr) auto;
+    grid-template-areas: "head head" "hero side" "stage side" "activity side" "foot foot";
+  }
+  header { grid-area: head; }
+  .hero { grid-area: hero; }
+  .stage { grid-area: stage; }
+  .activity { grid-area: activity; }
+  aside {
+    grid-area: side; display: grid; gap: 8px; min-height: 0;
+    grid-template-rows: minmax(0, 1.95fr) minmax(0, 0.95fr) minmax(0, 1.25fr) minmax(0, 1.0fr);
+  }
+  footer { grid-area: foot; }
+}
+@media (max-width: 999px), (max-height: 619px) {
+  main { padding: 8px 12px 14px; }
+  header, .stats { flex-wrap: wrap; }
+  .hero, .panel { margin-bottom: 8px; }
+  .list { flex: none; height: 112px; }
+  #activity { height: 240px; }
+  footer { display: flex; flex-wrap: wrap; padding-top: 8px; }
+  .details { grid-template-columns: 1fr; }
+}
+</style>
+</head>
+<body>
+<main>
+<header>
+  <div class="identity"><div class="brand">Legion Narrator</div><div id="identity" class="meta clip"></div></div>
+  <div class="stats" id="counts" aria-label="Work counts"></div>
+  <div class="status-box fixed"><div id="mode"></div><small id="feed" role="status">Waiting for the watcher</small></div>
+</header>
+<section class="hero">
+  <div class="line"><span class="label">Work update</span><small id="at"></small></div>
+  <h1 id="headline" class="clamp">Waiting for the first snapshot.</h1>
+  <div class="details">
+    <div class="detail-well" id="next-well"><small>Next action</small><p id="next" class="clamp"></p></div>
+    <div class="detail-well" id="owner-well"><small>Waiting on owner</small><p id="owner" class="clamp"></p></div>
+  </div>
+</section>
+<section class="panel stage"><h2>Current stage</h2><div class="list" id="stage"></div></section>
+<section class="panel activity"><h2>Activity</h2><div class="list" id="activity"></div></section>
+<aside>
+  <section class="panel"><h2>Roadmap</h2><div id="road-head"></div><div id="other-goals" class="strip meta"></div><div class="list" id="tasks"></div></section>
+  <section class="panel"><h2>Dispatches</h2><div class="list" id="runs"></div></section>
+  <section class="panel"><h2>Pull requests</h2><div class="list" id="prs"></div><div class="strip meta" id="closed"></div></section>
+  <section class="panel"><h2>Usage</h2><div class="list" id="usage"></div></section>
+</aside>
+<footer><strong>Source health</strong><div class="strip" id="health"></div></footer>
+</main>
+<script>
+"use strict";
+const get = id => document.getElementById(id);
+const when = value => value ? new Date(value).toLocaleString(undefined, {month:"short",day:"numeric",hour:"2-digit",minute:"2-digit"}) : "unknown";
+const joined = (...parts) => parts.filter(Boolean).join(" · ");
+function put(node, text) {
+  node.textContent = text;
+  node.title = text;
+  return node;
+}
+function add(parent, tag, text, cls = "") {
+  const node = document.createElement(tag);
+  if (cls) node.className = cls;
+  if (text != null) put(node, text);
+  parent.append(node);
+  return node;
+}
+function clear(id) {
+  const node = get(id);
+  node.replaceChildren();
+  return node;
+}
+function bar(parent, value, max, label, warnAt = false) {
+  const pct = max ? (value / max) * 100 : 0;
+  const lvl = warnAt && pct >= 85 ? "lvl-bad" : (warnAt && pct >= 65 ? "lvl-warn" : "");
+  const node = add(parent, "progress", null, ("fixed " + lvl).trim());
+  node.max = max || 1;
+  node.value = value;
+  node.setAttribute("aria-label", label);
+}
+// The list gets the height left by its heading and pinned rows.
+function rows(id, items, empty, draw) {
+  const list = clear(id);
+  const height = parseFloat(getComputedStyle(list).getPropertyValue("--row"));
+  let count = items.length;
+  let more;
+  if (count * height > list.clientHeight) {
+    more = add(list, "small", "+ more", "more");
+    count = Math.max(0, Math.floor((list.clientHeight - more.offsetHeight) / height));
+  }
+  for (const item of items.slice(0, count)) draw(add(list, "div", null, "entry"), item);
+  if (more) {
+    more.textContent = "+" + (items.length - count) + " more";
+    list.append(more);
+  }
+  if (!items.length && empty) add(list, "small", empty, "empty");
+}
+// Count whole items that fit beside the overflow label, including closed PRs.
+function strip(id, items, label, draw) {
+  const line = clear(id);
+  if (!items.length) return;
+  if (label) add(line, "b", label);
+  const more = add(line, "small", "", "more");
+  for (const [i, item] of items.entries()) {
+    const cell = draw(line, item);
+    line.append(more);
+    more.textContent = i + 1 < items.length ? "+" + (items.length - i - 1) + " more" : "";
+    if (line.scrollWidth > line.clientWidth) {
+      cell.remove();
+      more.textContent = "+" + (items.length - i) + " more";
+      break;
+    }
+  }
+}
+const markers = {done:"✓", active:"●", waiting:"◐", planned:"○", dropped:"✕"};
+function taskLine(row, task) {
+  const m = add(row, "span", markers[task.status] || "·", "fixed marker");
+  m.dataset.status = task.status || "";
+  m.setAttribute("aria-label", task.status);
+  add(row, "span", task.id + " " + task.title, "clip grow");
+  if (task.waitingOn) add(row, "small", task.waitingOn, "clip warn");
+}
+function roadmap(data) {
+  const goals = data.roadmap, head = clear("road-head");
+  const milestones = goals.flatMap(goal => goal.milestones);
+  const milestone = milestones.find(m => m.id === data.work.milestoneId) || milestones.find(m => m.status === "active");
+  const goal = goals.find(g => g.milestones.includes(milestone)) || goals.find(g => g.status === "active") || goals[0];
+  const tasks = milestone?.tasks || [];
+  if (goal) {
+    const line = add(head, "div", null, "line");
+    add(line, "span", goal.title, "clip grow goal-title");
+    add(line, "span", goal.waitingOn || goal.status, "clip chip");
+  }
+  if (milestone) {
+    const line = add(head, "div", null, "line");
+    add(line, "span", milestone.title, "clip grow mile-title");
+    const stage = milestone.id === data.work.milestoneId ? data.work.stage : null;
+    add(line, "small", joined(stage || "stage unknown", milestone.waitingOn), "clip");
+    const done = tasks.filter(t => t.status === "done").length;
+    add(line, "small", done + "/" + tasks.length, "fixed");
+    bar(line, done, tasks.length, done + " of " + tasks.length + " tasks done");
+  }
+  const side = goals.find(g => g.title === "Side work")?.milestones.find(m => m.title === "Small requests");
+  const current = side?.tasks.filter(t => ["active","waiting"].includes(t.status)) || [];
+  if (current.length && side !== milestone) {
+    const line = add(head, "div", null, "line");
+    add(line, "small", "Small requests", "fixed");
+    taskLine(line, current[0]);
+    if (current.length > 1) add(line, "small", "+" + (current.length - 1) + " more", "more");
+  }
+  strip("other-goals", goals.filter(g => g !== goal), "Other goals", (line, g) => add(line, "span", joined(g.title, g.waitingOn), "chip"));
+  const empty = goal ? (milestone ? "No tasks yet." : "No active milestone.") : (data.counts.openGoals === 0 ? "No open goals." : "Roadmap unknown.");
+  rows("tasks", tasks, empty, taskLine);
+}
+function pullRequests(data) {
+  const closed = data.pr.filter(p => ["MERGED","CLOSED"].includes(p.state));
+  strip("closed", closed, "Closed / merged", (row, p) => add(row, "span", "#" + p.number + " " + p.state.toLowerCase(), "chip"));
+  const open = data.pr.filter(p => !["MERGED","CLOSED"].includes(p.state)).map(pr => {
+    const counts = {failed:0, passed:0, pending:0, skipped:0, unknown:0};
+    for (const c of pr.checks) {
+      if (/FAIL|ERROR|TIMED_OUT|CANCELLED|ACTION_REQUIRED|STARTUP_FAILURE|STALE/.test(c.state)) counts.failed++;
+      else if (c.state === "SUCCESS") counts.passed++;
+      else if (/SKIPPED|NEUTRAL/.test(c.state)) counts.skipped++;
+      else if (/PENDING|QUEUED|PROGRESS|WAITING|REQUESTED|EXPECTED/.test(c.state)) counts.pending++;
+      else counts.unknown++;
+    }
+    const tally = Object.entries(counts).filter(([,n]) => n).map(([key,n]) => n + " " + key).join(" · ");
+    return {pr, failed:counts.failed, passed:counts.passed, pending:counts.pending, tally:tally || (pr.headRefOid && pr.state !== "UNKNOWN" ? "0 checks" : "Checks unknown")};
+  });
+  open.sort((a,b) => b.failed - a.failed);
+  rows("prs", open, closed.length ? "" : (data.sourceHealth.github.state === "idle" ? "No pull requests named." : "PR status unknown."), (row, {pr,failed,passed,pending,tally}) => {
+    add(row, "b", "#" + pr.number, "fixed pr-num");
+    add(row, "span", pr.title, "clip grow");
+    add(row, "small", pr.headRefOid?.slice(0,7) || "head unknown", "fixed sha");
+    const cls = failed ? "clip bad" : (pending ? "clip warn" : (passed ? "clip ok" : "clip"));
+    add(row, "small", tally, cls);
+  });
+}
+function render(data) {
+  put(get("identity"), joined(data.identity.guardian ? "Guardian " + data.identity.guardian : "Guardian unknown", data.identity.repository));
+  document.title = "Narrator · " + data.identity.repository;
+  put(get("mode"), data.mode === "metrics-only" ? "Metrics only" : "Narration");
+  const counts = clear("counts");
+  for (const [key,label] of Object.entries({activeRuns:"active",finishedOpen:"finished open",openGoals:"goals",backlog:"backlog"})) {
+    const stat = add(counts, "span", null, key === "activeRuns" && data.counts[key] > 0 ? "has-active" : "");
+    add(stat, "b", data.counts[key] ?? "—");
+    stat.append(label);
+  }
+  const work = data.work, recent = data.recent[0], prose = data.narrative;
+  const detail = run => run.summary || joined(run.task, run.intent) || run.id;
+  const narrated = data.mode === "narration" && data.narratedAt;
+  const headline = narrated && prose.whatHappened;
+  const current = data.sourceHealth.narrator?.state === "current";
+  const atNode = put(get("at"), headline ? joined(current ? "Narrated" : "Stale narration", when(data.narratedAt)) : (recent ? joined(when(recent.endedAt), recent.state) : ""));
+  atNode.classList.toggle("stale", Boolean(headline && !current));
+  put(get("headline"), headline || (recent ? detail(recent) : "Awaiting a recorded work update."));
+  put(get("next"), work.nextAction || "No recorded next action.");
+  put(get("owner"), work.openDecision || "No recorded request.");
+  get("owner-well").classList.toggle("attention", Boolean(work.openDecision && !/^none\.?$/i.test(work.openDecision.trim())));
+  const activity = work.activity === "none" ? "Idle." : work.activity || "Activity unknown.";
+  rows("stage", [work.stage || "Stage unknown.", activity], "", (row,s) => add(row,"span",s,"clip"));
+  rows("activity", data.recent, "No closed dispatches.", (row,run) => {
+    const cls = ["failed", "lost", "stopped"].includes(run.state) ? "clip bad" : "clip";
+    add(row, "small", joined(when(run.endedAt), run.state, run.account), cls);
+    add(row, "span", detail(run), "clip detail").title = joined(detail(run), run.summary && run.intent);
+  });
+  roadmap(data);
+  rows("runs", data.runs, data.counts.activeRuns === null ? "Dispatch status unknown." : "No open dispatches.", (row,r) => {
+    add(row, "span", joined(r.task, r.intent) || r.id, "clip grow");
+    add(row, "small", joined(r.account,r.mode,r.elapsedSeconds == null ? "" : Math.floor(r.elapsedSeconds / 60) + " min"), "clip");
+    add(row, "span", r.state, "badge fixed");
+  });
+  pullRequests(data);
+  const windows = data.usage.flatMap(a => a.windows.filter(w => w.usedPercent != null).map(w => ({a,w})));
+  rows("usage", windows, "No account readings.", (row,{a,w}) => {
+    const label = joined(a.account, w.window?.replaceAll("_"," "), a.state !== "current" && a.state);
+    add(row, "span", label, "clip grow").title = joined(label, a.reason, a.observedAt && when(a.observedAt));
+    add(row, "small", w.usedPercent + "%", "fixed pct");
+    bar(row, w.usedPercent, 100, label + " used", true);
+    add(row, "small", "Resets " + when(w.resetAt || a.resetAt), "fixed");
+  });
+  const names = {git:"Work", status:"Dispatches", goals:"Goals", backlog:"Backlog", github:"PRs", usage:"Usage", narrator:"Narration"};
+  strip("health", Object.entries(data.sourceHealth), "", (row,[name,source]) => {
+    const isWarn = ["unavailable","stale"].includes(source.state);
+    const cell = add(row, "span", null, isWarn ? "src-item warn" : "src-item");
+    add(cell, "span", null, "src-dot " + (isWarn ? "warn" : (source.state === "current" ? "current" : "")));
+    cell.append((names[name] || name) + " " + source.state);
+    cell.title = joined(cell.textContent, "Observed " + when(source.observedAt));
+    return cell;
+  });
+}
+let last, failed = false;
+function freshness() {
+  const age = last && Math.max(0,Math.floor((Date.now() - Date.parse(last.updatedAt)) / 1000));
+  const live = !failed && last && age < 15;
+  const feed = get("feed");
+  feed.dataset.live = String(!!live);
+  feed.dataset.stale = String(Boolean(last && !live));
+  feed.textContent = last ? (live ? "Updated " : "Stale · updated ") + age + " s ago" : "Waiting for the watcher";
+}
+async function poll() {
+  try {
+    const response = await fetch("/data.json", {cache:"no-store"});
+    if (!response.ok) throw Error();
+    const data = await response.json();
+    render(data);
+    last = data;
+    failed = false;
+  } catch { failed = true; }
+  freshness();
+  setTimeout(poll, 3000);
+}
+window.addEventListener("resize", () => { if (last) render(last); });
+setInterval(freshness, 1000);
+poll();
+</script>
+</body>
+</html>

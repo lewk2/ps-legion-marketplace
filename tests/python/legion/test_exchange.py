@@ -16,7 +16,7 @@ from typing import IO
 import psutil
 import pytest
 from dispatch_fakes import reserve
-from lease_fakes import write_lease
+from lease_fakes import authorize
 from test_target_git import commit_result, git, stage
 from test_target_git import worktree as worktree_fixture
 
@@ -24,7 +24,6 @@ from legion.core import _exchange_archive, _stop_event
 from legion.core._home import repository_notes_path
 from legion.core._pack import build_member_pack
 from legion.services.dispatch._target_git import capture
-from legion.core._launch_record import LAUNCH_ID
 from legion.services.repository import _repository as repository
 from legion.services.dispatch import (
     _attachments,
@@ -57,9 +56,8 @@ def sealed_result(**artifacts: bytes) -> bytes:
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows read-only attribute")
 @pytest.mark.parametrize("outside", [False, True])
 def test_collect_removes_a_local_run_with_read_only_hardlinks(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, outside: bool) -> None:
-    id, token, session = "task-1", "a" * 32, "13131313-1313-1313-1313-131313131313"
-    write_lease(tmp_path / "repo", launchId="b" * 32, session=session)
-    monkeypatch.setenv(LAUNCH_ID, "b" * 32)
+    id, token = "task-1", "a" * 32
+    authorize(tmp_path / "repo", monkeypatch)
     output = tmp_path / "wt/.legion/temp"
     output.mkdir(parents=True)
     assert reserve(tmp_path, id, launch={"worker": "local", "run_token": token, "remote": "pending"}, streams=_exchange.stream_destinations(str(output / "report.md.log")))
@@ -81,7 +79,7 @@ def test_collect_removes_a_local_run_with_read_only_hardlinks(tmp_path: Path, mo
         original.chmod(stat.S_IREAD)
         report.chmod(stat.S_IREAD)
         result.chmod(stat.S_IREAD)
-        assert collect(tmp_path, id, codex_thread=session) == f"collected: dispatch {id}"
+        assert collect(tmp_path, id) == f"collected: dispatch {id}"
         assert (output / "report.md").read_bytes() == content
         assert not run.exists()
         if outside:

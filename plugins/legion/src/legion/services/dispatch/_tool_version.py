@@ -118,6 +118,8 @@ def require_member_version(tool: ToolDescriptor, version: str | None, placement:
 
 
 def require_local_member_version(tool: ToolDescriptor, program: Path | None = None) -> None:
+    if tool.minimum_member_version is None:
+        return
     try:
         version = host_tool_version(tool.id, program)
     except SecurityError:

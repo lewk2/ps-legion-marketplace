@@ -18,7 +18,7 @@ from legion.core._home import (
     resolve_directory,
     same_path,
 )
-from legion.core._launch_record import launch_path, read_guardian_launch
+from legion.core._launch_record import read_registered_guardian_launch
 from legion.services.channels import _channel, _inbox, _telegram
 from legion.services.channels._telegram import (
     Access,
@@ -83,11 +83,12 @@ def _owned_registration(home: Path, launch_id: str, repo: Path, channel: str, re
     registration = _stop_event.guardian_registration(home, launch_id)
     if registration is None:
         raise TelegramError(refusal)
-    _, tool, guardian, registered_repo = registration
-    if tool != "codex" or not same_path(Path(registered_repo), repo):
+    _, tool, guardian, key = registration
+    ref = _channel._descriptor("telegram").tools.get(tool)
+    if not ref or not ref.bridge:
         raise TelegramError(refusal)
-    receipt = read_guardian_launch(home, launch_id) if owner_path_safe(launch_path(home, launch_id), home) else None
-    if receipt is None or receipt.channel != channel or receipt.guardian != guardian or receipt.lease.tool != tool or not same_path(receipt.repo, repo):
+    receipt = read_registered_guardian_launch(home, launch_id, guardian, key)
+    if receipt is None or receipt.channel != channel or receipt.lease.tool != tool or not same_path(receipt.repo, repo):
         raise TelegramError(refusal)
     settings = _settings_io.load(home)
     if not any(row.id == channel and row.kind == "telegram" and row.guardian == guardian for row in settings.channels):
@@ -126,14 +127,14 @@ def _inbox_text(message: Message, sender: User) -> Optional[str]:
     return f"telegram chat_id={message.chat.id} message_id={message.message_id} user={name}\n{text}"
 
 
-def _deliver_updates(updates: list[Update], allowed: list[str], repo: Path, deliver: Callable[[Path, str, str], None]) -> None:
+def _deliver_updates(updates: list[Update], allowed: list[str], guardian: str, deliver: Callable[[str, str, str], None]) -> None:
     for item in updates:
         message = item.message
         if message is None or message.sender is None or message.chat.type != "private" or str(message.sender.id) not in allowed:
             continue
         text = _inbox_text(message, message.sender)
         if text:
-            deliver(repo, "telegram", text)
+            deliver(guardian, "telegram", text)
 
 
 def run(
@@ -142,7 +143,7 @@ def run(
     launch_id: str,
     *,
     post: Post | None = None,
-    deliver: Optional[Callable[[Path, str, str], None]] = None,
+    deliver: Optional[Callable[[str, str, str], None]] = None,
     sleep: Callable[[float], None] = time.sleep,
     home: Optional[Path] = None,
 ) -> int:
@@ -163,8 +164,9 @@ def run(
         repo = resolve_directory(repo)
         registration = _owned_registration(root, launch_id, repo, channel, refusal)
         folder = bot_folder(channel, root)
-        filenames = _channel._descriptor("telegram").receiver_pid_files or {}
-        pid_file = folder / filenames["codex"]
+        filenames = _channel._descriptor("telegram").receiver_pid_files
+        _, tool, guardian, _ = registration
+        pid_file = folder / filenames[tool]
         paths = [folder / name for name in filenames.values()]
         access = folder / "access.json"
         _require_real_file(access, root)
@@ -196,7 +198,7 @@ def run(
             require_owner()
             _require_real_file(access, root)
             backoff = 1
-            _deliver_updates(updates, _allow_from(access), repo, send)
+            _deliver_updates(updates, _allow_from(access), guardian, send)
             if updates:
                 offset = updates[-1].update_id + 1
     except KeyboardInterrupt:

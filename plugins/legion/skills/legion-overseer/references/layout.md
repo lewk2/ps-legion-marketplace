@@ -7,7 +7,7 @@
   configuration/workflow.md
   scripts/index.md
   scripts/<fixed-step>.ps1
-  state/handoff.md
+  state/handoff/<guardian>.md
   state/goals/
   state/backlog/
   state/history/
