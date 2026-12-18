@@ -274,7 +274,7 @@ def path_repair_needed(uv: str) -> bool:
 
 def _path_result(uv: str, *, update_shell: bool) -> str | None:
     if update_shell and path_missing(uv):
-        env = os.environ | {"PATH": _saved_path()} if _has_bootstrap_path() else None
+        env = launch_environment() | {"PATH": _saved_path()} if _has_bootstrap_path() else None
         run_command(uv, ["tool", "update-shell"], env=env)
     if _reachable():
         return None

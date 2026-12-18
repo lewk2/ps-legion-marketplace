@@ -198,7 +198,7 @@ Setup installs the command from the plugin copy using `uv tool install` and the 
 
 The lock includes prebuilt Windows ARM64 wheels wherever it has Windows x64 ones, for CPython 3.12 to 3.15, and a repository test checks this when the lock changes. If an install stops with a compiler error such as a missing `link.exe`, report your OS, architecture and Python version.
 
-If the command is installed but its folder is missing from PATH, status reports it and setup offers just the PATH repair. Windows checks saved user and machine PATH. On macOS and Linux, Legion checks your shell's PATH without the temporary change made by `install.sh`. Open a new terminal if needed.
+If the command is installed but its folder is missing from PATH, status reports it and setup or install offers just the PATH repair. Windows checks saved user and machine PATH. On macOS and Linux, Legion checks your shell's PATH without the temporary change made by `install.sh`. Open a new terminal if needed.
 
 The footprint index is `~/.legion/footprints.json`. It records what legion needs to find again: the user PATH entries of the portable tools it installs.
 

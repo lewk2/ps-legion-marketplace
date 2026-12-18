@@ -21,6 +21,7 @@ from contextlib import redirect_stderr, redirect_stdout, suppress
 from dataclasses import dataclass, replace
 from functools import partialmethod
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import Mock
 from typing import Any, Literal
 
@@ -211,9 +212,12 @@ def recorded_tool_commands(monkeypatch: pytest.MonkeyPatch) -> None:
             if cwd is not None:
                 invocation.chdir(cwd)
             if env is not None:
-                for name in (*CONFIG.values(), "PATH"):
-                    if name in env:
-                        invocation.setenv(name, env[name])
+                if tool == "uv":
+                    assert env["HOME"] == os.environ["HOME"]
+                    assert env["UV_TOOL_BIN_DIR"] == os.environ["UV_TOOL_BIN_DIR"]
+                    assert "LEGION_BOOTSTRAP_PATH" not in env
+                    assert "UV_PROJECT_ENVIRONMENT" not in env
+                invocation.setattr(os, "environ", dict(env))
             if tool == "uv":
                 code = fake_uv.main(list(arguments))
             else:
@@ -2601,6 +2605,27 @@ def test_repeat_needs_no_approval(lifecycle: Lifecycle, verb: str) -> None:
     expected = "Legion is already up to date." if verb == "update" else "Nothing to do. Legion is already installed for the available targets."
     assert result.output.splitlines()[-1] == expected
     assert "Results:" not in result.output
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="install.sh runs on macOS and Linux")
+@pytest.mark.integration
+def test_first_install_repairs_the_original_shell_path(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LEGION_BOOTSTRAP_PATH", str(lifecycle.home))
+    result = lifecycle.install()
+    ordered(result.output, QUESTION, "not on PATH in this terminal.", "Open a new terminal.")
+    assert calls(lifecycle.uv.with_suffix(".log")).count(["tool", "update-shell"]) == 1
+    assert lifecycle.uv.with_suffix(".path").read_text(encoding="utf-8") == str(lifecycle.home)
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_windows_ignores_bootstrap_path(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_uv_tool, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setenv("LEGION_BOOTSTRAP_PATH", "")
+    write_shim(lifecycle.bin_dir, "legion", Path(__file__))
+    monkeypatch.setattr(_user_path, "persistent_folders", list)
+    assert not _uv_tool.path_repair_needed("uv")
+    monkeypatch.setattr(_user_path, "persistent_folders", lambda: [str(lifecycle.bin_dir)])
+    assert not _uv_tool.path_missing("uv")
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="install.sh runs on macOS and Linux")

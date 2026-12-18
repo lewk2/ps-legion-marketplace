@@ -53,6 +53,13 @@ def read_pid(marker: Path) -> int:
     return int(marker.read_text(encoding="utf-8"))
 
 
+def test_bootstrap_path_stays_with_the_installer(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LEGION_BOOTSTRAP_PATH", "original")
+    assert "LEGION_BOOTSTRAP_PATH" not in _run.launch_environment()
+    assert "LEGION_BOOTSTRAP_PATH" not in _run.tool_environment(os.environ, None)
+    assert os.environ["LEGION_BOOTSTRAP_PATH"] == "original"
+
+
 @pytest.mark.integration
 def test_success_captures_both_streams_with_closed_stdin_and_literal_arguments() -> None:
     code = "import sys; print(repr(sys.stdin.read())); print(sys.argv[1:]); print('err', file=sys.stderr)"

@@ -586,10 +586,11 @@ class Shell:
         (self.home / "checkout/plugins/legion/pyproject.toml").write_text("[project]\n", encoding="utf-8")
         uv = (
             '#!/bin/sh\n[ "$1" != --version ] || exit 0\n'
+            '[ "$1" != python ] || [ -z "${LEGION_BOOTSTRAP_PATH+x}" ] || exit 1\n'
             '[ "$1:$2" != python:find ] || exit "${FAKE_UV_PYTHON:-0}"\n: > "$FAKE_UV_LOG"\n'
             'for word in "$@"; do echo "$word" >> "$FAKE_UV_LOG"; done\n'
             'echo "env=$UV_PROJECT_ENVIRONMENT" >> "$FAKE_UV_LOG"\necho "uv=$(command -v uv)" >> "$FAKE_UV_LOG"\n'
-            'echo "bootstrap_path=$LEGION_BOOTSTRAP_PATH" >> "$FAKE_UV_LOG"\nexit "${FAKE_UV_EXIT:-0}"\n'
+            'echo "bootstrap_path=${LEGION_BOOTSTRAP_PATH-unset}" >> "$FAKE_UV_LOG"\nexit "${FAKE_UV_EXIT:-0}"\n'
         )
         self.write_tool(self.bin / "uv", uv)
         self.write_tool(self.bin / "id", '#!/bin/sh\nprintf "%s\\n" "${FAKE_WORKER_UID:-1000}"\n')
@@ -718,6 +719,7 @@ def test_posix_worker_identity_and_handoff(shell: Shell, intent: str, contents: 
     assert not Path(custom).exists()
     assert shell.curl_urls()[-1] == f"{REPO_URL}/main.tar.gz"
     assert shell.uv_log()[5:13] == ["legion", "--home", str(shell.home), "_worker-apply", "claude", "codex", "--ref", "main"]
+    assert "bootstrap_path=unset" in shell.uv_log()
 
 
 @pytest.mark.parametrize("prerequisite", ["no-node", "old-node", "no-npm", "bad-prefix", "ready"])
@@ -841,6 +843,7 @@ def test_shell_bootstrap_with_uv_present(shell: Shell) -> None:
     shell.run("--yes", "--uninstall", "--purge")
     logged = shell.uv_log()
     assert re.search(r"\|uninstall\|--purge\|--yes\|env=", "|".join(logged)), "Purge uses the uninstall verb"
+    assert "bootstrap_path=unset" in logged
     project_env = next(line for line in logged if line.startswith("env="))[4:]
     assert under(project_env, shell.temp), f"Purge runs outside .legion: {project_env}"
     assert not under(project_env, shell.home / ".legion"), f"Purge runs outside .legion: {project_env}"
@@ -870,6 +873,7 @@ def test_shell_bootstrap_downloads_the_archive(shell: Shell) -> None:
     assert words[:-3] == expected, "uv gets the complete dry-run command"
     temporary = Path(words[2]).parents[2]
     assert words[-3] == f"env={temporary}/env", "uv uses a disposable project environment"
+    assert words[-1] == f"bootstrap_path={shell.path}"
     assert shell.left_in_temp() == 0, "Temporary files are removed"
     assert not (shell.home / ".legion").exists(), "The dry run leaves the Legion home absent"
 
