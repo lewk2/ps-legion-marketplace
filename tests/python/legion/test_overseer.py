@@ -882,6 +882,16 @@ def test_simultaneous_creations_of_one_guardian_leave_one_folder(unassigned_repo
     assert profile.read_text(encoding="utf-8") == ("# First\n" if winner is first else "# Second\n")
 
 
+def test_prepared_launch_refuses_a_dismissed_repository(tmp_path: Path, initialized_repo: Path) -> None:
+    repo = tmp_path / "repo"
+    shutil.copytree(initialized_repo, repo)
+    home = tmp_path / "home"
+    launch = _overseer.Launch(account="codex-a", home=str(home), arguments=[], guardian="fixture", setup_project=True, had_scaffold=True)
+    with pytest.raises(_overseer.OverseerError, match="dismissed during launch"):
+        _overseer.start_launch(repo, launch, in_place=True)
+    assert not (repo / ".legion").exists()
+
+
 @pytest.mark.integration
 def test_dead_guardian_registration_does_not_block_admission(unassigned_repo: Path, home: Path) -> None:
     repo = unassigned_repo

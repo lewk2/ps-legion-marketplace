@@ -76,10 +76,15 @@ def apply(
         say(notice)
     if changes.name == "update":
         return _apply_update(changes, yes, say, errors)
-    results = Results([])
     if not changes.steps:
         say("Nothing changed (dry run)." if changes.dry_run else changes.summary or "Nothing to do.")
-        return results
+        return Results([])
+    if not approve_plan(changes, yes=yes, say=say):
+        return Results([])
+    return apply_steps(changes, say=say, errors=errors)
+
+
+def approve_plan(changes: Plan, *, yes: bool, say: Say = click.echo) -> bool:
     say(f"{changes.name.capitalize()} plan:")
     if changes.source_label:
         say(f"  Source: {changes.source_label}")
@@ -88,8 +93,12 @@ def apply(
     if not (yes or changes.dry_run) and any(step.needs_yes for step in changes.steps) and not _approved():
         flag = "-Yes" if os.environ.get("LEGION_BOOTSTRAP_POWERSHELL") == "1" else "--yes"
         say(f"Nothing changed. Run again with {flag} to apply.")
-        return results
+        return False
+    return True
 
+
+def apply_steps(changes: Plan, *, say: Say = click.echo, errors: tuple[type[Exception], ...] = (OSError,)) -> Results:
+    results = Results([])
     results.applied = not changes.dry_run
     rows = [("Target", "Folder", "Result")]
     summary = changes.summary

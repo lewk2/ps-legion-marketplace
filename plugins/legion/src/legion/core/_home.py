@@ -199,10 +199,14 @@ def run_folder(home: Path) -> Path:
     return home / ".legion" / "run"
 
 
+class LinkedGuardiansLockError(ValueError):
+    pass
+
+
 def guardians_lock(home: Path) -> Path:
     lock = run_folder(home) / "guardians.lock"
     if not owner_path_safe(lock, home):
-        raise ValueError("guardians.lock is linked; use a real file and folder")
+        raise LinkedGuardiansLockError("guardians.lock is linked; use a real file and folder")
     return lock
 
 

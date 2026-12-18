@@ -800,8 +800,8 @@ def dismiss(context: click.Context, yes: bool) -> None:
     from legion.services.repository._repository import RepositoryError
 
     try:
-        context.exit(_dismiss.dismiss(Path.cwd(), yes))
-    except (RepositoryError, LeaseError, OSError) as error:
+        context.exit(_dismiss.dismiss(Path.cwd(), _home.legion_home(context.meta["session_home"]), yes))
+    except (RepositoryError, LeaseError, OSError, _home.LinkedGuardiansLockError) as error:
         click.echo(" ".join(str(error).split()), err=True)
         context.exit(1)
 

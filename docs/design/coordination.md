@@ -19,7 +19,7 @@ A tag is the number of microseconds since 1970 on the local clock, in lowercase 
 
 ## The repository guard
 
-One lock covers everything on this page. The repository guard lives in the Git directory (`overseer.lock.takeover`). Strategy reads and writes, log appends, `remember` and `dismiss` hold it for their short critical section, and interactive callers wait up to 5 seconds to acquire it, including for dispatch admission, collect and close. Background settlement waits up to 60 seconds. Dismiss and the turn-end hook attempt the guard without waiting. A timeout reports that the repository is busy. I/O failures report their own error. Admission holds the home dispatch lock while waiting for the repository guard and recording the start, so a busy repository can delay admissions for other repositories in the same home.
+The repository guard lives in the Git directory (`overseer.lock.takeover`). Strategy reads and writes, log appends, `remember` and `dismiss` hold it for their short critical section, and interactive callers wait up to 5 seconds to acquire it, including for dispatch admission, collect and close. Background settlement waits up to 60 seconds. Dismiss and the turn-end hook attempt the guard without waiting. A timeout reports that the repository is busy. I/O failures report their own error. Admission holds the home dispatch lock while waiting for the repository guard and recording the start, so a busy repository can delay admissions for other repositories in the same home.
 
 Account probes and waits stay outside the guard. Inside the guard, a call first checks that the repository is still orchestrated. The separate strategy lock goes. Known limit: a new file is checked absent immediately before its atomic replace, so an editor that creates the same name in the microseconds between that check and the replace can still lose its file. Legion detects hand edits made between its calls and commits only the files it checked. A save that lands in the very instant Legion writes that same file is not protected: it may be overwritten or carried into Legion's commit.
 
@@ -149,9 +149,9 @@ A backlog add by `claude-b` in between touches no file `codex-a` sent, so it cau
 ## Launch and dismiss
 
 - Several Guardians may be awake on one repository. The assigned Guardian (`.legion/guardian`) stays the default for a bare launch. An explicit launch of another Guardian is allowed without reassigning. Each Guardian has at most one live launch. Role checks stay. The owner's launch is never refused because another Guardian is awake.
-- Launch admission and both dismiss paths take the Guardian registration lock (`guardians.lock`). A dismiss holds it from the peer check until the files are removed, so no Guardian can register in between.
-- `dismiss` from a Guardian session is refused while another Guardian of the repository has a live registration.
-- `dismiss` from the owner's own shell keeps its confirmation. It signals the repository's awake Guardians to stop and waits up to 30 seconds, outside the guards. It then takes the registration lock and the repository guard and removes the Legion files. If a Guardian is still registered, it stops with "`<guardian>` did not stop; close that session and run dismiss again". It never needs a lease release or a repair.
+- Launch admission takes the Guardian registration lock (`guardians.lock`) and rechecks that the scaffold it saw before launch still exists before preparing the repository.
+- Dismiss refuses while another Guardian is awake in the repository and names it. Close that session and retry. The caller's own Guardian launch is exempt. The owner's own shell can dismiss when no Guardian is awake. Dismiss refuses member and task sessions. A launch marker requires a valid Guardian receipt for this repository.
+- Dismiss checks live registrations before prompting. After approval, it takes the registration lock, then the repository guard, and checks again before removing files. It holds both locks through removal.
 
 ## Rollout
 
@@ -161,4 +161,4 @@ A backlog add by `claude-b` in between touches no file `codex-a` sent, so it cau
 | Shared work | `task_key` and its refusal; per-Guardian handoff and inbox; informational dispatch and notes entries; `tags` **required** on every strategy write | A Guardian launch receipt for the repository, including for dispatch and manual settlement |
 | Lease removed | No lease file, take, release, liveness, force or conversation binding; several Guardians per repository; the dismiss rules above; pack refresh replaces lease take; status shows the newest tag and the awake Guardians | Strategy writes, `legion repair`, agent writes, brief, pack refresh, dispatch, collect, abandon, close and `remember` need a Guardian receipt for the repository (for collect and close, the run's repository). Generic launches and members are refused; members still list and show. Turn-end attention and the pack go to every Guardian launch whose receipt matches the repository. The unconnected Telegram pairing launch still finishes pairing first. Resume history is keyed by repository and Guardian. The first matching session hook event records the launch's thread for tools that declare thread evidence. |
 
-The owner's own shell commands are never refused because a Guardian is awake.
+The owner's own shell commands can run alongside awake Guardians, subject to the dismissal rule above.

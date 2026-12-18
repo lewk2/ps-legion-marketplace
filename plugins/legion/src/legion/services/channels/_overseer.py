@@ -95,6 +95,7 @@ class Launch(BaseModel):
     tool: str = ""
     assign: bool = False
     setup_project: bool = False
+    had_scaffold: bool = False
     profile: str | None = None
     saved: LastLaunch | None = None
     environment: dict[str, str] = Field(default_factory=dict)
@@ -558,17 +559,19 @@ def _choose_guardian(repo: Path, home: Path, guardian: str | None) -> tuple[str,
 
 
 @contextmanager
-def _claim_repository(repo: Path, home: Path, guardian: str, *, assign: bool, profile: str | None) -> Iterator[str]:
+def _claim_repository(repo: Path, home: Path, launch: Launch) -> Iterator[str]:
+    if launch.had_scaffold and not (repo / ".legion").exists():
+        raise OverseerError("this repository was dismissed during launch; run legion again")
     _repository.check_guardian_untracked(repo)
     assigned = _repository.read_guardian(repo, home)
-    guardian = _check_admission(repo, home, guardian, assigned, assign=assign, profile=profile)
+    guardian = _check_admission(repo, home, launch.guardian, assigned, assign=launch.assign, profile=launch.profile)
     # The caller checks the channel and prepares the project when needed before committing the claim.
     yield guardian
     if assigned is None:
         for line in _repository.write_guardian(repo, guardian):
             click.echo(line)
-    if profile is not None:
-        _home.create_guardian(home, guardian, profile)
+    if launch.profile is not None:
+        _home.create_guardian(home, guardian, launch.profile)
 
 
 def _pairing_descriptor(kind: str) -> tuple[ChannelDescriptor, ChannelState]:
@@ -674,6 +677,7 @@ def _announce_context_size(home: Path, context: GuardianLaunch, pairing: tuple[s
 
 def start_launch(repo: Path, launch: Launch, *, in_place: bool = False, pairing_command: str = "this again") -> int:
     _check_launch_vault(launch)
+    launch.had_scaffold = launch.had_scaffold or (repo / ".legion").exists()
     if WINDOWS and not in_place:
         # Terminal rejoins arguments without escaping embedded quotes. Carry the JSON as one word.
         serialized = launch.model_dump_json()
@@ -685,7 +689,7 @@ def start_launch(repo: Path, launch: Launch, *, in_place: bool = False, pairing_
         with FileLock(lock):
             clean_context_folders(home)
             needs_token = None
-            with _claim_repository(repo, home, launch.guardian, assign=launch.assign, profile=launch.profile) as guardian:
+            with _claim_repository(repo, home, launch) as guardian:
                 settings = _settings_io.load(home)
                 try:
                     agent = _channel.require_agent(settings, launch.account)
@@ -1002,6 +1006,7 @@ def run(
     if pair is not None:
         _pairing_state(settings, pair, pairing_kind, home)
         _check_pairing_account(settings, pairing_kind, account, tool)
+    had_scaffold = (repo / ".legion").exists()
     needs_setup = _project_needs_setup(repo)
     guardian, assign, profile, fast_start = _choose_guardian(repo, home, guardian)
     pairing_command = "this again"
@@ -1022,11 +1027,13 @@ def run(
         selected = _select(eligible, account, required, (), None, guardian)
         launch, _, _ = _launch(settings, selected, (), arguments, "", home, repo=repo, guardian=guardian, pairing=(pairing_kind, pair))
         launch.assign, launch.profile = assign, profile
+        launch.had_scaffold = had_scaffold
         return _start_pairing(repo, home, launch, needs_setup=needs_setup, pairing_command=pairing_command)
     if needs_setup and not interactive():
         raise OverseerError(SETUP_QUESTION)
     launch, resume = _select_launch(repo, home, settings, guardian, account, tool, channels, arguments, no_channel=no_channel, pick=pick)
     launch.assign, launch.profile = assign, profile
+    launch.had_scaffold = had_scaffold
     if needs_setup and not _confirm_repository_setup(retry=profile is not None):
         return 0
     launch.setup_project = needs_setup

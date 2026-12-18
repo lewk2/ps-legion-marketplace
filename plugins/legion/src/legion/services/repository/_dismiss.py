@@ -9,18 +9,23 @@ from collections.abc import Callable
 from pathlib import Path
 
 import click
+from filelock import FileLock
 
 from legion.core._apply import (
     Plan,
     Say,
     Step,
-    apply,
+    apply_steps,
+    approve_plan,
 )
 from legion.core._atomic_write import atomic_write_bytes
-from legion.core._run import run_command
+from legion.core._home import guardians_lock, repo_key
+from legion.core._launch_record import LAUNCH_ID
+from legion.core._run import is_member, run_command
+from legion.core._stop_event import awake_launches
 from legion.core._text import RULES_FILE_CHOICE, decode_text, encode_text
 from legion.services.repository._guard import guard
-from legion.services.repository._lease import other_holder
+from legion.services.repository._lease import require_guardian
 from legion.services.repository._repository import (
     EXCLUDE_LINE,
     SHARED_IGNORE_LINES,
@@ -136,7 +141,7 @@ def _step(line: str, target: str, path: Path, change: Callable[[], None], *, res
     return Step(line, target, path, run, stop_on_failure=True)
 
 
-def _steps(repo: Path, guard_path: Path) -> list[Step]:
+def _steps(repo: Path, guard_path: Path | None = None) -> list[Step]:
     steps: list[Step] = []
     edits = repository_edits(repo)
     ignore = repo / ".gitignore"
@@ -166,29 +171,53 @@ def _steps(repo: Path, guard_path: Path) -> list[Step]:
 
     def remove_legion() -> None:
         shutil.rmtree(legion, onexc=_force_remove)
-        try:
-            clear_dismissed_pending(guard_path)  # Only once the state is gone: a failed removal keeps the interrupted-write mark.
-        except StrategyError as error:
-            raise RepositoryError(str(error)) from None
+        if guard_path is not None:
+            try:
+                clear_dismissed_pending(guard_path)  # A failed removal keeps the interrupted-write mark.
+            except StrategyError as error:
+                raise RepositoryError(str(error)) from None
 
     steps.append(_step("Remove .legion/", "legion", legion, remove_legion))
     return steps
 
 
-def dismiss(repo: Path, yes: bool) -> int:
-    if os.environ.get("LEGION_ROLE", "").lower() == "member":
-        raise RepositoryError("a member session cannot dismiss the repository; ask the overseer")
-    repo = code_root(repo)
-    legion = repo / ".legion"
+def _still_orchestrated(legion: Path) -> bool:
     if not legion.exists() and not legion.is_symlink():
         click.echo("skip: legion in this repository (already dismissed)")
-        return 0
+        return False
     if legion.is_symlink() or legion.is_junction() or not legion.is_dir():
         raise RepositoryError(".legion is a link or not a folder; remove it by hand")
-    with guard(repo, timeout=0) as guard_path:
-        if holder := other_holder(repo):
-            raise RepositoryError(f"dismiss requires the overseer lease (found {holder})")
-        private = (legion / ".git").exists()
-        notice = "Warning: this repository's legion history in .legion/ is deleted with it." if private else "The file changes stay uncommitted for you to review."
-        changes = Plan("dismiss", _steps(repo, guard_path), [notice], summary="Dismissed: legion is released from this repository.")
-        return apply(changes, yes=yes, errors=(RepositoryError, OSError)).exit_code
+    return True
+
+
+def _require_no_peers(home: Path, key: str, caller: str) -> None:
+    peers = sorted({guardian for guardian, repository, launch in awake_launches(home) if repository == key and launch != caller})
+    if peers:
+        raise RepositoryError(f"close {', '.join(peers)} first, then run dismiss again")
+
+
+def dismiss(repo: Path, home: Path, yes: bool) -> int:
+    if is_member(os.environ):
+        raise RepositoryError("a member session cannot dismiss the repository; ask the overseer")
+    repo = code_root(repo)
+    caller = require_guardian(repo, home).lease.launch_id if LAUNCH_ID in os.environ else ""
+    legion = repo / ".legion"
+    if not _still_orchestrated(legion):
+        return 0
+
+    key = repo_key(repo)
+    _require_no_peers(home, key, caller)
+    if (legion / ".git").exists():
+        click.echo("Warning: this repository's legion history in .legion/ is deleted with it.")
+    else:
+        click.echo("The file changes stay uncommitted for you to review.")
+    changes = Plan("dismiss", _steps(repo), summary="Dismissed: legion is released from this repository.")
+    if not approve_plan(changes, yes=yes):
+        return 0
+
+    with FileLock(guardians_lock(home)), guard(repo, timeout=0) as guard_path:
+        _require_no_peers(home, key, caller)
+        if not _still_orchestrated(legion):
+            return 0
+        changes.steps = _steps(repo, guard_path)
+        return apply_steps(changes, errors=(RepositoryError, OSError)).exit_code
