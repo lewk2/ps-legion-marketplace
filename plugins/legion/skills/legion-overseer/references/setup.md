@@ -3,6 +3,7 @@
 Preserve unrelated orchestration files, including installed skills and plugins.
 
 ## Choose where notes live
+
 Offer these once for a fresh setup. Put Private first and recommend it:
 
 - **Private (default):** Orchestration notes, the handoffs and history stay on this PC in `.legion/`, with their own Git history. Nothing appears in the repo or on GitHub. To keep them on other machines, you can later push `.legion/` to a private repo.
@@ -11,12 +12,14 @@ Offer these once for a fresh setup. Put Private first and recommend it:
 For an existing or incomplete setup, follow [storage and ignores](layout.md#storage-and-ignores) for Git evidence and when to ask the owner again.
 
 ## Create or update
+
 1. Check the layout and gate with the owner: the mode above, which rules file is authoritative if unclear, and the one command that gates a task, if any. If no Design choice is agreed yet, ask once where the repository keeps its design, for example `DESIGN.md` or `docs/design/` (System Coherence). Offer missing Git tools through [tools.md](tools.md).
 2. Run the setup script once as below; it creates missing files and commits the setup.
 3. Re-read the result. Record the agreed Design path under [Repository choices](workflow-template.md#repository-choices) in `workflow.md`. In Shared mode, commit that edit to the code repository. Confirm every configured step resolves to an indexed script and `project.json` validated.
 4. If the owner wants project-specific tools for container members, guide them through [reviewing, approving and trying a named container environment](contained.md).
 
 ## Setup script
+
 For tool operations, read `skills/legion-<agent.tool>/SKILL.md` using the selected account's `agent.tool`; stop if it is missing.
 
 One run does the whole fresh setup, `--mode shared` for the other choice (Private is the default):
@@ -34,7 +37,9 @@ Each Guardian creates its own `<guardian>.md` from the [handoff template](handof
 For container members that need custom repository tools, follow the [container environment setup and qualification guide](contained.md).
 
 ## Dismiss orchestration
+
 Tell the owner the dismissal plan first, including that Private loses its local history unless `.legion/` was pushed. Use only `legion dismiss [--yes]` from inside the repository. It lists the changes under `Dismiss plan:` and asks `Apply? [y/N]` (closed input means no). It removes the legion orchestration section from the rules file even when setup did not write an edits record. It reverses external edits in `.legion/configuration/repository-edits.json` and lists unrecorded legion ignore lines left in `.gitignore` or the Git exclude file. Shared file changes stay uncommitted. It removes lane worktrees under `.legion/temp/` and then `.legion/`, and prints a results table followed by `Dismissed: legion is released from this repository.` Use a Guardian session for this repository or the owner's own shell. If dismiss names any awake Guardians, ask the owner to close those sessions before retrying. The calling Guardian can stay open. Without legion it prints `skip: legion in this repository (already dismissed)`.
 
 ## Update Legion
+
 Tell the owner “Save your work, close Legion, run `legion update` in a terminal, check its result, then run `legion` in your repository.”
