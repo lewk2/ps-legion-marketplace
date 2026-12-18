@@ -11,6 +11,7 @@
       "alpha"
     ]
   },
+  "roles": ["overseer", "member"],
   "overseerArgs": [
     "--interactive",
     "space value"

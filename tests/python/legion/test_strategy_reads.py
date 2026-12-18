@@ -18,6 +18,7 @@ from strategy_fixtures import (
     item,
     seed,
     write_json,
+    write_tasks,
 )
 
 
@@ -72,11 +73,20 @@ def test_list_and_show_keep_ids_order_and_depth(repo: Path, capsys: pytest.Captu
         "    ▶ task 2 Edit",
         "    ▶ task 2.1 Fix links",
         "    ⏸ task 3 Ship (waiting: CI)",
-        "  Review",
-        "  Polish",
+        "    Stage: Tasks",
+        "    Rethink (ahead)",
+        "    Simplify (ahead)",
+        "    Judge (ahead)",
+        "    Reflect (ahead)",
+        "    Close-out (ahead)",
+        "  Review (planned)",
+        "    task 1 Read it (planned)",
+        "  Polish (planned)",
         "not ordered",
-        "Side work [github#142]",
+        "Side work [github#142] (planned)",
+        "  Chores (planned)",
     ]
+    assert command(capsys, "goals", "list") == (0, out, "")
 
     code, out, _ = command(capsys, "goals", "show", "build", "--json")
     shown = json.loads(out)
@@ -115,6 +125,89 @@ def test_list_and_show_keep_ids_order_and_depth(repo: Path, capsys: pytest.Captu
     assert tree(repo) == before
 
 
+def test_list_shows_each_current_milestone(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    state = seed(repo)
+    write_json(state / f"goals/{SIDE}/goal.json", item(SIDE, "Side work", "active"))
+    write_json(state / f"goals/{SIDE}/milestones/{OTHER}/milestone.json", item(OTHER, "Chores", "active", goalId=SIDE, stage="Close-out"))
+    write_json(state / f"goals/{GOAL}/milestones/{REVIEW}/milestone.json", item(REVIEW, "Review", "waiting", goalId=GOAL, waitingOn="Feedback", stage="Rethink"))
+    write_json(state / f"goals/{GOAL}/milestones/{POLISH}/milestone.json", item(POLISH, "Polish", "paused", goalId=GOAL, stage="Judge"))
+
+    code, out, err = command(capsys, "goals", "list")
+    assert (code, err) == (0, "")
+    assert out.splitlines() == [
+        "goals",
+        "Multiple current milestones",
+        "▶ Build docs",
+        "  ▶ Publish guide",
+        "    ✓ task 1 Write intro",
+        "    ▶ task 2 Edit",
+        "    ▶ task 2.1 Fix links",
+        "    ⏸ task 3 Ship (waiting: CI)",
+        "    Stage not recorded",
+        "  ⏸ Review (waiting: Feedback)",
+        "    task 1 Read it (planned)",
+        "    Stage: Rethink",
+        "    Rethink (current)",
+        "    Simplify (ahead)",
+        "    Judge (ahead)",
+        "    Reflect (ahead)",
+        "    Close-out (ahead)",
+        "  Polish (paused)",
+        "    Stage: Judge",
+        "not ordered",
+        "▶ Side work",
+        "  ▶ Chores",
+        "    No tasks recorded",
+        "    Stage: Close-out",
+        "    Rethink (done)",
+        "    Simplify (done)",
+        "    Judge (done)",
+        "    Reflect (done)",
+        "    Close-out (current)",
+    ]
+
+
+def test_list_marks_the_next_planned_task_of_the_active_milestone(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    state = seed(repo)
+    docs = state / f"goals/{GOAL}/milestones/{DOCS}"
+    write_tasks(docs, GOAL, DOCS, [("3", "Launch", "done", None), ("4", "Trial", "planned", None), ("5", "Later", "planned", None)])
+    write_json(docs / "milestone.json", item(DOCS, "Publish guide", "active", goalId=GOAL, stage="Tasks"))
+
+    code, out, err = command(capsys, "goals", "list")
+    assert (code, err) == (0, "")
+    lines = out.splitlines()
+    assert lines[3:6] == ["    ✓ task 3 Launch", "    task 4 Trial (next)", "    task 5 Later (planned)"]
+    assert "    task 1 Read it (planned)" in lines
+    assert not any("(next)" in line for line in lines if "Read it" in line)
+
+
+def test_list_closing_progress_follows_the_current_pass(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    milestone = repo / f".legion/state/goals/{GOAL}/milestones/{DOCS}/milestone.json"
+    write_json(repo / f".legion/state/goals/{GOAL}/goal.json", item(GOAL, "Build docs", "active"))
+    write_json(repo / ".legion/state/goals/order.json", [GOAL])
+    for stage, (rethink, simplify, judge, reflect, close_out) in [
+        ("Simplify", ("done", "current", "ahead", "ahead", "ahead")),
+        ("Judge", ("done", "done", "current", "ahead", "ahead")),
+        ("Reflect", ("done", "done", "done", "current", "ahead")),
+        ("Rethink", ("current", "ahead", "ahead", "ahead", "ahead")),
+    ]:
+        write_json(milestone, item(DOCS, "Publish guide", "active", goalId=GOAL, stage=stage))
+        code, out, err = command(capsys, "goals", "list")
+        assert (code, err) == (0, "")
+        assert out.splitlines() == [
+            "goals",
+            "▶ Build docs",
+            "  ▶ Publish guide",
+            "    No tasks recorded",
+            f"    Stage: {stage}",
+            f"    Rethink ({rethink})",
+            f"    Simplify ({simplify})",
+            f"    Judge ({judge})",
+            f"    Reflect ({reflect})",
+            f"    Close-out ({close_out})",
+        ]
+
+
 @pytest.mark.parametrize("words", [("list",), ("show", GOAL)])
 def test_dropped_task_keeps_its_number_and_plan_order_in_text(repo: Path, capsys: pytest.CaptureFixture[str], words: tuple[str, ...]) -> None:
     state = seed(repo)
@@ -125,6 +218,19 @@ def test_dropped_task_keeps_its_number_and_plan_order_in_text(repo: Path, capsys
     assert code == 0
     tasks = [line.strip() for line in out.splitlines() if "task " in line]
     assert tasks[:2] == ["task 1 Write intro (dropped)", "▶ task 2 Edit"]
+
+
+def test_list_reports_a_damaged_task_without_claiming_emptiness(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    state = seed(repo)
+    milestone = state / f"goals/{GOAL}/milestones/{REVIEW}"
+    write_json(milestone / "milestone.json", item(REVIEW, "Review", "active", goalId=GOAL))
+    (milestone / "tasks/1.json").write_text("{bad", encoding="utf-8")
+
+    code, out, err = command(capsys, "goals", "list")
+
+    assert (code, err) == (0, "")
+    assert f"problems: goals/{GOAL}/milestones/{REVIEW}/tasks/1.json: Invalid JSON" in out
+    assert "No tasks recorded" not in out
 
 
 def test_empty_and_damaged_state_reports_problems(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:

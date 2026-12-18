@@ -29,8 +29,10 @@ from legion.core._home import (
     same_path,
 )
 from legion.core._process import process_started_at
+from legion.core._plugin import packaged_skills
 from legion.core._settings_io import load
 from legion.core._settings_models import Agent, ResolvedWorker, resolve_worker
+from legion.core._skill_limits import load_limits
 from legion.services.channels import _overseer
 from legion.services import limits as limit_service
 from legion.services.accounts._account_command import account_command
@@ -62,6 +64,11 @@ FIXTURES = REPO / "tests" / "fixtures" / "limits"
 SESSION_ID = "0a1b2c3d-4e5f-4a6b-8c7d-9e0f1a2b3c4d"
 CONFIG_ENVIRONMENT = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "copilot": "COPILOT_HOME"}
 FOUNDRY = {"kind": "foundry", "endpoint": "https://my-resource.cognitiveservices.azure.com", "default": "model-a", "deployments": [{"name": "model-a"}]}
+
+
+def limits_footer() -> str:
+    entries = [load_limits(tool, "ICON", "LABEL") for tool in packaged_skills()]
+    return " · ".join(f"{entry.ICON} {entry.LABEL}" for entry in entries)
 
 
 class Bench:
@@ -369,7 +376,7 @@ def test_cli_limits_displays_bars_for_the_selected_pools(bench: Bench, capsys: p
         "   ↳ shared by linux, third",
         "⚫ personal   —         —       ░░░░░ 0",
         "   ↳ paid: █████ 91",
-        "🟠 Claude · 🔵 Codex · ⚫ Copilot",
+        limits_footer(),
     ]
 
 
@@ -389,7 +396,7 @@ def test_cli_limits_displays_unknown_windows_and_running_members(bench: Bench, c
         "   ↳ worker unreachable",
         "⚫ a          ?         ?         ?",
         "   ↳ unreadable reply",
-        "🟠 Claude · 🔵 Codex · ⚫ Copilot",
+        limits_footer(),
     ]
 
 
@@ -403,7 +410,7 @@ def test_cli_limits_uses_the_first_current_reading_in_a_pool(bench: Bench, capsy
     assert capsys.readouterr().out.splitlines()[1:] == [
         "🔵 b        ███░░ 60    — ▶3",
         "   ↳ shared by a, c",
-        "🟠 Claude · 🔵 Codex · ⚫ Copilot",
+        limits_footer(),
     ]
 
 
@@ -431,7 +438,7 @@ def test_cli_limits_wraps_between_account_names(bench: Bench, capsys: pytest.Cap
         "              —       ████░ 80",
         "   ↳ shared by alpha-one, beta-two,",
         "     gamma-three",
-        "🟠 Claude · 🔵 Codex · ⚫ Copilot",
+        limits_footer(),
     ]
 
 
@@ -450,7 +457,7 @@ def test_cli_limits_shows_when_an_account_block_ends_in_local_time(bench: Bench,
     assert capsys.readouterr().out.splitlines()[1:] == [
         "🔵 a        ░░░░░ 0     —",
         f"   ↳ out until {reset.astimezone():%H:%M}",
-        "🟠 Claude · 🔵 Codex · ⚫ Copilot",
+        limits_footer(),
     ]
 
 
@@ -926,11 +933,12 @@ def test_explicit_claude_runs_only_the_selected_client_and_only_on_expiry(bench:
 
 
 @pytest.mark.integration
-def test_copilot_answers_after_more_than_five_seconds_of_shared_budget(bench: Bench) -> None:
-    write_settings(bench.home, ACCOUNTS)
+def test_copilot_answers_after_more_than_five_seconds_of_shared_budget(bench: Bench, copilot_pin_account: tuple[Agent, ResolvedWorker]) -> None:
+    agent, worker = copilot_pin_account
+    identity = ("github.com", "sample-user")
+    assert enroll_identity(bench.home, agent, worker, identity)
     quota = copilot_quota("weekly", budgetMetadata={"entitlement": 100, "remainingPercentage": 42})
     bench.metadata("copilot", copilot_replies([quota]))
-    agent = Agent.model_validate(ACCOUNTS[2])
     monotonic = time.monotonic
 
     def cold_probe(deadline: float) -> Measurement:
@@ -938,7 +946,7 @@ def test_copilot_answers_after_more_than_five_seconds_of_shared_budget(bench: Be
         bench.monkeypatch.setattr(time, "monotonic", lambda: monotonic() + 6)
         return probe(agent.tool, account_command(agent, bench.home), bench.home, deadline)
 
-    reading = check_account(bench.home, agent, guest_probe=cold_probe)
+    reading = check_account(bench.home, agent, guest_probe=cold_probe, guest_login=lambda _: identity, worker=worker)
     assert (reading.state, reading.rows[0].left) == ("current", "42%")
 
 
@@ -1564,7 +1572,7 @@ def test_self_hosted_codex_limits(bench: Bench, placement: str, capsys: pytest.C
         "------- ----  ------- ---- ------ ---- --------- ------",
         "codex-a codex 0       -    -      -    -         local · no limit",
     ]
-    assert bars_lines([reading]) == ["            5 hours   week      month", "🔵 a        local · no limit", "🟠 Claude · 🔵 Codex · ⚫ Copilot"]
+    assert bars_lines([reading]) == ["            5 hours   week      month", "🔵 a        local · no limit", limits_footer()]
     result = explicit_limits(bench, capsys, "codex-a")
     assert (result["state"], result["rows"][0]["status"], result["pool"], result["plan"]) == ("unlimited", "local · no limit", None, None)
     assert not bench.calls("codex")

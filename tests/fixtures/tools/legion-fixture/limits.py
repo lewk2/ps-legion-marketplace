@@ -7,7 +7,6 @@ from legion.core._limit_hit import Hit
 from legion.services.limits.limit_probes import LimitRow, Measurement
 from legion.services.limits.limit_probes._stdio import Stdio
 
-CONFIG_ENV = "SAMPLE_HOME"
 LABEL = TITLE = "Sample Studio"
 ICON = "🟩"
 BAR_WINDOWS = (("meter",), None, None)

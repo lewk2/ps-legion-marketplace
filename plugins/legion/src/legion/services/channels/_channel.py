@@ -15,6 +15,7 @@ from legion.core._home import (
     home_path,
     settings_path,
 )
+from legion.core._launch_record import read_registered_guardian_launch
 from legion.core._settings_models import (
     NAME_PATTERN,
     Agent,
@@ -100,10 +101,12 @@ def remove(home: Path, channel_id: str) -> str:
         kept = [channel for channel in settings.channels if channel.id != channel_id]
         if len(kept) == len(settings.channels):
             return f"skip: channel remove {channel_id} (already done)"
-        awake = dict(_stop_event.awake_guardians(home))
-        for channel in settings.channels:
-            if channel.id == channel_id and channel.guardian in awake:
-                raise ChannelError(f"Guardian {channel.guardian} is awake in {awake[channel.guardian]}; close that session first")
+        guardians = {channel.guardian for channel in settings.channels if channel.id == channel_id}
+        for guardian, key, launch_id in _stop_event.awake_launches(home):
+            if guardian in guardians:
+                receipt = read_registered_guardian_launch(home, launch_id, guardian, key)
+                where = f" in {receipt.repo}" if receipt else ""
+                raise ChannelError(f"Guardian {guardian} is awake{where}; close that session first")
         _settings_io.save_locked(home, settings.model_copy(update={"channels": kept}))
         return f"removed: channel {channel_id}"
 
@@ -112,20 +115,22 @@ def remove(home: Path, channel_id: str) -> str:
 def check(home: Path, kind: str, accounts: list[str]) -> list[str]:
     settings = _settings_io.load(home)
     descriptor = _descriptor(kind)
-    ready = descriptor.ready
     lines: list[str] = []
-    if ready is not None and ready.command:
-        lines.append(f"{ready.command:<10} {'found' if shutil.which(ready.command) else 'not found'}")
-    states = descriptor.state or {}
+    checked: set[str] = set()
+    states = descriptor.states
     state = None
     for account in accounts:
         agent = require_agent(settings, account)
         if state is None:
             state = states.get(agent.tool)
-        if agent.tool not in descriptor.launch:
-            lines.append(f"{account:<10} not supported ({kind} supports: {', '.join(descriptor.launch)})")
+        ref = descriptor.tools.get(agent.tool)
+        if ref is None:
+            lines.append(f"{account:<10} not supported ({kind} supports: {', '.join(descriptor.tools)})")
             continue
-        folder = ready.plugin_folder.get(agent.tool) if ready is not None else None
+        if ref.command and ref.command not in checked:
+            checked.add(ref.command)
+            lines.append(f"{ref.command:<10} {'found' if shutil.which(ref.command) else 'not found'}")
+        folder = ref.plugin_folder
         if not folder:
             lines.append(f"{account:<10} {kind} plugin not needed")
             continue

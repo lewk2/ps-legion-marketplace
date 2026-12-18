@@ -11,6 +11,8 @@ from typing import (
     Optional,
 )
 
+TOOLS = {"status", "takeover_brief", "remember", "limits", "goals", "backlog", "goals_write", "backlog_write", "activity", "dispatch", "dispatch_close", "progress"}
+
 
 # A protocol-speaking fake host. Readiness is initialize + tools/list, never a fixed sleep.
 class Connection:
@@ -49,7 +51,7 @@ class Connection:
         self.send("notifications/initialized")
         self.send("tools/list", request=2)
         tools = self.receive(2)["result"]["tools"]
-        assert {tool["name"] for tool in tools} == {"status", "takeover_brief", "remember", "limits", "goals", "backlog", "goals_write", "backlog_write", "dispatch", "dispatch_close", "progress"}
+        assert {tool["name"] for tool in tools} == TOOLS
 
     def eof(self) -> None:
         assert self.process.stdin is not None

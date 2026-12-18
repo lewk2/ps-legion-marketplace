@@ -22,7 +22,7 @@ from fake_cli import (
     PLUGIN,
     plugin_root,
 )
-from lease_fakes import write_lease
+from lease_fakes import authorize
 from mcp_protocol_fake import Connection
 from ssh_fake import (
     SYSTEM,
@@ -34,7 +34,6 @@ from ssh_fake import (
 
 from legion.cli import main
 from legion.core import _home, _plugin, _stop_event
-from legion.core._launch_record import LAUNCH_ID
 from legion.core._pack import build_member_pack
 from legion.services.dispatch import (
     DispatchError,
@@ -286,9 +285,7 @@ def bench(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPa
     output = home / "wt/.legion/temp"
     output.mkdir(parents=True)
     (output / "brief.md").write_text("brief contents + ", encoding="utf-8")
-    write_lease(home / "repo", launchId=HOST_LAUNCH, session=SESSION)
-    monkeypatch.setenv(LAUNCH_ID, HOST_LAUNCH)
-    monkeypatch.setenv("CODEX_THREAD_ID", SESSION)
+    authorize(repo, monkeypatch, "c")
     monkeypatch.delenv("LEGION_ROLE", raising=False)
     monkeypatch.delenv("LEGION_TASK", raising=False)
 

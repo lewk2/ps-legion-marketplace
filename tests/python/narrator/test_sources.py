@@ -161,7 +161,9 @@ def test_reads_current_committed_handoff(tmp_path: Path, sources: ModuleType, pr
     state = tmp_path / ".legion/state"
     state.mkdir(parents=True)
     owner = state.parent if private else tmp_path
-    path = state / "handoff.md"
+    path = state / "handoff/guardian-a.md"
+    path.parent.mkdir()
+    (path.parent / "guardian-b.md").write_text("## State\nActivity: Planning.\n", encoding="utf-8")
     executable = shutil.which("git")
     assert executable is not None
 
@@ -179,9 +181,10 @@ def test_reads_current_committed_handoff(tmp_path: Path, sources: ModuleType, pr
     git("add", ".")
     git("-c", "user.email=test@example.invalid", "-c", "user.name=Fixture", "commit", "-qm", "Current state")
     path.write_text("## State\nActivity: Pending edit.\n", encoding="utf-8")
-    cursor, handoff = sources.read_handoff(tmp_path, None)
+    cursor, handoff = sources.read_handoff(tmp_path, "guardian-a", None)
     assert dict(handoff) == {"activity": "Reviewing.  Awaiting checks.", "nextAction": "Read the result.\nKeep going.", "openDecision": "Publish?", "pr": "7"}
-    assert sources.read_handoff(tmp_path, cursor) is None
+    assert sources.read_handoff(tmp_path, "guardian-a", cursor) is None
+    assert sources.read_handoff(tmp_path, "guardian-b", None) == (cursor, [("activity", "Planning.")])
 
 
 @pytest.mark.parametrize(

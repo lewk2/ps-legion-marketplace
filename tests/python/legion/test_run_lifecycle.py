@@ -1,22 +1,31 @@
 # One run lifecycle: the same cases run over Standard, Contained (Docker fake) and SSH (fake worker).
 # The placement-specific boundaries stay in test_dispatch, test_contained, test_remote_dispatch and test_exchange.
 
+import errno
 import json
 import os
 import shutil
 import sqlite3
-from contextlib import suppress
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass
 from pathlib import Path
+from time import monotonic, sleep
 from typing import Any, Literal
 
 import psutil
 import pytest
 from click.testing import CliRunner
 from container_fakes import Containers
+from filelock import FileLock
 from test_contained import CONTAINED_WAIT, configure_guest
 from test_contained import containers as containers_fixture
-from test_dispatch import DispatchBench, git
+from test_dispatch import (
+    DispatchBench,
+    admit_without_running,
+    finish_for_resume,
+    git,
+)
 from test_dispatch import dispatch as dispatch_fixture
 from test_remote_dispatch import ACCOUNT, Bench
 from test_remote_dispatch import bench as ssh_bench_fixture
@@ -30,10 +39,11 @@ from legion.services.dispatch import (
     _journal,
     close_dispatch,
     collect,
+    run_dispatch,
     start,
 )
 from legion.services.dispatch._exchange import CollectError
-from legion.services.repository import _lease
+from legion.services.repository import _guard
 from legion.services.status import dispatch_status
 from waiting import WaitTimeoutError, eventually
 
@@ -59,6 +69,7 @@ class Placement:
     name: str
     home: Path
     worktree: Path
+    launcher_pid: int | None = None
 
     @property
     def temp(self) -> Path:
@@ -145,7 +156,14 @@ class Placement:
         close_result, limits = close_dispatch(self.home, ID).splitlines()
         assert close_result == f"closed: dispatch {ID}"
         assert limits.strip()
-        # The target and outputs are free in practice: after the owner clears the old results, another public dispatch on them is admitted, stages and ends on its own.
+        if os.name == "nt":
+            # Settlement precedes the runner's last log write. The Python launcher can also hold the inherited log handle.
+            for pid in {self.launcher_pid, row["runner_pid"]}:
+                if pid is not None:
+                    with suppress(psutil.NoSuchProcess):
+                        if (process := psutil.Process(pid)).create_time() <= row["ended_at"]:
+                            process.wait(timeout=20)
+        # The runner and launcher have released their Windows log handles. Clear the old outputs and verify a new dispatch can use the same paths.
         for output in self.temp.glob(f"{ID}.md*"):
             output.unlink()
         self.admit(mode, id=NEXT)
@@ -173,7 +191,7 @@ class Standard(Placement):
             if wanted:
                 (self.temp / flag).touch()
         options = {"commit": self.detach()} if mode == "review" else {}
-        self.bench.admit(id, mode=mode, report=str(self.report), **options)
+        self.launcher_pid = self.bench.admit(id, mode=mode, report=str(self.report), **options).runner_pid
 
     def member_running(self) -> None:
         self.bench.wait_for_start()
@@ -197,7 +215,7 @@ class Contained(Placement):
             if wanted:
                 (self.fakes.state / flag).touch()
         options = {"commit": self.detach()} if mode == "review" else {}
-        self.bench.admit(id, mode=mode, account="claude-g", report=str(self.report), **options)
+        self.launcher_pid = self.bench.admit(id, mode=mode, account="claude-g", report=str(self.report), **options).runner_pid
 
     def member_running(self) -> None:
         self.bench.wait_for_file(self.fakes.state / "member-entered")
@@ -237,7 +255,7 @@ class Ssh(Placement):
             worktree=self.worktree,
             attachments=[attachment],
         )
-        start(self.home, request)
+        self.launcher_pid = start(self.home, request).runner_pid
 
     def member_running(self) -> None:
         self.bench.wait_for(self.run_folder() / "progress.log", "member output")
@@ -354,18 +372,25 @@ def test_a_late_collect_settles_the_run_like_the_runner_would(placement: Placeme
     placement.release()
     if placement.name == "standard":
         run_folder = placement.run_folder()
+        progress = run_folder / "progress.log"
         remove = shutil.rmtree
 
         def refuse_discard(path: Path, *args: Any, **kwargs: Any) -> None:
             if path == run_folder:
-                raise OSError("fixture could not discard the run")
+                raise PermissionError(errno.EACCES, "fixture could not discard the run", progress)
             remove(path, *args, **kwargs)
 
-        with monkeypatch.context() as patch:
-            patch.setattr(shutil, "rmtree", refuse_discard)
-            with pytest.raises(CollectError, match="fixture could not discard the run"):
+        with ExitStack() as stack:
+            if os.name == "nt":
+                stack.enter_context(progress.open("rb"))
+            else:
+                patch = stack.enter_context(monkeypatch.context())
+                patch.setattr(shutil, "rmtree", refuse_discard)
+            with pytest.raises(CollectError) as refused:
                 placement.collect_when_sealed()
-        assert _journal.worktree_conflict(placement.home, row["worktree_key"]) == (ID, "cleanup")
+            assert str(progress) in str(refused.value)
+            assert placement.row()["state"] == "done"
+            assert _journal.worktree_conflict(placement.home, row["worktree_key"]) == (ID, "cleanup")
         assert placement.collect() == f"skip: dispatch {ID} (already collected)"
     else:
         assert placement.collect_when_sealed() == f"collected: dispatch {ID}"
@@ -401,10 +426,65 @@ def test_a_build_stopped_after_its_commit_keeps_the_commit_in_a_bundle(dispatch:
     assert git(placement.worktree, "log", "-1", "--format=%s", "FETCH_HEAD") == "member result"
 
 
+def test_runner_settles_a_sealed_run_after_the_interactive_guard_wait(dispatch: DispatchBench) -> None:
+    placement = Standard(dispatch)
+    for flag in ("commit", "report", "hold"):
+        (placement.temp / flag).touch()
+    admit_without_running(dispatch, ID, mode="build", report=str(placement.report))
+    with ThreadPoolExecutor() as executor:
+        runner = executor.submit(run_dispatch, placement.home, ID)
+        try:
+            placement.member_running()
+            run_folder = placement.run_folder()
+            with _guard.guard(dispatch.repo):
+                placement.release()
+                eventually(placement.sealed, "dispatch to seal its result")
+                sleep(7)  # wait-ok: keep the real guard held past the interactive deadline
+                assert placement.row()["state"] == "running"
+        finally:
+            placement.release()
+        assert runner.result(timeout=30) == 0
+    assert placement.row()["state"] == "done"
+    assert placement.imported()
+    assert not run_folder.exists()
+
+
+@pytest.mark.parametrize("release", [True, False], ids=["released", "busy"])
+def test_close_waits_for_the_repository_guard(dispatch: DispatchBench, release: bool) -> None:
+    finish_for_resume(dispatch, cleanup=False)
+    if release:
+        with ThreadPoolExecutor() as executor:
+            with _guard.guard(dispatch.repo):
+                closed = executor.submit(close_dispatch, dispatch.home, "run-1")
+                with pytest.raises(TimeoutError):  # wait-ok: close must wait while the guard is held
+                    closed.result(timeout=0.5)
+                assert not closed.done()
+            assert closed.result(timeout=30).startswith("closed: dispatch run-1")
+    else:
+        with _guard.guard(dispatch.repo):
+            started = monotonic()
+            result = CliRunner().invoke(main, ["--home", str(dispatch.home), "dispatch-close", "run-1"])
+            assert result.exit_code == 1
+            assert "repository is busy in another session; try again" in result.output
+            assert monotonic() - started >= 5
+
+
+def test_close_reports_repository_guard_io_failure(dispatch: DispatchBench, monkeypatch: pytest.MonkeyPatch) -> None:
+    finish_for_resume(dispatch, cleanup=False)
+
+    def denied(lock: FileLock) -> None:
+        raise PermissionError(errno.EACCES, "fixture cannot open the repository guard", lock.lock_file)
+
+    monkeypatch.setattr(FileLock, "acquire", denied)
+    result = CliRunner().invoke(main, ["--home", str(dispatch.home), "dispatch-close", "run-1"])
+    assert result.exit_code == 1
+    assert "fixture cannot open the repository guard" in result.output
+
+
 def test_a_stop_racing_a_successful_seal_wins(placement: Placement) -> None:
     held_build(placement)
     repo = _home.resolve_directory(Path(json.loads(placement.row()["request"])["repo"]))
-    with _lease.guard(repo, timeout=30):
+    with _guard.guard(repo, timeout=30):
         placement.release()
         eventually(placement.sealed, "dispatch to seal before requesting stop")
         _stop_event.raise_stop(placement.home)

@@ -14,10 +14,12 @@ from legion.core._plugin import (
     UPDATE_PLUGIN,
     PackagedToolsError,
     packaged_skills,
+    read_channel_tool,
     skill_file,
 )
 from legion.core._settings_models import (
     ChannelDescriptor,
+    ChannelTool,
     PersonalisationSettings,
     Placement,
     ProjectSettings,
@@ -58,11 +60,25 @@ def _describe(problem: ErrorDetails) -> str:
     return f"{where}: {problem['msg']}" if where else problem["msg"]
 
 
+def read_channel(path: Path) -> ChannelDescriptor:
+    channel = ChannelDescriptor.model_validate_json(path.read_text(encoding="utf-8"))
+    for file in sorted((path.parent / "references/tools").glob("*.md")):
+        ref = ChannelTool.model_validate_json(read_channel_tool(file))
+        if ref.pairing and (channel.pairing_tool or not (ref.state or channel.state)):
+            raise ValueError("pairing requires one tool with channel state")
+        if ref.bridge and channel.id != "telegram":
+            raise ValueError("bridge is only supported for Telegram")
+        if ref.bridge and not ref.receiver_pid_file:
+            raise ValueError("a bridge requires a receiver PID file")
+        channel.tools[file.stem] = ref
+    return channel
+
+
 def load_descriptors[Descriptor: BaseModel](model: type[Descriptor], file_name: str) -> list[Descriptor]:
     if file_name == "tool.json":
         return [model.model_validate(load_tool_descriptor(tool_id)) for tool_id in packaged_skills(PLUGIN_ROOT)]
     paths = sorted((PLUGIN_ROOT / "skills").glob(f"legion-*/{file_name}"))
-    return [model.model_validate_json(path.read_text(encoding="utf-8")) for path in paths]
+    return [model.model_validate(read_channel(path)) for path in paths]
 
 
 def load_tool_descriptor(tool_id: str) -> ToolDescriptor | None:
@@ -86,6 +102,7 @@ def identity_controls(*, grants: bool = False, account_probe: bool = False) -> t
             names.update(policy.reserved, policy.clear_on_launch)
             if grants:
                 names.update(policy.probe_defaults, policy.guest_defaults, (policy.config_variable,) if policy.config_variable else ())
+                prefixes.extend(policy.grant_prefixes)
             if account_probe:
                 prefixes.extend(policy.prefixes)
     return names, tuple(prefixes)

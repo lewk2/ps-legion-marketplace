@@ -6,6 +6,7 @@
   "signinArgs": ["connect"],
   "loginFiles": {"ready": "connected"},
   "foundry": {"deploymentPrefix": "sample/", "aliases": ["studio"]},
+  "roles": ["overseer", "member"],
   "overseerArgs": ["studio"],
   "versionBanner": "^Sample Studio {version}\\r?\\n?$",
   "identityEnvironment": {"prefixes": ["SAMPLE_LOGIN_"], "configVariable": "SAMPLE_LOGIN_DIR", "directory": "sample-login"},
@@ -27,6 +28,8 @@
   },
   "hooks": {
     "hint": "Set up the Sample Studio startup hook.",
+    "rulesFile": "STUDIO.md",
+    "importPrefix": "!include ",
     "threadEnv": "SAMPLE_ROOM",
     "threadMeta": "roomKey",
     "turnEnd": ["hook_event_name", "workspaceOpened", "room"]

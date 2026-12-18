@@ -1,6 +1,6 @@
 # Offline voice setup
 
-`<home>` is the Legion home: your user folder, or `LEGION_HOME` when it is set. Create `<home>/.legion/temp/voice` for the local scripts, generated audio, packages and models. The shell settings below keep uv's cache in `uv-cache/` and any Python uv manages for voice in `python/`. Whisper weights go in `models/` (the script's `download_root`); `hf/` is only the Hugging Face cache.
+Check the shared voice folder at `<home>/.legion/temp/voice`. `<home>` is the Legion home: your user folder, or `LEGION_HOME` when it is set. Use that folder for the local scripts, generated audio, packages and models. The shell settings below keep uv's cache in `uv-cache/` and any Python uv manages for voice in `python/`. Whisper weights go in `models/` (the script's `download_root`); `hf/` is only the Hugging Face cache.
 
 ## Prerequisites
 
@@ -18,7 +18,7 @@ The scripts use Python 3.12 or newer. If there is no compatible Python, include 
 
 ## Voice shell
 
-Use these settings in the shell that runs the scripts. Save only the scripts needed for [hearing](hearing.md) or [speaking](speaking.md) in the voice folder.
+Create the voice folder if needed after approval. Use these settings in the shell that runs the scripts. Save only the scripts needed for [hearing](hearing.md) or [speaking](speaking.md) in the voice folder.
 
 **POSIX shell**
 

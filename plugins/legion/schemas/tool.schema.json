@@ -165,6 +165,14 @@
         "hint": {
           "type": "string"
         },
+        "rulesFile": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*\\.md$",
+          "type": "string"
+        },
+        "importPrefix": {
+          "minLength": 1,
+          "type": "string"
+        },
         "threadEnv": {
           "pattern": "^[A-Z_][A-Z0-9_]*$",
           "type": "string"
@@ -172,6 +180,16 @@
         "threadMeta": {
           "minLength": 1,
           "type": "string"
+        },
+        "threadEvidence": {
+          "description": "Launch thread for resume and inbox nudges (event field, matching value, and ID field).",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
         },
         "turnEnd": {
           "description": "Event field, matching value, and optional conversation field.",
@@ -216,6 +234,13 @@
           "type": "string"
         },
         "reserved": {
+          "items": {
+            "pattern": "^[A-Z_][A-Z0-9_]*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "grantPrefixes": {
           "items": {
             "pattern": "^[A-Z_][A-Z0-9_]*$",
             "type": "string"
@@ -698,7 +723,26 @@
         }
       ]
     },
+    "roles": {
+      "description": "Roles the tool supports. The overseer role also needs overseerArgs.",
+      "items": {
+        "enum": [
+          "overseer",
+          "member"
+        ],
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array",
+      "uniqueItems": true
+    },
     "overseerArgs": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "inboxQueueArgs": {
       "items": {
         "type": "string"
       },
@@ -763,7 +807,7 @@
     "signinArgs",
     "loginFiles",
     "foundry",
-    "overseerArgs",
+    "roles",
     "plugin",
     "hooks",
     "install"

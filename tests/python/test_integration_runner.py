@@ -12,6 +12,8 @@ from unittest.mock import Mock, call
 import pytest
 from waiting import eventually
 
+from legion.core._process import process_started_at
+
 
 RUNNER = Path(__file__).resolve().parents[1] / "integration" / "run.py"
 SPEC = importlib.util.spec_from_file_location("integration_runner", RUNNER)
@@ -753,7 +755,7 @@ def test_private_repeat_needs_exact_skip(tmp_path: Path) -> None:
     instance = make_runner(tmp_path)
     repo = instance.work / "repo-a"
     repo.mkdir()
-    for name in ("configuration/project.json", "configuration/workflow.md", "scripts/index.md", "scripts/check-task.ps1", "state/handoff.md"):
+    for name in ("configuration/project.json", "configuration/workflow.md", "scripts/index.md", "scripts/check-task.ps1", "state/handoff/.gitkeep"):
         path = repo / ".legion" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
@@ -885,17 +887,6 @@ def test_codex_probe_fails_on_unreadable_output(tmp_path: Path) -> None:
         probe(tmp_path, "print('not json', flush=True); import time; time.sleep(60)", 30)
 
 
-def pid_exists(pid: int) -> bool:
-    if os.name == "nt":
-        listing = subprocess.run([shutil.which("tasklist") or "tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True, check=False).stdout
-        return str(pid) in listing
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
-
-
 @pytest.mark.integration
 def test_codex_probe_stops_at_one_deadline_and_ends_the_process_tree(tmp_path: Path) -> None:
     # The fake ignores closed stdin and keeps a child alive, like an npm shim around a native server.
@@ -913,7 +904,7 @@ time.sleep(120)
         probe(tmp_path, script, 2)
     assert time.monotonic() - start < 40
     child_pid = int(pid_file.read_text(encoding="utf-8"))
-    eventually(lambda: not pid_exists(child_pid), f"probe child {child_pid} to exit", timeout=5)
+    eventually(lambda: process_started_at(child_pid) is None, f"probe child {child_pid} to exit", timeout=5)
 
 
 @pytest.mark.integration

@@ -2,9 +2,9 @@
 
 When `codex` is missing, run `legion tool install --tool codex` to inspect status and the install method. Show commands when requested or when the owner needs to run them. Ask whether to install Codex CLI. After an explicit yes, run the same command with `--yes`. Legion checks for an existing CLI first. If the owner declines, stop the account flow for this session.
 
-If installation reports a new terminal is needed for PATH, ask the owner to open one and recheck status. Then repeat the setup step in [accounts.md](accounts.md): setup installs legion before login, and the owner logs in themselves when its table says `log in`. Never read credentials or tokens.
+If installation reports a new terminal is needed for PATH, ask the owner to open one and recheck status. If an account setup is waiting, return to [legion-personalisation](../../legion-personalisation/SKILL.md) to finish it before the owner logs in. Never read credentials or tokens.
 
-If winget is unavailable or fails, follow the [method choice](../../legion-overseer/references/tools.md).
+If winget is unavailable or fails, use [legion-personalisation](../../legion-personalisation/SKILL.md) for choosing, previewing and approving a Windows CLI retry.
 
 Codex CLI supports local and container accounts and SSH accounts on Windows, Linux and macOS.
 

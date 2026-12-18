@@ -10,6 +10,7 @@ from filelock import FileLock
 from cli_runner import run
 from lease_fakes import register_launch, write_lease
 from legion.core._lease_record import lease_path
+from legion.services.repository import _guard
 
 
 def racer(repo: str, account: str, start: Barrier, results: "multiprocessing.Queue[int]") -> None:
@@ -43,7 +44,7 @@ def test_release_retries_while_another_session_holds_the_guard(tmp_path: Path, c
     path = write_lease(tmp_path)
     with FileLock(f"{path}.takeover", timeout=0):
         assert run(["lease", "release", "--repo", str(tmp_path)]) == 1
-    assert "change in progress" in capsys.readouterr().err
+    assert "repository is busy in another session; try again" in capsys.readouterr().err
     assert json.loads(path.read_text(encoding="utf-8"))["account"] == "owner"
 
 
@@ -98,3 +99,16 @@ def test_member_cannot_take_using_a_guardian_receipt(tmp_path: Path, monkeypatch
     assert run(["lease", "take", "--repo", str(tmp_path)]) == 1
     assert capsys.readouterr().err == "open this repository with legion\n"
     assert not lease_path(tmp_path).exists()
+
+
+def test_gitdir_file_without_commondir_counts_as_main(tmp_path: Path) -> None:
+    git_dir = tmp_path / "modules" / "inner"
+    git_dir.mkdir(parents=True)
+    checkout = tmp_path / "checkout"
+    checkout.mkdir()
+    (checkout / ".git").write_text(f"gitdir: {git_dir}\n", encoding="utf-8")
+    assert not _guard.linked_worktree(checkout)
+
+    (git_dir / "commondir").write_text("../..\n", encoding="utf-8")
+    assert _guard.linked_worktree(checkout)
+    assert not _guard.linked_worktree(tmp_path)

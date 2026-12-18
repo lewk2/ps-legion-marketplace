@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 from click.testing import CliRunner
 
+from legion.core._plugin import packaged_skills
 from legion.core._settings_models import ToolsCatalog
 
 REPO = Path(__file__).resolve().parents[3]
@@ -37,6 +38,10 @@ def plugin(tmp_path: Path) -> Path:
         skill.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(descriptor, skill / descriptor.name)
         shutil.copyfile(descriptor.parent / "SKILL.md", skill / "SKILL.md")
+        if descriptor.name == "channel.json":
+            shutil.copytree(descriptor.parent / "references/tools", skill / "references/tools")
+        if (descriptor.parent / "hooks").is_dir():
+            shutil.copytree(descriptor.parent / "hooks", skill / "hooks")
     shutil.copytree(PLUGIN / "schemas", root / "schemas")
     shutil.copyfile(PLUGIN / "helpers.json", root / "helpers.json")
     for name in ("install.sh", "install.ps1"):
@@ -86,7 +91,10 @@ def test_command_checks_writes_and_skips(generator: ModuleType, plugin: Path, mo
     scripts = plugin.parents[1] / "tools" / "README.md"
     assert scripts.read_bytes() == (REPO / "tools" / "README.md").read_bytes()
     assert "| [flaky.py](flaky.py) |" in scripts.read_text(encoding="utf-8")
-    outputs = [index, scripts, *bootstraps]
+    hooks = [plugin / "hooks" / name for name in ("hooks.json", "copilot-hooks.json")]
+    for hook in hooks:
+        assert hook.read_bytes() == (PLUGIN / "hooks" / hook.name).read_bytes()
+    outputs = [index, scripts, *bootstraps, *hooks]
     original = [path.stat().st_mtime_ns for path in outputs]
     skip = runner.invoke(generator.main)
     assert skip.exit_code == 0
@@ -94,6 +102,15 @@ def test_command_checks_writes_and_skips(generator: ModuleType, plugin: Path, mo
     assert "updated: bootstrap copy" not in skip.output
     assert runner.invoke(generator.main, ["--check"]).exit_code == 0
     assert [path.stat().st_mtime_ns for path in outputs] == original
+
+    stale_hook = plugin / "hooks/removed-tool.json"
+    stale_hook.write_bytes(b"{}")
+    check = runner.invoke(generator.main, ["--check"])
+    assert check.exit_code == 1
+    assert "hook removed-tool.json is missing or out of date" in check.output
+    assert stale_hook.read_bytes() == b"{}"
+    assert runner.invoke(generator.main).exit_code == 0
+    assert not stale_hook.exists()
 
     scripts.unlink()
     check = runner.invoke(generator.main, ["--check"])
@@ -124,6 +141,56 @@ def test_command_checks_writes_and_skips(generator: ModuleType, plugin: Path, mo
     assert index.read_bytes() == expected + b"\n"
     assert runner.invoke(generator.main).exit_code == 0
     assert index.read_bytes() == expected
+
+
+@pytest.mark.parametrize("name", ["hooks.json", "Invalid Name.json"])
+def test_invalid_hook_outputs_are_refused(generator: ModuleType, plugin: Path, monkeypatch: pytest.MonkeyPatch, name: str) -> None:
+    monkeypatch.setattr(generator, "PLUGIN_ROOT", plugin)
+    hooks = plugin / "skills/legion-codex/hooks"
+    hooks.mkdir()
+    (hooks / name).write_text("{}", encoding="utf-8")
+    result = CliRunner().invoke(generator.main)
+    assert result.exit_code == 1
+    assert name in result.output
+    assert not (plugin / "hooks").exists()
+
+
+@pytest.mark.parametrize(
+    ("reference", "root_env"),
+    [
+        ("${OTHER_ROOT}/hooks/session_start.py", "CLAUDE_PLUGIN_ROOT"),
+        (r"$env:OTHER_ROOT\hooks\session_start.py", "CLAUDE_PLUGIN_ROOT"),
+        ("$OTHER_ROOT/hooks/session_start.py", None),
+    ],
+)
+def test_generation_refuses_a_hook_root_that_differs_from_the_descriptor(generator: ModuleType, plugin: Path, monkeypatch: pytest.MonkeyPatch, reference: str, root_env: str | None) -> None:
+    monkeypatch.setattr(generator, "PLUGIN_ROOT", plugin)
+    skill = plugin / "skills/legion-claude"
+    if root_env is None:
+        descriptor = skill / "tool.json"
+        data = json.loads(descriptor.read_bytes())
+        del data["plugin"]["rootEnv"]
+        descriptor.write_text(json.dumps(data), encoding="utf-8")
+    template = skill / "hooks/hooks.json"
+    edit_json(template, "hooks", {"SessionStart": [{"command": f'uv run "{reference}"'}]})
+
+    runner = CliRunner()
+    for args in ([], ["--check"]):
+        result = runner.invoke(generator.main, args)
+        assert result.exit_code == 1
+        assert f"hooks.json uses OTHER_ROOT as the plugin root. Make it match plugin.rootEnv in tool.json ({root_env or 'unset'})." in result.output
+    assert not (plugin / "hooks").exists()
+    assert not (plugin / "tools.json").exists()
+
+
+def test_generation_refuses_a_directory_at_a_hook_output(generator: ModuleType, plugin: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(generator, "PLUGIN_ROOT", plugin)
+    output = plugin / "hooks/hooks.json"
+    output.mkdir(parents=True)
+    result = CliRunner().invoke(generator.main)
+    assert result.exit_code == 1
+    assert "invalid path in hook outputs" in result.output
+    assert list(output.parent.iterdir()) == [output]
 
 
 @pytest.mark.parametrize(
@@ -161,8 +228,8 @@ def test_fourth_tool_projects_literal_arguments(generator: ModuleType, plugin: P
     shutil.copytree(channel, skills / channel.name)
     content = generator.render_tools_index(skills)
     catalog = ToolsCatalog.model_validate_json(content)
-    assert [tool.id for tool in catalog.tools] == ["aaa", "claude", "codex", "copilot"]
-    tool = catalog.tools[0]
+    assert [tool.id for tool in catalog.tools] == sorted([*packaged_skills(PLUGIN), "aaa"])
+    tool = next(tool for tool in catalog.tools if tool.id == "aaa")
     assert tool.command == "fourth-cli"
     assert tool.hooks.hint == ""
     projected = tool.plugin.model_dump(by_alias=True)
@@ -199,6 +266,36 @@ def test_rejects_invalid_tool(generator: ModuleType, plugin: Path, field: str, v
     edit_json(plugin / "skills" / "legion-codex" / "tool.json", field, value)
     with pytest.raises(ValueError, match=re.escape(message)):
         generator.render_tools_index(plugin / "skills")
+
+
+@pytest.mark.parametrize(
+    ("roles", "overseer_args", "message"),
+    [
+        (["overseer"], [], None),
+        (["member"], None, None),
+        (["member"], ["--flag"], None),
+        (["overseer", "member"], ["--flag"], None),
+        (None, [], "roles"),
+        ([], [], "roles"),
+        (["owner"], [], "roles"),
+        (["member", "member"], [], "roles"),
+        (["overseer"], None, "overseerArgs"),
+        (["overseer", "member"], None, "overseerArgs"),
+    ],
+)
+def test_tool_roles_and_overseer_arguments(generator: ModuleType, plugin: Path, roles: list[str] | None, overseer_args: list[str] | None, message: str | None) -> None:
+    descriptor = plugin / "skills" / "legion-codex" / "tool.json"
+    data = json.loads(descriptor.read_bytes())
+    for key, value in (("roles", roles), ("overseerArgs", overseer_args)):
+        data.pop(key, None)
+        if value is not None:
+            data[key] = value
+    descriptor.write_text(json.dumps(data), encoding="utf-8")
+    if message is None:
+        generator.render_tools_index(plugin / "skills")
+    else:
+        with pytest.raises(ValueError, match=message):
+            generator.render_tools_index(plugin / "skills")
 
 
 def test_rejects_invalid_tool_download_pattern(generator: ModuleType, plugin: Path) -> None:
@@ -239,17 +336,37 @@ def test_duplicate_tool_id_takes_precedence_over_a_skill_error(generator: Module
     ("field", "value", "message"),
     [
         ("schemaVersion", 2, "schemaVersion"),
-        ("id", "wrong", "does not match"),
-        ("launch", {"claude": [], "unknown": []}, "unknown channel tool 'unknown'"),
-        ("launch", {"claude": [1]}, "launch"),
-        ("launch", {"claude": "not an array"}, "launch"),
-        ("launch", {"codex": []}, "pairing requires Claude launch arguments and state"),
-        ("pairing", {"label": "Telegram", "steps": []}, "pairing.steps"),
+        ("state", None, "must not be null"),
         ("extra", 1, "extra"),
     ],
 )
 def test_rejects_invalid_channel(generator: ModuleType, plugin: Path, field: str, value: Any, message: str) -> None:
     edit_json(plugin / "skills" / "legion-telegram" / "channel.json", field, value)
+    with pytest.raises(ValueError, match=re.escape(message)):
+        generator.render_tools_index(plugin / "skills")
+
+
+def test_channel_id_must_match_skill_directory(generator: ModuleType, plugin: Path) -> None:
+    skills = plugin / "skills"
+    (skills / "legion-telegram").rename(skills / "legion-wrong")
+    with pytest.raises(ValueError, match="channel id 'telegram' does not match"):
+        generator.render_tools_index(skills)
+
+
+@pytest.mark.parametrize(
+    ("tool", "data", "message"),
+    [
+        ("unknown", {"attach": []}, "unknown channel tool 'unknown'"),
+        ("claude", {"attach": [1]}, "attach"),
+        ("claude", {"attach": "not an array"}, "attach"),
+        ("claude", {"attach": [], "pairing": {"label": "Telegram", "steps": []}}, "pairing.steps"),
+        ("codex", {"attach": [], "pairing": {"label": "Pair", "steps": ["Start"]}}, "pairing requires one tool with channel state"),
+        ("codex", {"attach": [], "bridge": True}, "receiver PID file"),
+    ],
+)
+def test_rejects_invalid_channel_tool(generator: ModuleType, plugin: Path, tool: str, data: dict, message: str) -> None:
+    path = plugin / "skills/legion-telegram/references/tools" / f"{tool}.md"
+    path.write_text("~~~json\n" + json.dumps(data) + "\n~~~", encoding="utf-8")
     with pytest.raises(ValueError, match=re.escape(message)):
         generator.render_tools_index(plugin / "skills")
 

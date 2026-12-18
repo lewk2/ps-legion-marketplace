@@ -1,6 +1,7 @@
 import os
 import re
 import stat
+from collections.abc import Callable
 from contextlib import nullcontext, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
@@ -35,17 +36,14 @@ from legion.core._text import (
     markdown_headings,
     outside_fences,
 )
-from legion.services.repository import _lease
+from legion.services.repository import _guard
+from legion.services.repository._lease import require_guardian
 from legion.services.installation._update import stale_skills
-from legion.services.repository._repository import repository_mode
-from legion.services.status._takeover import (
-    WORKFLOW,
-    overseer_authority,
-    overseer_repository,
-)
+from legion.services.repository._repository import RepositoryError, repository_mode
+from legion.services.status._takeover import WORKFLOW, overseer_repository
+from legion.services.strategy import _activity
 
 MemoryScope = Literal["repo", "global", "team", "knowledge"]
-OPERATION = "Remember"
 LOCK_SECONDS = 5
 
 
@@ -68,9 +66,9 @@ def _destination(repo: Path, home: Path, scope: MemoryScope) -> _Destination:
     if scope in ("repo", "team"):
         mode = repository_mode(repo)
         if scope == "team" and mode != "Shared":
-            raise _lease.LeaseError("The team scope requires a repository in Shared mode.")
+            raise RepositoryError("The team scope requires a repository in Shared mode.")
         if mode == "none":
-            raise _lease.LeaseError("Repository mode is unknown; run setup or check git, then retry")
+            raise RepositoryError("Repository mode is unknown; run setup or check git, then retry")
         if scope == "team" or mode == "Private":
             return _Destination(repo / WORKFLOW, repo, "Repository choices")
         return _Destination(repository_notes_path(home, repo), home, "Repository choices", may_create=True)
@@ -81,7 +79,7 @@ def _destination(repo: Path, home: Path, scope: MemoryScope) -> _Destination:
     path = home / KNOWLEDGE_CANDIDATES
     hub = knowledge_hub(str(home))
     if hub is not None and is_under(path, resolve_directory(hub)):
-        raise _lease.LeaseError("The lesson-candidates file must be outside the knowledge hub.")
+        raise RepositoryError("The lesson-candidates file must be outside the knowledge hub.")
     return _Destination(path, home, None, run_folder(home) / "remember-knowledge.lock", may_create=True)
 
 
@@ -95,7 +93,7 @@ def _with_memory(source: str, heading: str | None, text: str) -> str | None:
     if heading is not None:
         matches = [index for index, (level, title) in headings.items() if level == 2 and title == heading]
         if len(matches) > 1:
-            raise _lease.LeaseError(f'More than one "{heading}" section exists. Keep one section and retry.')
+            raise RepositoryError(f'More than one "{heading}" section exists. Keep one section and retry.')
         if not matches:
             separator = "" if not source else newline if source.endswith(("\n", "\r")) else newline * 2
             return f"{source}{separator}## {heading}{newline}{newline}{entry}"
@@ -121,15 +119,15 @@ def _with_memory(source: str, heading: str | None, text: str) -> str | None:
 
 def _read_destination(path: Path, root: Path, *, may_create: bool) -> bytes | None:
     if not owner_path_safe(path, root):
-        raise _lease.LeaseError(link_refusal(path))
+        raise RepositoryError(link_refusal(path))
     try:
         if not stat.S_ISREG(path.stat().st_mode):
-            raise _lease.LeaseError(f"{path} must be a regular file.")
+            raise RepositoryError(f"{path} must be a regular file.")
         return path.read_bytes()
     except FileNotFoundError:
         if may_create:
             return None
-        raise _lease.LeaseError(f"{path} is missing. Restore the file and retry.") from None
+        raise RepositoryError(f"{path} is missing. Restore the file and retry.") from None
 
 
 def _refresh_context(home: Path, receipt: GuardianLaunch, scope: MemoryScope, original: bytes, saved: bytes) -> None:
@@ -159,29 +157,29 @@ def _refresh_context(home: Path, receipt: GuardianLaunch, scope: MemoryScope, or
         files.write_state(ContextState(prior.read_at, owner))
 
 
-def remember(folder: Path, home: Path | None, text: str, scope: MemoryScope, *, override: bool = False) -> MemoryReceipt:
+def remember(folder: Path, home: Path | None, text: str, scope: MemoryScope, *, override: bool = False, warn: Callable[[str], None] | None = None) -> MemoryReceipt:
     repo = overseer_repository(folder, "save shared memory")
     home = resolve_directory(legion_home(home))
-    current, receipt = overseer_authority(repo, home, OPERATION)
+    receipt = require_guardian(repo, home)
     if text.splitlines() != [text] or not text.strip() or "\0" in text:
-        raise _lease.LeaseError("Remember requires one non-empty line of text.")
+        raise RepositoryError("Remember requires one non-empty line of text.")
     if override and scope in ("team", "knowledge"):
-        raise _lease.LeaseError("Overrides can only be saved to personal notes (repo or global).")
+        raise RepositoryError("Overrides can only be saved to personal notes (repo or global).")
 
     destination = _destination(repo, home, scope)
     path, root, lock = destination.path, destination.root, destination.lock
     heading = OVERRIDES_HEADING if override else destination.heading
 
     def authorized() -> bool:
-        return _lease.state(repo) == current and read_guardian_launch(home, receipt.lease.launch_id) == receipt
+        return read_guardian_launch(home, receipt.lease.launch_id) == receipt
 
     try:
         if lock is not None and not owner_path_safe(lock, root):
-            raise _lease.LeaseError(link_refusal(lock))
+            raise RepositoryError(link_refusal(lock))
         home_lock = FileLock(lock, timeout=LOCK_SECONDS) if lock is not None else nullcontext()
-        with home_lock, _lease.guard(repo, timeout=LOCK_SECONDS):
+        with home_lock, _guard.guard(repo) as guard:
             if not authorized():
-                raise _lease.LeaseError("The overseer lease or launch receipt changed while waiting to save shared memory.")
+                raise RepositoryError("The Guardian launch receipt changed while waiting to save shared memory.")
             original = _read_destination(path, root, may_create=destination.may_create)
             source = (original or b"").decode("utf-8-sig")
             updated = _with_memory(source, heading, text.strip())
@@ -191,15 +189,20 @@ def remember(folder: Path, home: Path | None, text: str, scope: MemoryScope, *, 
             def unchanged() -> bool:
                 try:
                     return authorized() and _read_destination(path, root, may_create=destination.may_create) == original
-                except _lease.LeaseError:
+                except RepositoryError:
                     return False
 
             encoding = "utf-8-sig" if original and original.startswith(b"\xef\xbb\xbf") else "utf-8"
             saved = updated.encode(encoding)
             atomic_write_bytes(path, saved, verify=unchanged)
             _refresh_context(home, receipt, scope, original or b"", saved)
+            warning = _activity.note(repo, home, guard, f"notes: saved to {scope}", receipt.guardian)
+            if warning and warn is not None:
+                warn(warning)
     except Timeout:
-        raise _lease.LeaseError("The shared memory file is busy. Retry shortly.") from None
+        raise RepositoryError("The shared memory file is busy. Retry shortly.") from None
+    except _guard.GuardBusyError:
+        raise
     except (OSError, UnicodeError) as error:
-        raise _lease.LeaseError(f"Could not save shared memory: {error}") from None
+        raise RepositoryError(f"Could not save shared memory: {error}") from None
     return MemoryReceipt(status="saved", scope=scope, path=str(path))

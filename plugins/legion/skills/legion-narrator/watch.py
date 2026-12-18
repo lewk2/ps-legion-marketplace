@@ -123,6 +123,12 @@ class Watcher:
 
     def apply_status(self, result: sources.Status, now: float) -> None:
         s = self.state
+        if result.identity["guardian"] != s["identity"]["guardian"]:
+            # The local Guardian assignment can change without a state commit.
+            self.refresh("git")
+            s["sourceHealth"]["git"] = health()
+            self.replace_targets("github", [])
+            s.update(cursor=None, fields={}, pr_refs=None, pr=[])
         if s["accounts"] is None or list(result.accounts) != list(s["accounts"]):
             self.replace_targets("usage", result.accounts)
             s["usage"] = [u for u in s["usage"] if u["account"] in result.accounts]
@@ -267,7 +273,8 @@ class Watcher:
             if name in self.jobs and self.jobs[name].done():
                 self.finish(name, self.jobs.pop(name), now)
                 changed = True
-        self.poll("git", now, sources.read_handoff, s["cursor"])
+        if s["sourceHealth"]["status"]["observedAt"] is not None:
+            self.poll("git", now, sources.read_handoff, s["identity"]["guardian"], s["cursor"])
         self.poll("status", now, sources.read_status, stamp(now))
         self.poll("goals", now, sources.read_goals)
         self.poll("backlog", now, sources.read_backlog)

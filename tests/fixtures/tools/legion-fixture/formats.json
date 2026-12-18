@@ -1,7 +1,7 @@
 {
   "event": {"hook_event_name": "workspaceOpened", "room": "room:blue/17"},
   "listings": {
-    "extension": {"workspace": {"extensions": [{"name": "legion@ps-legion-marketplace", "active": true, "version": "1.2.3"}]}},
-    "source": {"workspace": {"marketplaces": [{"name": "ps-legion-marketplace", "source": "<source>"}]}}
+    "extension show --json": {"workspace": {"extensions": [{"name": "legion@ps-legion-marketplace", "active": true, "version": "1.2.3"}]}},
+    "source show --json": {"workspace": {"marketplaces": [{"name": "ps-legion-marketplace", "source": "<source>"}]}}
   }
 }

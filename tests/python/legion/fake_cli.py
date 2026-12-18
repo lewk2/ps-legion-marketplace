@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import psutil
 from fake_log import append_json_line
@@ -95,10 +96,13 @@ def add_marketplace(tool: str, operands: list[str], markets: dict[str, str | dic
     markets[manifest["name"]] = {"root": str(source), **registration} if registration else str(source)
 
 
+def read_listing(formats: Path, args: list[str]) -> Any:
+    return json.loads(formats.read_bytes())["listings"][" ".join(args)]
+
+
 def sample_listing(args: list[str]) -> int:
-    assert args in (["extension", "show", "--json"], ["source", "show", "--json"])
     formats = Path(__file__).resolve().parents[2] / "fixtures/tools/legion-fixture/formats.json"
-    listing = json.loads(formats.read_bytes())["listings"][args[0]]
+    listing = read_listing(formats, args)
     if args[0] == "source":
         listing["workspace"]["marketplaces"][0]["source"] = os.environ["FAKE_CLI_MARKETPLACE_CHECKOUT"]
     print(json.dumps(listing))
@@ -177,6 +181,11 @@ def fail_command(tool: str, qualified: str) -> int:
 
 
 if __name__ == "__main__":
-    if sys.argv[1] == "sample-cli":
-        raise SystemExit(sample_listing(sys.argv[2:]))
-    raise SystemExit(main(sys.argv[1], sys.argv[2:]))
+    tool, *args = sys.argv[1:]
+    if tool == "sample-cli":
+        raise SystemExit(sample_listing(args))
+    formats = os.environ.get("FAKE_CLI_LISTING_FORMATS")
+    if tool not in CONFIG and formats:
+        print(json.dumps(read_listing(Path(formats), args)))
+        raise SystemExit(0)
+    raise SystemExit(main(tool, args))

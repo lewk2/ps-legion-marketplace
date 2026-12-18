@@ -49,11 +49,11 @@ def test_watcher_binds_loopback_publishes_and_stops(tmp_path: Path, monkeypatch:
             path = folder / "data.json"
             if path.exists():
                 data = json.loads(path.read_text(encoding="utf-8"))
-                if data["work"]["stage"] == "Tasks":
+                if data["work"]["stage"] == "Tasks" and data["work"]["activity"] == "reviewing":
                     return data
             return None
 
-        data = eventually(live_snapshot, "watcher to publish the live stage", timeout=15)
+        data = eventually(live_snapshot, "watcher to publish the live stage and activity", timeout=15)
         assert data is not None
         assert data["mode"] == "metrics-only"
         assert data["sourceHealth"]["narrator"]["state"] == "idle"

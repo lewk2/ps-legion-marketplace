@@ -6,10 +6,9 @@ from pathlib import Path
 import psutil
 import pytest
 from dispatch_fakes import reserve
-from lease_fakes import write_lease
+from lease_fakes import authorize
 
 from legion.core import _home
-from legion.core._launch_record import LAUNCH_ID
 from legion.services.dispatch import _journal, collect, wait
 from legion.services.dispatch._local_run import LocalRun
 from legion.services.dispatch._runner import collect_result
@@ -102,10 +101,7 @@ def test_copilot_settlement_retains_the_admitted_session_only_on_success(tmp_pat
 def _reserve(home: Path, monkeypatch: pytest.MonkeyPatch, tool: str) -> Path:
     stderr_path = home / "wt/.legion/temp/report.md.log.member-stderr"
     stderr_path.parent.mkdir(parents=True)
-    launch_id = "b" * 32
-    write_lease(home / "repo", launchId=launch_id, session=SESSION)
-    monkeypatch.setenv(LAUNCH_ID, launch_id)
-    monkeypatch.setenv("CODEX_THREAD_ID", SESSION)
+    authorize(home / "repo", monkeypatch)
     monkeypatch.delenv("LEGION_ROLE", raising=False)
     assert reserve(
         home,

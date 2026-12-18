@@ -3,6 +3,7 @@
   "id": "copilot", "command": "copilot", "configEnv": "COPILOT_HOME",
   "signinArgs": ["login", "--device-code"], "loginFiles": {"link": "config.json"},
   "foundry": {"deploymentPrefix": "claude", "aliases": [], "preferredToken": "sol"},
+  "roles": ["overseer", "member"],
   "overseerArgs": ["-i"],
   "overseerNameArgs": {"arguments": ["--name={name}"]},
   "memberResume": {"directory": "session-state", "argumentPrefix": "--resume="},
@@ -18,6 +19,7 @@
   },
   "plugin": {
     "defaultConfigDir": "~/.copilot",
+    "rootEnv": "COPILOT_PLUGIN_ROOT",
     "installedRoot": "installed-plugins/ps-legion-marketplace/legion",
     "marketplaceAddRef": ["plugin", "marketplace", "add", "{source}#{ref}"],
     "marketplaceAdd": ["plugin", "marketplace", "add", "{source}"],
@@ -31,7 +33,7 @@
     "list": ["plugin", "list", "--json"],
     "listing": {"format": "json", "idField": "name", "marketplaceField": "marketplace", "enabledField": "enabled"}
   },
-  "hooks": {"hint": "", "turnEnd": ["stopReason", "end_turn"]},
+  "hooks": {"hint": "", "rulesFile": "AGENTS.md", "importPrefix": "@", "turnEnd": ["stopReason", "end_turn"]},
   "install": {
     "container": true,
     "check": ["copilot", "--version"], "hint": "npm install -g @github/copilot",

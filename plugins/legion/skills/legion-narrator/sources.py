@@ -112,7 +112,7 @@ def state_repository(repo: Path) -> tuple[Path, str]:
     raise ValueError("Legion repository setup is incomplete")
 
 
-def read_handoff(repo: Path, cursor: str | None) -> tuple[str, list[Record]] | None:
+def read_handoff(repo: Path, guardian: str | None, cursor: str | None) -> tuple[str, list[Record]] | None:
     folder, prefix = state_repository(repo)
     entry = git(folder, "ls-tree", "HEAD", "--", prefix.rstrip("/"))
     tree = entry.partition("\t")[0].split()
@@ -121,8 +121,10 @@ def read_handoff(repo: Path, cursor: str | None) -> tuple[str, list[Record]] | N
     state = tree[2] if tree else ""
     if state == cursor:
         return None
-    if state:
-        entry = git(folder, "ls-tree", state, "--", "handoff.md")
+    if state and guardian is not None:
+        if not re.fullmatch(r"[a-z][a-z0-9-]*", guardian):
+            raise ValueError("Invalid Guardian ID")
+        entry = git(folder, "ls-tree", state, "--", f"handoff/{guardian}.md")
         handoff = entry.partition("\t")[0].split()
         if handoff and handoff[0] in ("100644", "100755"):
             return state, handoff_records(git(folder, "cat-file", "blob", handoff[2]))

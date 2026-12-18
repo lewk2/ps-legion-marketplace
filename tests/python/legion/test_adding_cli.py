@@ -1,4 +1,6 @@
 import json
+import os
+import re
 import runpy
 import shutil
 import subprocess
@@ -13,16 +15,15 @@ from subprocess import CompletedProcess
 from types import ModuleType
 from typing import IO
 
-import anyio
 import psutil
 import pytest
+import test_repository
 import test_tools_index
 from click.testing import CliRunner
 from conftest import REPO
 from dispatch_fakes import reserve
 from fake_cli import sample_listing
-from lease_fakes import register_launch, write_lease
-from mcp.shared.memory import create_connected_server_and_client_session
+from lease_fakes import authorize, register_launch
 from legion.cli import main
 from legion.core import (
     _lifetime,
@@ -31,16 +32,20 @@ from legion.core import (
     _validate,
 )
 from legion.core._exchange_archive import EXCHANGE_PROTOCOL
-from legion.core._home import create_guardian, run_folder, settings_path
+from legion.core._home import (
+    REQUIRED_FILES,
+    create_guardian,
+    run_folder,
+    settings_path,
+)
 from legion.core._lease_record import read_lease
 from legion.core._pack import build_member_pack, build_pack, read_pack_sources
 from legion.core._run import RunResult
-from legion.core._runtime_grants import ContainerEnvironmentError, encode_runtime_grants
+from legion.core._runtime_grants import ContainerEnvironmentError, canonical_grants, encode_runtime_grants
 from legion.core._settings_models import Agent, PersonalisationSettings, resolve_worker
 from legion.core._skill_limits import load_limits
-from legion.hook._hook import ORCHESTRATED, mode_text
+from legion.hook._hook import mode_text
 from legion.hook._turn_end import turn_end
-from legion.mcp.server import build
 from legion.services.accounts import _accounts, _launch
 from legion.services.accounts._account_command import AccountCommand, account_command
 from legion.services.accounts._accounts import get_tool
@@ -83,10 +88,11 @@ if sys.platform == "win32":
     import _winapi
 
 generator = test_tools_index.generator
+code_repo_template = test_repository.code_repo_template
+rules_repo = test_repository.repo
 
 PLUGIN = REPO / "plugins/legion"
 FIXTURES = REPO / "tests/fixtures/tools"
-CLIENTS = ("claude", "codex", "copilot")
 TOKEN = "a" * 32
 FOURTH = "fixture"
 EXECUTABLE = "sample-cli"
@@ -137,12 +143,9 @@ def test_fixture_generation_round_trip(packaged_fixture: Path, generator: Module
     generated = tree(plugin)
     baseline = tree(PLUGIN)
     changed = {name for name in generated.keys() | baseline.keys() if generated.get(name) != baseline.get(name)}
-    assert "tools.json" in changed
-    assert all(
-        name.startswith("skills/legion-fixture/") or name in {"tools.json", "hooks/hooks.json", "hooks/copilot-hooks.json"} or (name.startswith("schemas/") and name.endswith(".schema.json"))
-        for name in changed
-    )
-    assert [entry.id for entry in _catalog.load_catalog(packaged_fixture, "release").tools] == [*CLIENTS, FOURTH]
+    assert {"tools.json", "hooks/sample-hooks.json"} <= changed
+    assert all(name.startswith("skills/legion-fixture/") or name in {"tools.json", "hooks/sample-hooks.json"} or (name.startswith("schemas/") and name.endswith(".schema.json")) for name in changed)
+    assert [entry.id for entry in _catalog.load_catalog(packaged_fixture, "release").tools] == sorted([*_plugin.packaged_skills(PLUGIN), FOURTH])
     runner = CliRunner()
     result = runner.invoke(generator.main)
     assert result.exit_code == 0, result.output
@@ -150,9 +153,96 @@ def test_fixture_generation_round_trip(packaged_fixture: Path, generator: Module
     skill = (plugin / "skills/legion-fixture").resolve()
     assert skill.is_relative_to(packaged_fixture.resolve())
     shutil.rmtree(skill)
+    stale = runner.invoke(generator.main, ["--check"])
+    assert stale.exit_code == 1
+    assert (plugin / "hooks/sample-hooks.json").is_file()
     result = runner.invoke(generator.main)
     assert result.exit_code == 0, result.output
     assert tree(plugin) == baseline
+
+
+def test_guide() -> None:
+    guide = REPO / "docs/adding-a-cli.md"
+    assert guide.is_file(), "Publish the Adding a CLI guide"
+    contents = guide.read_text(encoding="utf-8")
+    assert contents.startswith("# Adding a CLI\n")
+
+    links = re.findall(r"\]\(([^)]+)\)", contents)
+    assert links
+    for target in links:
+        relative, _, fragment = target.partition("#")
+        path = guide.parent / relative
+        assert path.exists(), f"Broken guide link: {target}"
+        if fragment:
+            headings = re.findall(r"^#+ (.+)$", path.read_text(encoding="utf-8"), re.MULTILINE)
+            assert fragment in {heading.lower().replace(" ", "-") for heading in headings}, f"Broken guide anchor: {target}"
+    for name in ("DESIGN.md", "docs/reference.md", "AI.md"):
+        page = REPO / name
+        links = re.findall(r"\]\(([^)]+)\)", page.read_text(encoding="utf-8"))
+        assert any((page.parent / target).resolve() == guide for target in links), f"Missing guide link in {name}"
+
+    schema = json.loads((PLUGIN / "schemas/tool.schema.json").read_bytes())
+    field_rows = re.findall(r"^\| ((?:`[\w.]+`(?:, )?)+) \|", contents, re.MULTILINE)
+    fields = {field for row in field_rows for field in re.findall(r"`([\w.]+)`", row)}
+    assert set(schema["required"]) <= fields
+
+    def has_field(node: dict, parts: list[str]) -> bool:
+        if not parts:
+            return True
+        if "$ref" in node:
+            return has_field(schema["$defs"][node["$ref"].split("/")[-1]], parts)
+        for keyword in ("anyOf", "oneOf"):
+            if keyword in node:
+                return any(has_field(branch, parts) for branch in node[keyword])
+        field, *rest = parts
+        if field in node.get("propertyNames", {}).get("enum", []):
+            return has_field(node["additionalProperties"], rest)
+        return field in node.get("properties", {}) and has_field(node["properties"][field], rest)
+
+    for field in sorted(fields):
+        assert has_field(schema, field.split(".")), f"Unknown descriptor field in the guide: {field}"
+
+
+@pytest.mark.parametrize(
+    ("sample_text", "agents_text", "expected"),
+    [
+        ("!include AGENTS.md\n", "Owner rules", "AGENTS.md"),
+        ("Owner rules", "@STUDIO.md\n", "STUDIO.md"),
+        ("!include AGENTS.md\n", "@STUDIO.md\n", None),
+        ("See !include AGENTS.md for details.\n", "Owner rules", "AGENTS.md"),
+        ("- !include AGENTS.md\n", "Owner rules", "AGENTS.md"),
+        ("!include AGENTS.md.bak\n", "Owner rules", None),
+        ("```\n!include AGENTS.md\n```", "Owner rules", None),
+        ("@AGENTS.md\n", "Owner rules", None),
+    ],
+)
+@pytest.mark.usefixtures("sample")
+def test_rules_choice_from_descriptors(rules_repo: Path, sample_text: str, agents_text: str, expected: str | None) -> None:
+    repo = rules_repo
+    (repo / "STUDIO.md").write_text(sample_text, encoding="utf-8")
+    (repo / "AGENTS.md").write_text(agents_text, encoding="utf-8")
+    test_repository.git(repo, "add", ".")
+    test_repository.git(repo, "commit", "--quiet", "-m", "Rules choice")
+    requested = None
+    if expected is None:
+        with pytest.raises(_repository.RepositoryError, match=r"choose --rules-file: AGENTS\.md, STUDIO\.md"):
+            _repository.setup(repo, "shared", None, None)
+        assert not (repo / ".legion").exists()
+        requested = expected = "STUDIO.md"
+    _repository.setup(repo, "shared", None, requested)
+    assert f"- Rules file: `{expected}`" in (repo / ".legion/configuration/workflow.md").read_text(encoding="utf-8")
+    assert "## legion orchestration" in (repo / expected).read_text(encoding="utf-8")
+
+
+@pytest.mark.usefixtures("sample")
+def test_rules_choice_reads_changed_filename_and_prefix(packaged_fixture: Path, rules_repo: Path) -> None:
+    descriptor = packaged_fixture / "plugins/legion/skills/legion-fixture/tool.json"
+    test_tools_index.edit_json(descriptor, "hooks.rulesFile", "WORKBENCH.md")
+    test_tools_index.edit_json(descriptor, "hooks.importPrefix", "include: ")
+    (rules_repo / "WORKBENCH.md").write_text("include: AGENTS.md\n", encoding="utf-8")
+    (rules_repo / "STUDIO.md").write_text("Old rules\n", encoding="utf-8")
+    _repository.setup(rules_repo, "shared", None, None)
+    assert "## legion orchestration" in (rules_repo / "AGENTS.md").read_text(encoding="utf-8")
 
 
 @pytest.fixture
@@ -193,24 +283,9 @@ def test_fixture_prepares_local_member(sample: Agent, tmp_path: Path, packaged_f
     assert plan["fallback"] == f"{layout.report}.txt"
 
 
-class CapabilityGapError(AssertionError):
-    # A specific observed behavior scheduled to change.
-    pass
-
-
 class ReachedProbeError(Exception):
     # Stop at the probe process boundary.
     pass
-
-
-@contextmanager
-def gap(error_type: type[Exception], *messages: str) -> Iterator[None]:
-    try:
-        yield
-    except error_type as error:
-        if str(error) not in messages:
-            raise
-        raise CapabilityGapError(str(error)) from error
 
 
 def test_catalog(sample: Agent, tmp_path: Path) -> None:
@@ -223,7 +298,7 @@ def test_catalog_renders_the_packaged_tool_in_limits(sample: Agent) -> None:
     report = AccountLimits(account="fixture-sample", tool=sample.tool, running=0, state="current", rows=[LimitRow(window="meter", used="30%")])
     lines = bars_lines([report])
     assert "🟩 sample   ████░ 70" in lines
-    assert lines[-1].endswith("🟩 Sample Studio")
+    assert "🟩 Sample Studio" in lines[-1].split(" · ")
 
 
 @pytest.mark.parametrize("bad_id", ["fixture", "../outside", "missing-skill"])
@@ -396,10 +471,13 @@ def test_worker_signin_uses_only_the_selected_profile(tmp_path: Path, monkeypatc
 def test_runtime_grants_reserve_names_from_every_skill(packaged_fixture: Path) -> None:
     descriptor = packaged_fixture / "plugins/legion/skills/legion-fixture/tool.json"
     test_tools_index.edit_json(descriptor, "identityEnvironment.reserved", ["SAMPLE_RESERVED"])
-    for name in ("Sample_Reserved", "Sample_Login_Dir", "Sample_Home", "Disable_Telemetry"):
+    test_tools_index.edit_json(descriptor, "identityEnvironment.grantPrefixes", ["SAMPLE_CONTROL_"])
+    for name in ("Sample_Reserved", "Sample_Login_Dir", "Sample_Home", "Disable_Telemetry", "Sample_Control_Old", "Claude_Code_Fixture"):
+        with pytest.raises(ContainerEnvironmentError, match="reserved for launch controls"):
+            canonical_grants([name], [], source_kind="dockerfile")
         with pytest.raises(ContainerEnvironmentError, match="reserved for launch controls"):
             encode_runtime_grants({name: "fixture"})
-    grants: dict[str, str] = dict.fromkeys(("SAMPLE_LOGIN_OLD", "GH_TOKEN", "GITHUB_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"), "fixture")
+    grants: dict[str, str] = dict.fromkeys(("SAMPLE_LOGIN_OLD", "SAMPLE_PROBE_OLD", "GH_TOKEN", "GITHUB_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY"), "fixture")
     assert json.loads(encode_runtime_grants(grants)) == grants
 
 
@@ -727,23 +805,36 @@ def test_modes(sample: Agent, tmp_path: Path, arguments: list[str], eligible: bo
         _launch.run_account_result(sample, arguments, tmp_path, environment={"LEGION_LAUNCH_ID": "inherited"}, launch_id=launch_id, before_start=before_start)
 
 
-def test_conversation(sample: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_conversation(sample: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, packaged_fixture: Path) -> None:
     repo = tmp_path / "repo"
     (repo / ".git").mkdir(parents=True)
     (repo / ".legion/state").mkdir(parents=True)
-    (repo / ".legion/state/handoff.md").touch()
+    for name in ("configuration/project.json", "configuration/workflow.md", "scripts/index.md"):
+        (repo / ".legion" / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / ".legion" / name).touch()
     launch = register_launch(tmp_path, sample.tool, sample.id, repo=repo)
     event = {"cwd": str(repo), "stop_hook_active": False, **FORMATS["event"]}
-    write_lease(repo, tool=sample.tool, account=sample.id, launchId=launch, session=event["room"])
+    hooks = json.loads((packaged_fixture / "plugins/legion/hooks/sample-hooks.json").read_bytes())
+    assert hooks["hooks"][event["hook_event_name"]][0]["command"] == [
+        "uv",
+        "run",
+        "--no-project",
+        "--no-python-downloads",
+        "--offline",
+        "--python",
+        ">=3.12",
+        "${SAMPLE_EXTENSION_ROOT}/hooks/session_start.py",
+        "--format",
+        "text",
+    ]
     environment = {"LEGION_HOME": str(tmp_path), "LEGION_LAUNCH_ID": launch, "SAMPLE_ROOM": event["room"]}
     assert mode_text(repo, environment, event).startswith("legion: read ")
-    assert mode_text(repo, environment, {"session_id": event["room"]}).startswith(ORCHESTRATED)
 
     monkeypatch.setattr(psutil.Process, "create_time", lambda _: time.time())
     notes = settings_path(tmp_path).with_name("notes.md")
     notes.parent.mkdir(parents=True, exist_ok=True)
     notes.write_text("# Changed notes\n", encoding="utf-8")
-    for invalid in ({"room": "different"}, {"room": None}, {"hook_event_name": "unrelated"}, {"stop_hook_active": None}):
+    for invalid in ({"hook_event_name": "unrelated"}, {"stop_hook_active": None}):
         assert json.loads(turn_end(json.dumps(event | invalid), tmp_path, environment)) == {}
     assert json.loads(turn_end(json.dumps(event), tmp_path, environment))["decision"] == "block"
 
@@ -761,49 +852,13 @@ def test_lease_uses_the_skill_environment(sample: Agent, tmp_path: Path, monkeyp
     assert lease.session == "room:blue/17"
 
 
-def test_dispatch_mcp_uses_only_the_skill_request_metadata(sample: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    repo = tmp_path / "repo"
-    (repo / ".git").mkdir(parents=True)
-    project = repo / _repository.PROJECT_FILE
-    project.parent.mkdir(parents=True)
-    project.write_text('{"schemaVersion":1}', encoding="utf-8")
-    write_settings(tmp_path, sample)
-    launch = register_launch(tmp_path, sample.tool, sample.id, repo=repo)
-    write_lease(repo, tool=sample.tool, account=sample.id, launchId=launch, session="room:blue/17")
-    monkeypatch.setenv("LEGION_LAUNCH_ID", launch)
-    monkeypatch.setenv("SAMPLE_ROOM", "room:blue/17")
-    assert reserve(tmp_path, "existing", repo=repo)
-
-    async def check() -> None:
-        async with create_connected_server_and_client_session(build(tmp_path)) as session:
-            dispatch = {
-                "id": "new",
-                "repo": str(repo),
-                "worktree": str(repo),
-                "account": sample.id,
-                "mode": "build",
-                "brief": str(repo / "brief.md"),
-                "report": str(repo / "report.md"),
-                "intent": "Check the requesting conversation.",
-            }
-            for meta, expected in ((None, "thread of this call is unknown"), ({"threadId": "room:blue/17"}, "thread of this call is unknown"), ({"roomKey": "other"}, "requires the overseer lease")):
-                result = await session.call_tool("dispatch", {"request": dispatch}, meta=meta)
-                assert result.isError
-                assert expected in str(result.content)
-            result = await session.call_tool("dispatch_close", {"id": "existing"}, meta={"roomKey": "room:blue/17"})
-            assert result.isError
-            assert "dispatch existing is still starting" in str(result.content)
-
-    anyio.run(check)
-
-
 @pytest.mark.parametrize("recorded", [True, False])
 def test_resume(sample: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recorded: bool) -> None:
     home = tmp_path
     repo = tmp_path / "repo"
-    project = repo / _repository.PROJECT_FILE
-    project.parent.mkdir(parents=True)
-    project.write_text('{"schemaVersion":1}', encoding="utf-8")
+    for name in REQUIRED_FILES:
+        (repo / ".legion" / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / ".legion" / name).write_text('{"schemaVersion":1}' if name.endswith(".json") else "", encoding="utf-8")
     (repo / _repository.GUARDIAN_FILE).write_text("sample\n", encoding="utf-8")
     create_guardian(home, "sample", "# Sample\n")
     write_settings(home, sample)
@@ -826,8 +881,9 @@ def test_resume(sample: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, 
 
 
 @pytest.mark.parametrize("reason", ["opaque", "wrong-checkout", "unsettled"])
-def test_member_resume_requires_a_settled_uuid_in_the_same_checkout(sample: Agent, tmp_path: Path, reason: str) -> None:
+def test_member_resume_requires_a_settled_uuid_in_the_same_checkout(sample: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reason: str) -> None:
     repo = tmp_path / "repo"
+    authorize(repo, monkeypatch)
     project = repo / _repository.PROJECT_FILE
     project.parent.mkdir(parents=True)
     project.write_text('{"schemaVersion":1}', encoding="utf-8")
@@ -841,7 +897,7 @@ def test_member_resume_requires_a_settled_uuid_in_the_same_checkout(sample: Agen
         "first",
         repo=str(repo),
         worktree=str(prior_worktree),
-        worktree_key=_overseer.repo_key(prior_worktree),
+        worktree_key=os.path.normcase(str(prior_worktree.resolve())),
         brief=str(worktree / "first.md"),
         report=str(worktree / "first-report.md"),
         stdout="",
@@ -870,6 +926,30 @@ def test_member_resume_requires_a_settled_uuid_in_the_same_checkout(sample: Agen
     with pytest.raises(DispatchError, match="cannot resume first"):
         start(tmp_path, request)
     assert _journal.get(tmp_path, "second") is None
+
+
+@pytest.mark.parametrize(
+    ("args", "reply"),
+    [
+        (["plugin", "marketplace", "list"], {"catalogs": [{"name": "fixture-source"}]}),
+        (["plugin", "list"], {"addons": [{"name": "legion", "version": "2.3.4"}]}),
+    ],
+)
+def test_fake_cli_lists_from_the_tools_formats(args: list[str], reply: dict[str, object], tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    script = Path(__file__).with_name("fake_cli.py")
+    formats = tmp_path / "formats.json"
+    formats.write_text(
+        '{"listings": {"plugin marketplace list": {"catalogs": [{"name": "fixture-source"}]}, "plugin list": {"addons": [{"name": "legion", "version": "2.3.4"}]}}}',
+        encoding="utf-8",
+    )
+    monkeypatch.setenv("FAKE_CLI_LISTING_FORMATS", str(formats))
+    monkeypatch.setattr(sys, "argv", [str(script), "quill", *args])
+
+    with pytest.raises(SystemExit) as result:
+        runpy.run_path(str(script), run_name="__main__")
+
+    assert result.value.code == 0
+    assert json.loads(capsys.readouterr().out) == reply
 
 
 @pytest.mark.parametrize("fault", ["", "malformed", "unknown", "wrong", "ambiguous", "ambiguous-copy", "linked"])

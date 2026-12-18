@@ -68,8 +68,8 @@ class Commands:
         elif args == STATE:
             value = f"040000 tree {self.revision:040x}\tstate\n"
         elif args[:2] == ("git", "ls-tree"):
-            assert args[-1] == "handoff.md"
-            value = f"100644 blob {args[2]}\thandoff.md\n"
+            assert args[-1] in {"handoff/guardian-a.md", "handoff/guardian-b.md"}
+            value = f"100644 blob {args[2]}\t{args[-1]}\n" if args[-1] == "handoff/guardian-a.md" else ""
         elif args[:3] == ("git", "cat-file", "blob"):
             value = self.handoff
         else:
@@ -180,6 +180,24 @@ def test_metrics_publish_during_slow_read(tmp_path: Path, start_watcher: Callabl
     settle(watcher, 300)
     assert commands.calls[LIMITS] == 2
     assert read(tmp_path)["sourceHealth"]["usage"] == {"state": "stale", "observedAt": stamp(0)}
+
+
+def test_handoff_follows_guardian_changes_without_a_commit(tmp_path: Path, start_watcher: Callable, commands: Commands) -> None:
+    watcher = start_watcher()
+    settle(watcher, 0)
+    assert read(tmp_path)["work"]["activity"] == "reviewing"
+    repository = commands.responses[STATUS]["repository"]
+    repository["guardian"] = "guardian-b"
+    settle(watcher, 5)
+    data = read(tmp_path)
+    assert data["identity"]["guardian"] == "guardian-b"
+    assert data["work"]["activity"] is data["work"]["nextAction"] is None
+    repository["guardian"] = "guardian-a"
+    settle(watcher, 10)
+    assert read(tmp_path)["work"]["nextAction"] == "Read report."
+    repository["guardian"] = None
+    settle(watcher, 15)
+    assert read(tmp_path)["work"]["activity"] is None
 
 
 def test_superseded_pr_response_is_discarded(tmp_path: Path, start_watcher: Callable, commands: Commands) -> None:

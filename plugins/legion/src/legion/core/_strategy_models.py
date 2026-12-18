@@ -2,7 +2,12 @@
 # Stored files hold only the fields of the item itself; children and order fields are filled in when an item is read.
 
 from datetime import UTC, datetime
-from typing import Annotated, Literal, Optional
+from typing import (
+    Annotated,
+    Literal,
+    Optional,
+    Union,
+)
 
 from pydantic import (
     AfterValidator,
@@ -14,6 +19,8 @@ from pydantic import (
 from pydantic.alias_generators import to_camel
 
 TITLE_LIMIT = 60
+TIMESTAMP_ID_PATTERN = r"\d{8}-\d{6}-[0-9a-f]{4}"
+TASK_NUMBER_PATTERN = r"[1-9][0-9]*(\.[1-9][0-9]*)*"
 
 
 def _timestamp_id(value: str) -> str:
@@ -25,13 +32,17 @@ def _timestamp_id(value: str) -> str:
 
 
 # Goals, milestones and backlog items: UTC YYYYMMDD-HHMMSS, a hyphen and four lowercase hex digits.
-TimestampId = Annotated[str, Field(pattern=r"^\d{8}-\d{6}-[0-9a-f]{4}$"), AfterValidator(_timestamp_id)]
+TimestampId = Annotated[str, Field(pattern=f"^{TIMESTAMP_ID_PATTERN}$"), AfterValidator(_timestamp_id)]
 # A task keeps its plan number: 1, 2, 2.1.
-TaskNumber = Annotated[str, Field(pattern=r"^[1-9][0-9]*(\.[1-9][0-9]*)*$")]
+TaskNumber = Annotated[str, Field(pattern=f"^{TASK_NUMBER_PATTERN}$")]
+TaskKey = Annotated[str, Field(pattern=f"^{TIMESTAMP_ID_PATTERN}/{TASK_NUMBER_PATTERN}$"), AfterValidator(_timestamp_id)]
 # One line with at least one visible character.
 Title = Annotated[str, Field(min_length=1, max_length=TITLE_LIMIT, pattern=r"^[^\r\n]*[^\s][^\r\n]*$")]
 Revision = Annotated[int, Field(ge=1)]
 Words = Annotated[str, Field(min_length=1)]
+# A change tag: 10 base36 characters, the local time in microseconds.
+TAG_REGEX = r"[0-9a-z]{10}"
+Tag = Annotated[str, Field(pattern=f"^{TAG_REGEX}$")]
 
 WorkStatus = Literal["planned", "active", "waiting", "paused", "done", "dropped"]
 MilestoneStage = Literal[
@@ -141,7 +152,14 @@ class ClosedItem(_Model):
     why: str
 
 
-class GoalList(_Model):
+# Reads of a tracked repository also say the tag of each state file read (`none`: the file does not exist) and whether
+# an interrupted write blocks tags. Members and linked worktrees get no tags.
+class _Tagged(_Model):
+    tags: dict[str, Union[Tag, Literal["none"]]]
+    interrupted: Optional[str]
+
+
+class GoalList(_Tagged):
     goals: list[Goal]
     goal_order: list[TimestampId]
     counts: dict[str, int]
@@ -149,16 +167,29 @@ class GoalList(_Model):
     problems: list[str]
 
 
-class GoalShow(_Model):
+class GoalShow(_Tagged):
     goal: Optional[Goal]
     closed: Optional[ClosedItem]
     counts: dict[str, int]
     problems: list[str]
 
 
-class BacklogList(_Model):
+class BacklogList(_Tagged):
     items: list[BacklogItem]
     order: list[TimestampId]
     counts: dict[str, int]
     closed: list[ClosedItem]
     problems: list[str]
+
+
+# One change in the activity log; `by` is empty when no Guardian is known or the change was made outside Legion.
+class ActivityEntry(BaseModel):
+    tag: Tag
+    by: str
+    what: str
+    files: list[str]
+
+
+class ActivityLog(_Model):
+    entries: list[ActivityEntry]
+    interrupted: Optional[str]

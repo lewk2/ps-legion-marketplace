@@ -28,15 +28,15 @@ from legion.core._launch_record import (
     GuardianLaunch,
     read_guardian_launch,
 )
-from legion.core._lease_record import hook_conversation, hook_rules, read_lease
+from legion.core._lease_record import hook_rules
 from legion.core._run import is_member
 from legion.core._settings_io import SettingsError, load_or_empty
 from legion.core._settings_models import DEFAULT_REREAD_HOURS
 from legion.core._stop_event import stop_raised
+from legion.services.channels import _channel
 from legion.services.channels._telegram import finish_pairing
 from legion.services.dispatch import attention, attention_reason
 from legion.services.installation._update import stale_skills
-from legion.services.repository import _lease
 
 BUDGET_SECONDS = 3.0
 
@@ -63,7 +63,7 @@ def _decide(text: str, home: Path, environment: Mapping[str, str], deadline: flo
     launch = read_guardian_launch(home, launch_id)
     if launch is None or stop_raised(home):
         return {}
-    thread_env, _, rule = hook_rules(launch.lease.tool)
+    _, _, rule = hook_rules(launch.lease.tool)
     if not rule or event.get(rule[0]) != rule[1]:
         return {}
     cwd = event.get("cwd")
@@ -72,12 +72,9 @@ def _decide(text: str, home: Path, environment: Mapping[str, str], deadline: flo
     if not same_path(launch.repo, resolve_directory(repo)):
         return {}
     pairing = environment.get(PAIRING, "")
-    if pairing and environment.get(PAIRING_KIND) == "telegram" and not launch.channel and launch.lease.tool == "claude":
+    if pairing and environment.get(PAIRING_KIND) == "telegram" and not launch.channel and launch.lease.tool == _channel._descriptor("telegram").pairing_tool:
         result = finish_pairing(pairing, home, launch.guardian)
         return {"systemMessage": result} if result else {}
-    lease = read_lease(repo)
-    if lease is None or not lease.matches_launch(launch.lease) or not lease.matches_conversation(thread_env, hook_conversation(rule, event)):
-        return {}
     remaining = deadline - time.monotonic()
     if remaining <= 0:
         return {}
@@ -87,12 +84,10 @@ def _decide(text: str, home: Path, environment: Mapping[str, str], deadline: flo
     reason = attention_reason(found)
     if time.monotonic() < deadline:
         try:
-            with _lease.guard(repo):
-                if read_lease(repo) == lease:
-                    answer = _pack_answer(home, launch, environment, deadline, reason)
-                    if answer:
-                        return answer
-        except (OSError, RuntimeError, ValueError, _lease.LeaseError):
+            answer = _pack_answer(home, launch, environment, deadline, reason)
+            if answer:
+                return answer
+        except (OSError, RuntimeError, ValueError):
             pass  # A pack failure still permits an attention reminder within the budget.
     return {"decision": "block", "reason": reason} if reason and time.monotonic() < deadline else {}
 

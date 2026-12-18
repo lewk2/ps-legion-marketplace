@@ -259,7 +259,8 @@ def check_account(
             measurement = guest_probe(deadline)
         else:
             command = account_command(agent, home)
-            with tempfile.TemporaryDirectory(prefix="legion-limits-") as folder:
+            # A sharing violation during cleanup must not replace the result of the probe.
+            with tempfile.TemporaryDirectory(prefix="legion-limits-", ignore_cleanup_errors=True) as folder:
                 measurement = probe(agent.tool, command, Path(folder), deadline)
         bound = worker_identity is None or matches_account_binding(home, agent, worker_identity)
     except ThrottledError as error:
