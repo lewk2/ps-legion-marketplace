@@ -2239,9 +2239,11 @@ def test_dispatch_without_a_recorded_worker_refuses_repeat_and_resume(dispatch: 
     assert str(resumed.value) == message
 
 
-def test_rejected_and_repeated_requests_build_nothing(containers: Containers, dispatch: DispatchBench) -> None:
+def test_rejected_and_repeated_requests_build_nothing(containers: Containers, dispatch: DispatchBench, monkeypatch: pytest.MonkeyPatch) -> None:
     configure_guest(dispatch)
-    dispatch.refuse("other-thread", "overseer lease", account="claude-g", thread="another-thread")
+    with monkeypatch.context() as caller:
+        caller.delenv("LEGION_LAUNCH_ID")
+        dispatch.refuse("no-receipt", "no Guardian launch for", account="claude-g")
     assert containers.builds() == []
     dispatch.start("boxed", account="claude-g")
     assert len(containers.builds()) == 3

@@ -1,6 +1,6 @@
 # Reply in Teams
 
-In Claude, acknowledge and answer incoming Teams channel events with the `reply` tool, passing only `text`. The tool sends to the verified chat and quotes the latest accepted DM when available. In Codex, read the repository inbox with `legion inbox read --repo <root>` and reply with the shell command below. A message headed `from: teams` came from the verified personal chat.
+In Claude, acknowledge and answer incoming Teams channel events with the `reply` tool, passing only `text`. The tool sends to the verified chat and quotes the latest accepted DM when available. In Codex, read the Guardian's inbox with `legion inbox read` and reply with the shell command below. A message headed `from: teams` came from the verified personal chat.
 
 From the repository of the active Claude or Codex Guardian, run `legion teams send --channel <id>` with the connected ID from the hook. Pipe the plain UTF-8 message on standard input.
 

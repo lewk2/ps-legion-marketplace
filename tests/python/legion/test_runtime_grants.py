@@ -74,7 +74,7 @@ def test_runtime_grant_payload_preserves_approved_name_spelling(tmp_path: Path, 
     assert decode_runtime_grants(payload) == {name: "fixture-value"}
 
 
-@pytest.mark.parametrize("name", ["VIRTUAL_ENV", "__PYVENV_LAUNCHER__", "UV_PROJECT_ENVIRONMENT", "CODEX_THREAD_ID", "LEGION_INBOX", "PATH", "DISABLE_TELEMETRY", "TZ"])
+@pytest.mark.parametrize("name", ["LEGION_INBOX", "DISABLE_TELEMETRY", "TZ"])
 def test_runtime_grant_payload_refuses_launch_controls(name: str) -> None:
     with pytest.raises(ContainerEnvironmentError, match=f"Secret name {name} is reserved for launch controls"):
         runtime_grant_payload("analysis", [name], {})

@@ -4,7 +4,7 @@
 
 How a milestone is selected and how research, design rulings, a spec, a plan, gates, reviews, and close-out are recorded for this repo.
 
-Work items use the fixed `.legion/state/goals/` and `.legion/state/backlog/` folders. Follow `legion-overseer/references/roadmap.md` for the work cycle.
+Work items use the fixed `.legion/state/goals/` and `.legion/state/backlog/` folders. Follow `legion-overseer` for the work cycle.
 
 ## Task
 

@@ -13,7 +13,7 @@ import pytest
 
 from cli_runner import run
 from dispatch_fakes import JOURNAL_INTENT, reserve
-from legion.core import _stop_event
+from legion.core import _home, _stop_event
 from legion.services.dispatch import _journal, wait
 from legion.services.dispatch._runner import run_dispatch
 from waiting import eventually
@@ -107,6 +107,35 @@ def test_remote_worktree_and_close_wait_for_cleanup(tmp_path: Path) -> None:
     assert _journal.close_dispatch(tmp_path, "task-1") == "closed: dispatch task-1"
 
 
+def reserve_task_key(home: Path, repo: Path, key: str, *, remote: bool = False) -> None:
+    assert reserve(home, repo=repo, launch={"remote": "pending"} if remote else None)
+    # Seed a format-1 request record using the existing journal fixture.
+    with sqlite3.connect(_home.dispatch_journal(home)) as db:
+        db.execute("UPDATE dispatches SET request = json_set(request, '$.task_key', ?) WHERE id = 'task-1'", (key,))
+
+
+def test_task_key_lookup_skips_its_own_prior_row_in_cleanup(tmp_path: Path) -> None:
+    key = "20261217-094500-c3d4/2"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    reserve_task_key(tmp_path, repo, key, remote=True)
+    assert _journal.claim(tmp_path, "task-1", os.getpid(), 1)
+    assert _journal.finish(tmp_path, "task-1", os.getpid(), "done", exit_code=0, settlement_cleanup=True)
+    assert _journal.task_dispatch(tmp_path, repo, key, skip=None) == "task-1"
+    assert _journal.task_dispatch(tmp_path, repo, key, skip="task-1") is None
+
+
+def test_task_key_in_other_repository_is_not_refused(tmp_path: Path) -> None:
+    key = "20261217-094500-c3d4/2"
+    repo = tmp_path / "repo"
+    other = tmp_path / "other"
+    repo.mkdir()
+    other.mkdir()
+    reserve_task_key(tmp_path, repo, key)
+    assert _journal.task_dispatch(tmp_path, other / ".." / "repo", key, skip=None) == "task-1"
+    assert _journal.task_dispatch(tmp_path, other, key, skip=None) is None
+
+
 @pytest.mark.parametrize(
     ("worker", "holds_folder", "contained"),
     [("local", True, False), ("container", True, True), ("container:analysis", True, True), ("build-box", False, False), ("ssh:local", False, False)],
@@ -149,13 +178,13 @@ def test_remote_outputs_stay_reserved_until_the_phase_clears(tmp_path: Path) -> 
     outputs = {temp_file(tmp_path, name) for name in ("report.md", "report.md.stdout.md", "report.md.log", "report.md.last.md", "report.md.task-1.unimported.bundle")}
     outputs.update(Path(path) for path in streams)
     assert _journal.claim(tmp_path, "task-1", os.getpid(), 1)
-    assert not _journal.finish_late(tmp_path, "task-1", "lost", succeeded=True, exit_code=0)
+    assert _journal.finish_late(tmp_path, "task-1", "lost", succeeded=True, exit_code=0) is None
     _journal.reconcile(tmp_path)
     row = _journal.get(tmp_path, "task-1")
     assert row is not None
     assert row["state"] == "lost"
     assert _journal.reserved_outputs(tmp_path) == outputs
-    assert _journal.finish_late(tmp_path, "task-1", "lost", succeeded=True, exit_code=0)
+    assert _journal.finish_late(tmp_path, "task-1", "lost", succeeded=True, exit_code=0) == "done"
     assert _journal.reserved_outputs(tmp_path) == outputs
     assert _journal.clear_cleanup(tmp_path, "task-1")
     assert _journal.reserved_outputs(tmp_path) == set()

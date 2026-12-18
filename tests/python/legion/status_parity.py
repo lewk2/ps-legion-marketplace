@@ -25,7 +25,7 @@ def status_home(tmp_path: Path) -> tuple[Path, Path]:
         ),
         encoding="utf-8",
     )
-    paths = [".legion/configuration/project.json", ".legion/configuration/workflow.md", ".legion/scripts/index.md", ".legion/state/handoff.md"]
+    paths = [".legion/configuration/project.json", ".legion/configuration/workflow.md", ".legion/scripts/index.md", ".legion/state/handoff/keeper.md"]
     for name in paths:
         path = repo / name
         path.parent.mkdir(parents=True, exist_ok=True)

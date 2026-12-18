@@ -1,4 +1,4 @@
-# Plan a member run, then admit and start it under the dispatch and lease locks.
+# Plan a member run, then admit and start it under the dispatch lock and repository guard.
 
 import hashlib
 import json
@@ -36,7 +36,7 @@ from legion.core import (
     _stop_event,
 )
 from legion.core._detach import DetachError, spawn_detached
-from legion.core._launch_record import LAUNCH_ID, read_guardian_launch
+from legion.core._launch_record import LAUNCH_ID, GuardianLaunch
 from legion.core._plugin import PackagedToolsError, tool_file
 from legion.core._run import hidden_creation_flags, is_member, launch_environment
 from legion.core._session_id import valid_session_id
@@ -49,6 +49,7 @@ from legion.core._settings_models import (
     container_name,
     resolve_worker,
 )
+from legion.core._strategy_models import TaskKey
 from legion.core._validate import placement_refusal
 from legion.services import workers
 from legion.services.accounts._accounts import AccountError, get_tool
@@ -71,8 +72,9 @@ from legion.services.dispatch._remote_run import probe_worker_account
 from legion.services.dispatch._security import SecurityError
 from legion.services.dispatch._tool_version import require_local_member_version, require_member_version
 from legion.services.limits._summary import limit_summary
-from legion.services.repository import _lease
+from legion.services.repository import _guard, _lease
 from legion.services.runs._entry import RunLayout, RunRefusalError, run_layout
+from legion.services.strategy import _activity
 from legion.services.workers._setup import DIFFERENT_MACHINE, read_hello, refusal
 from legion.services.workers._ssh import FAILURES, require_system
 
@@ -102,6 +104,7 @@ class Request(BaseModel):
     resume: DispatchId | None = None
     expected_minutes: ExpectedMinutes | None = None
     task: TaskTitle | None = None
+    task_key: TaskKey | None = None
     attachments: list[Path] = Field(default=[], description="Absolute host paths of files to supply in the member's inbox.")
 
     @model_validator(mode="after")
@@ -326,6 +329,10 @@ def _check_worktree_identity(request: Request) -> None:
 def _check_worktree(home: Path, request: Request, key: str, *, contained: bool, pinned_commit: str | None) -> str | None:
     _check_worktree_identity(request)
     _journal.reconcile(home, recover_contained=contained)
+    if request.task_key is not None:
+        holding = _journal.task_dispatch(home, request.repo, request.task_key, skip=request.resume)
+        if holding is not None:
+            raise _RefusalError(f"active dispatch for this task: {holding}")
     if conflict := _journal.worktree_conflict(home, key):
         id, _ = conflict
         raise _RefusalError(f"{request.worktree} has unsettled dispatch {id}")
@@ -451,7 +458,10 @@ def _repeat(home: Path, request: Request, row: _journal.Row) -> Receipt:
     previous["resume"] = launch.get("resume")
     if "review_git_dir" in launch:
         previous["worktree"] = None
-    for key, value in request.model_dump(exclude={"id", "attachments"}).items():
+    inputs = request.model_dump(exclude={"id", "attachments"})
+    if previous["resume"] is not None and request.task_key is None:
+        inputs["task_key"] = previous.get("task_key")
+    for key, value in inputs.items():
         stored = previous.get(key)
         if isinstance(value, Path) and isinstance(stored, str) and _home.same_path(value, Path(stored)):
             continue
@@ -516,9 +526,9 @@ def guest_account(home: Path, agent: Agent, repo: Path, worktree: Path) -> Path:
     return _security.guest_folder(home, agent, _settings_io.load(home), (repo, worktree, common, worktree_common, git_dir))
 
 
-def _resume_record(home: Path, request: Request, worker: ResolvedWorker, bound_account: list[str | None]) -> tuple[str | None, dict | None]:
+def _resume_record(home: Path, request: Request, worker: ResolvedWorker, bound_account: list[str | None]) -> tuple[Request, str | None, dict | None]:
     if request.resume is None:
-        return None, None
+        return request, None, None
     prior = _journal.get(home, request.resume)
     if prior is not None:
         previous = json.loads(prior["launch"])
@@ -535,7 +545,14 @@ def _resume_record(home: Path, request: Request, worker: ResolvedWorker, bound_a
             and matches_launch_account(previous, worker, bound_account)
             and original["account"] == request.account
         ):
-            return session, previous
+            prior_key = original.get("task_key")
+            if request.task_key is None:
+                request = request.model_copy(update={"task_key": prior_key})
+            elif prior_key is None:
+                raise _RefusalError(f"resume cannot add task key {request.task_key}; start a fresh dispatch")
+            elif request.task_key != prior_key:
+                raise _RefusalError(f"resume keeps task key {prior_key}")
+            return request, session, previous
     raise _RefusalError(f"cannot resume {request.resume}; use a settled dispatch with a session on the same account, worker and worktree")
 
 
@@ -552,8 +569,7 @@ def _reserve_and_spawn(
     worker: ResolvedWorker,
     plan: _Plan,
     previous: Mapping[str, object] | None,
-    launch_id: str,
-    caller: str,
+    guardian: GuardianLaunch,
     container: _contained.Container | None,
     layout: RunLayout,
     remote: _RemoteRun | None,
@@ -632,6 +648,7 @@ def _reserve_and_spawn(
             worktree_key=key,
             brief=str(request.brief),
             task=request.task,
+            task_key=request.task_key,
             intent=request.intent,
             report=str(report),
             stdout=str(stdout),
@@ -643,8 +660,8 @@ def _reserve_and_spawn(
             tool=agent.tool,
             model=request.model,
             mode=request.mode,
-            caller=caller,
-            launch_id=launch_id,
+            caller=guardian.guardian,
+            launch_id=guardian.lease.launch_id,
             expected_minutes=request.expected_minutes,
             launch=launch,
         )
@@ -667,18 +684,7 @@ def _reserve_and_spawn(
     )
 
 
-def _require_lease(repo: Path, conversation: _lease.Conversation, action: str) -> None:
-    lease = _lease.state(repo, conversation=conversation)
-    if lease.state != "yours":
-        tool = lease.lease.tool if lease.lease else ""
-        field, thread = _lease.conversation_evidence(tool, conversation) if tool else ("", "")
-        if field and not thread:
-            raise _RefusalError(f"the {tool.title()} thread of this call is unknown; retry from the session's CLI or an MCP client that supplies conversation metadata")
-        raise _RefusalError(f"{action} requires the overseer lease for the repository")
-
-
-def _require_active_dispatch(home: Path, repo: Path, conversation: _lease.Conversation) -> None:
-    _require_lease(repo, conversation, "dispatch")
+def _require_no_update(home: Path) -> None:
     if _stop_event.stop_raised(home):
         raise _RefusalError("an update is running; try again after it")
 
@@ -688,7 +694,13 @@ def _require_repository(repo: Path) -> None:
         raise _RefusalError(f"{repo} is not a Git repository")
 
 
-def close_dispatch(home: Path, id: str, *, conversation: _lease.Conversation = None, progress: Callable[[str], None] | None = None) -> str:
+def close_dispatch(
+    home: Path,
+    id: str,
+    *,
+    progress: Callable[[str], None] | None = None,
+    warn: Callable[[str], None] | None = None,
+) -> str:
     if is_member(os.environ):
         raise _RefusalError("a member cannot close a dispatch")
     row = _journal.get(home, id)
@@ -697,14 +709,18 @@ def close_dispatch(home: Path, id: str, *, conversation: _lease.Conversation = N
     request = json.loads(row["request"])
     launch = json.loads(row["launch"])
     repo = _home.resolve_directory(Path(request["repo"]))
-    with _lease.guard(repo):
-        _require_lease(repo, conversation, "dispatch_close")
+    with _guard.guard(repo) as guard:
+        caller = _lease.require_guardian(repo, home)
         result = _journal.close_dispatch(home, id)
-        if (git_dir := launch.get("review_git_dir")) and result.startswith("closed:"):
-            # Settle ownership once. A repeated close must not remove a later checkout at this path.
-            warning = _remove_review_checkout(repo, Path(request["worktree"]), launch["commit"], git_dir)
-            if warning:
-                result += f"\n{warning}"
+        if result.startswith("closed:"):
+            if git_dir := launch.get("review_git_dir"):
+                # Settle ownership once. A repeated close must not remove a later checkout at this path.
+                warning = _remove_review_checkout(repo, Path(request["worktree"]), launch["commit"], git_dir)
+                if warning:
+                    result += f"\n{warning}"
+            warning = _activity.note(repo, home, guard, f"dispatch: closed {id}", caller.guardian)
+            if warning and warn is not None:
+                warn(warning)
 
     account = request["account"]
     # Closing is final even if the account was removed or its quota is unavailable.
@@ -795,8 +811,8 @@ def _preflight_remote(agent: Agent, worker: str, identity: str, system: WorkerSy
     return _RemoteRun(run_layout(path, token), identity, root, system)
 
 
-def start(home: Path, request: Request, *, conversation: _lease.Conversation = None, copy_progress: Callable[[str], None] | None = None) -> Receipt:
-    request, receipt = _admit(home, request, conversation=conversation, copy_progress=copy_progress)
+def start(home: Path, request: Request, *, copy_progress: Callable[[str], None] | None = None) -> Receipt:
+    request, receipt = _admit(home, request, copy_progress=copy_progress)
     found = attention(home, request.repo)
     payload: _AttentionPayload = {"wait": found.wait, "collect": found.collect}
     if found.error is not None:
@@ -805,12 +821,12 @@ def start(home: Path, request: Request, *, conversation: _lease.Conversation = N
     return receipt
 
 
-def _admit(home: Path, request: Request, *, conversation: _lease.Conversation, copy_progress: Callable[[str], None] | None) -> tuple[Request, Receipt]:
-    launch_id = os.environ.get(LAUNCH_ID, "")
+def _admit(home: Path, request: Request, *, copy_progress: Callable[[str], None] | None) -> tuple[Request, Receipt]:
     try:
         if is_member(os.environ):
             raise _RefusalError("a member cannot dispatch another member")
         request = _normalize(request)
+        _lease.require_guardian(request.repo, home)
         preflight_error: Exception | None = None
         plan = agent = previous = None
         bound_account = worker = None
@@ -830,14 +846,17 @@ def _admit(home: Path, request: Request, *, conversation: _lease.Conversation, c
                 if selected is None:
                     raise _RefusalError(f"unknown account '{request.account}'")
                 agent, worker = selected
+                tool = get_tool(agent.tool)
+                if "member" not in tool.roles:
+                    raise _RefusalError(f"Tool {agent.tool} cannot run as a member. Choose a member account.")
                 bound_account = fingerprint(home, agent, worker)
                 destination = worker.kind
-                session, previous = _resume_record(home, request, worker, bound_account)
+                request, session, previous = _resume_record(home, request, worker, bound_account)
                 if destination == "container":
                     layout = guest_layout(token)
                 else:
                     _require_repository(request.repo)
-                    _require_active_dispatch(home, request.repo, conversation)
+                    _require_no_update(home)
                     _check_worktree_identity(request)
                     if destination == "ssh":
                         assert worker.alias is not None
@@ -849,14 +868,12 @@ def _admit(home: Path, request: Request, *, conversation: _lease.Conversation, c
                             if not isinstance(root, str) or not isinstance(prior_token, str) or run_layout(type(layout.repo)(root), prior_token).repo != layout.repo:
                                 raise _RefusalError(f"cannot resume {request.resume}; the worker checkout path changed. Start a fresh dispatch with a new id.")
                     else:
-                        tool = get_tool(agent.tool)
                         program = target(agent, tool, home, worker=worker)
-                        if tool.minimum_member_version is not None:
-                            require_local_member_version(tool, program)
+                        require_local_member_version(tool, program)
                         layout = run_layout(_exchange.local_run_base(home), token)
                 plan = _plan(agent, request, session, layout)
                 if destination == "container":
-                    _require_active_dispatch(home, request.repo, conversation)
+                    _require_no_update(home)
                     selector = previous["worker"] if previous is not None else worker.selector
                     container = _preflight_contained(home, request, agent, selector, previous)
                 snapshot = staged.enter_context(_attachments.stage(home, request.repo, request._checkout, request.attachments, progress=copy_progress))
@@ -864,7 +881,6 @@ def _admit(home: Path, request: Request, *, conversation: _lease.Conversation, c
                 DispatchError,
                 _attachments.AttachmentError,
                 SecurityError,
-                _lease.LeaseError,
                 _settings_io.SettingsError,
                 AccountError,
                 LauncherError,
@@ -887,21 +903,20 @@ def _admit(home: Path, request: Request, *, conversation: _lease.Conversation, c
                 assert snapshot is not None
                 assert layout is not None
                 _require_repository(request.repo)
-                with _lease.guard(request.repo), ExitStack() as preparing:
-                    _require_active_dispatch(home, request.repo, conversation)
+                with _guard.guard(request.repo) as guard, ExitStack() as preparing:
+                    guardian = _lease.require_guardian(request.repo, home)
+                    _require_no_update(home)
                     if worker.kind == "local":
                         target(agent, get_tool(agent.tool), home, worker=worker)
-                    launch = read_guardian_launch(home, launch_id)
                     prepared, commit, git_dir = preparing.enter_context(_prepare_review(request, review_tree))
-                    return request, _reserve_and_spawn(
+                    receipt = _reserve_and_spawn(
                         home,
                         prepared,
                         agent,
                         worker,
                         plan,
                         previous,
-                        launch_id,
-                        launch.guardian if launch else "",
+                        guardian,
                         container,
                         layout,
                         remote,
@@ -910,6 +925,9 @@ def _admit(home: Path, request: Request, *, conversation: _lease.Conversation, c
                         commit,
                         git_dir,
                     )
+                    suffix = f" for {request.task_key}" if request.task_key is not None else ""
+                    _activity.note(request.repo, home, guard, f"dispatch: started {request.id}{suffix}", guardian.guardian)
+                    return request, receipt
     except (
         _RefusalError,
         _attachments.AttachmentError,

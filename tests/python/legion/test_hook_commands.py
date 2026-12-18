@@ -130,7 +130,9 @@ def test_windows_hook_command(plugin: Path, tmp_path: Path, shell: str, key: str
 def test_orchestrated_hook_imports_only_the_standard_library(plugin: Path, tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     (repo / ".legion" / "state").mkdir(parents=True)
-    (repo / ".legion" / "state" / "handoff.md").write_text("## Goal\nM1\n", encoding="utf-8")
+    for name in ("configuration/project.json", "configuration/workflow.md", "scripts/index.md"):
+        (repo / ".legion" / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / ".legion" / name).write_text("fixture", encoding="utf-8")
     home = tmp_path / "home"
     script = """
 import runpy, sys

@@ -2,7 +2,7 @@
 
 - **Install or remove Legion** · [Requirements](#requirements) · [Install](#install) · [Bootstrap options](#installer-parameters) · [Update a running installation](#running-sessions-and-the-stop-event) · [Uninstall](#uninstall)
 - **Set up an account** · [First run](#first-run) · [Choose placement](#member-placement) · [Container bases](#named-container-base) · [SSH workers](#remote-workers)
-- **Operate a repository** · [Command lookup](#legion-commands) · [Modes and leases](#modes) · [Strategy](#strategy-commands-and-tools) · [Telegram](#pairing-telegram) · [Teams](#pairing-and-repairing-teams)
+- **Operate a repository** · [Command lookup](#legion-commands) · [Modes](#modes) · [Strategy](#strategy-commands-and-tools) · [Telegram](#pairing-telegram) · [Teams](#pairing-and-repairing-teams)
 - **Run a member** · [Access and consent](#member-security) · [Run lifecycle](#one-run-lifecycle) · [Dispatch and collect](#member-dispatches) · [Account limits](#account-limits)
 - **Find configuration and guidance** · [Files and folders](#files-and-folders) · [Knowledge](#knowledge-baseline) · [Skills](#skills)
 
@@ -105,7 +105,7 @@ Contributors can follow [Adding a CLI](adding-a-cli.md) to add and verify a tool
 - `plugins/legion/helpers.json` lists the helper programs `legion tool install --tool <id>` can install, such as git or node, with their checks and download steps.
 - `tools/generate.py` refreshes the tools index, repository tools index, editor schemas, bootstrap copies and native hook JSON. Edit the native hook templates in the tool skills and regenerate.
 - Run `uv run --no-project python tools/flaky.py` with an authenticated GitHub CLI to find failures across the latest 100 completed runs per workflow. Use `--integration-only` for integration results or `--json` for machine-readable output. `--workflow stress.yml` reads only the stress runs and `--since <sha or YYYY-MM-DD>` counts only runs from that commit or date on; a clean scan says "zero failures".
-- Before a release, start the `stress` workflow (input `repeats`, default 5) on the release commit; it runs the process tests repeatedly on Windows, macOS and Linux with six workers. Done means zero failures.
+- When investigating a flaky failure, start the `stress` workflow on demand. It repeats the process tests on Windows, macOS and Linux with six workers per system (`repeats` defaults to 5). Run `uv run --no-project python tools/flaky.py --workflow stress.yml --since <sha>` to review failures and JUnit coverage for runs created on or after that commit’s date.
 
 ### Prerequisites and CLI guides
 
@@ -196,6 +196,8 @@ Install, update, uninstall, setup and `legion account add` show their plans and 
 
 Setup installs the command from the plugin copy using `uv tool install` and the plugin's `uv.lock`. The same plan includes `uv tool update-shell` to edit the shell profile or Windows user PATH. Dry runs list it. Without approval, setup makes no edits.
 
+The standard installation has prebuilt Windows ARM64 wheels wherever the lock includes Windows x64 wheels for CPython 3.12 to 3.15. The optional Teams dependency `dependency-injector` lacks a Windows ARM64 wheel. If an install stops with a compiler error such as a missing `link.exe`, report your OS, architecture and Python version.
+
 If the command is installed but its folder is missing from PATH, status reports it and setup offers just the PATH repair. Windows checks saved user and machine PATH. macOS and Linux check the shell's current PATH. Open a new terminal if needed.
 
 The footprint index is `~/.legion/footprints.json`. It records what legion needs to find again: the user PATH entries of the portable tools it installs.
@@ -250,7 +252,7 @@ assigned Guardian: none
 
 Add preferences later in your own words. The overseer saves how it talks to you (tone, format, question style, voice) in its Guardian's profile, `~/.legion/guardians/<id>/profile.md`, and everything else in notes. A session not started by `legion` in the repository has no Guardian and follows the notes.
 
-Open the repository with `legion` and run `legion lease take` from the resulting Guardian session. Taking the lease replaces the previous holder. While a lease is held, only its holder can change goals or the backlog. An overseer that loses the lease stops overseeing and tells you where to continue.
+Open the repository with `legion` and run `legion context refresh` from the resulting Guardian session. It rebuilds only that session's context pack and takes no ownership. Context refresh, the takeover brief, saved notes and changes to goals or the backlog need a session opened through Legion for the repository. Several Guardians can work in one repository, each with its own handoff.
 
 ### Legion commands
 
@@ -284,7 +286,7 @@ Run `legion help` for the full list.
 `legion run --account <id> -- <tool arguments>` runs the account's own CLI with that account's folder, so what you do there (a sign-in, a plugin install, a setting) changes that account only. Put `--` before the tool's arguments.
 
 - Without arguments after `--`, it starts the tool interactively in the current folder. Resume the session of a Foundry-backed Copilot account this way.
-- Legion records interactive account runs using the selected tool's mode list. Use the repository launcher when you need a Guardian session that can take the lease.
+- Legion records interactive account runs using the selected tool's mode list. Use the repository launcher when you need a Guardian session for repository commands.
 - Only accounts on this machine run. An SSH or container account is refused with a message naming where it runs, and nothing starts.
 - A missing CLI stops with the `legion tool install` hint; an unknown id exits 1.
 - Copilot launches and sign-in use the selected account's folder. Legion removes inherited `COPILOT_`, `GH_` and `GITHUB_` variables and gives GitHub CLI an empty configuration folder.
@@ -315,11 +317,12 @@ To prepare an SSH login, enroll the worker and sign in, see [Remote workers](#re
 | Command | What it does |
 | --- | --- |
 | `legion [--guardian <id>] [--channel <id> \| --no-channel]` | Start the assigned Guardian or select one. |
-| `legion pick [--guardian <id>] [--channel <id> \| --no-channel]` | Choose the overseer's account and at most one channel selector. |
+| `legion pick [--guardian <id>] [--channel <id> \| --no-channel]` | Choose the overseer's account. Repeat `--channel` to select several bindings in order. |
 | `legion lease take\|status\|release` | Manage the repository's overseer lease. |
-| `legion takeover-brief --json [--repo <path>]` | Read takeover context and local account limits (MCP `takeover_brief`). |
+| `legion context refresh [--repo <path>]` | Rebuild this launch's context pack and print where to read it. |
+| `legion takeover-brief --json [--repo <path>]` | Read takeover context and local account limits once, after the pack (MCP `takeover_brief`). |
 | `legion dispatch-close <id>` | Close a finished dispatch and show its account limits (MCP `dispatch_close`). |
-| `legion status` | Show accounts, channels, knowledge, repository and work. |
+| `legion status` | Show accounts, channels and their supported tools, knowledge, repository and work. |
 
 #### Set up or dismiss a repository
 
@@ -341,11 +344,11 @@ A bare `legion` offers to set up Private orchestration when the repository needs
 2. Keep the local `.legion/guardian` assignment outside Git. Launch refuses a tracked assignment. An unattended launch needs a prepared repository, an assigned or explicit Guardian and an account selectable without prompting.
 3. Close the session before moving its Guardian to another repository or selecting a different one here. To choose again, remove `.legion/guardian` after closing, then run `legion`.
 
-A bare launch connects the Guardian’s last selected channel when the tool supports it, otherwise its first supported binding in settings order. `--channel` confirms an owned, supported channel. `--no-channel` selects console-only for this launch. [Launcher defaults](../plugins/legion/skills/legion-personalisation/references/launcher.md)
+The launcher offers only accounts whose tools declare the `overseer` role, including for pairing. It skips a saved account without it, and refuses an explicit `--account` or `--tool` for a tool without it. `legion run` is unaffected. Bare launch attaches the Guardian's supported channels in settings order. Legion supervises the first one. To receive Teams messages, select that channel explicitly or put it first. Use `legion status` to see which tools support each binding. Telegram and Teams work with Claude and Codex. An explicit `--channel` request for an unsupported tool stops before launch. `--no-channel` selects console-only for this launch. [Launcher defaults](../plugins/legion/skills/legion-personalisation/references/launcher.md)
 
 Legion uses the naming options declared by each CLI skill. Claude receives the name on start and resume, and Copilot receives it on start. The name uses the Guardian ID and repository folder, for example `my-guardian · my-project`. Copilot keeps the saved session's name on resume. Codex has no launch option to set a session name.
 
-A bare launch can reopen the exact conversation recorded for the repository, Guardian and account when the tool can verify it. Copilot needs the saved session folder. Member resume instead uses the ID of a settled dispatch with a session UUID on the same account, worker and checkout.
+Each repository and Guardian has its own saved launch. A bare launch can reopen its conversation when the account matches and the tool can verify the session. Copilot needs the saved session folder. Member resume uses the ID of a settled dispatch with a session UUID on the same account, worker and checkout.
 
 The launcher prints a size warning when the overseer's context pack exceeds 48 KiB. It shows the sizes of your contributions and keeps the full text. At startup it removes context folders whose launch receipts are gone.
 
@@ -364,11 +367,15 @@ Local Copilot members require Copilot CLI 1.0.125 or later. Legion checks the se
 
 `legion wait` and both first and repeat `legion collect` show recorded failure reasons. Legion names the requested model and account and suggests picking another model for Copilot's unavailable-model error. For Codex, the hint applies only to the ChatGPT-account wording on the final nonempty stderr line. Claude uses the general failure output, and its fallback can contain the CLI result. For other nonzero exits without a report, Legion gives the path to the saved member error output (`<log>.member-stderr`) when available.
 
+Dispatch admission, collect and close wait up to 5 seconds for another session's repository work. If Legion says `repository is busy in another session; try again`, retry once the other session finishes its repository operation. Use the same ID and inputs when retrying admission. The background runner waits up to 60 seconds for the repository before reporting that settlement needs attention.
+
 ##### Submit or recover a request
 
-1. Hold the repository lease and call MCP `dispatch` with one `request` naming the account, repository, worktree, instruction and report paths, a dispatch ID, and an `intent`. Write one or two plain sentences on why the run is needed and what it changes, using 1–200 characters on one line. Legion keeps the intent for status and gives the member the brief. Codex supplies its thread ID in the MCP metadata.
-2. Read the receipt for the runner PID (when available), evidence paths and repository runs that need a wait or collection. A failed attention check reports its error. A refused dispatch returns the reason.
+1. From a Guardian session for the repository, call MCP `dispatch` with one `request` naming the account, repository, worktree, instruction and report paths, a dispatch ID, and an `intent`. Write one or two plain sentences on why the run is needed and what it changes, using 1–200 characters on one line. Legion keeps the intent for status and gives the member the brief.
+2. Read the receipt for the runner PID (when available), evidence paths and repository runs that need a wait or collection. A failed attention check reports its error. A refused dispatch returns the reason. A fresh or resumed dispatch requires a tool that declares `member`, checked before the run is prepared. Repeating an existing ID still recovers its receipt.
 3. The runner continues after MCP stdin closes. After cancellation or disconnection, repeat the same ID and inputs to recover the receipt. If the earlier record has no worker, settle any outstanding result with `legion collect <id>` and use a fresh dispatch ID for a repeat or resume.
+
+Use `task_key` to tie a roadmap dispatch to `<milestone-id>/<n>`. If Legion names a dispatch already holding that task, choose other work or coordinate with its starter. A resume keeps the earlier key. [Dispatch inputs and refusals](../AI.md#dispatch-and-strategy)
 
 ##### Supply private inputs
 
@@ -385,8 +392,8 @@ A blocked run fails with `limit reached on <account>, resets <time>` in `wait`. 
 ##### Wait, settle and close
 
 1. Use `legion progress <id>` for the latest 64 KiB of available member output and skipped-byte count. Use `legion wait <id>` for the journaled outcome. Claude Code overseers wait in the background and repeat after `overdue`. Codex and Copilot use bounded `--timeout 60` cycles and check the inbox between waits.
-2. After restart, reconcile dispatch IDs from the takeover brief and handoff. The runner normally collects automatically. For an unsettled result, run `legion collect <id>` as lease holder.
-3. Once collected, call `dispatch_close` with the ID or run `legion dispatch-close <id>` under the dispatch repository's current lease. Codex supplies the calling thread ID. Closing removes the private attachment snapshot, preserves the journal and evidence, and prints one line of account limits after the result. [Dispatch tool inputs and results](../AI.md#mcp-tools)
+2. After restart, reconcile dispatch IDs from the takeover brief and handoff. The runner normally collects automatically, even after the starting Guardian exits. Any Guardian of the run's repository can run `legion collect <id>` to settle it.
+3. Once collected, call `dispatch_close` with the ID or run `legion dispatch-close <id>` from a Guardian session for the run's repository. Closing removes the private attachment snapshot, preserves the journal and evidence, and prints one line of account limits after the result. [Dispatch tool inputs and results](../AI.md#mcp-tools)
 
 If close asks you to remove leftover files, find the run's attachment folder under `<home>/.legion/run/`. Its name is the `attachment_directory` in that dispatch's launch record in `<home>/.legion/dispatch.sqlite3`. Remove the leftover entries in that folder, then close the dispatch again.
 
@@ -422,8 +429,10 @@ When a member hits a quota during a run, `wait` reports the hit and its reset in
 
 | Command | What it does |
 | --- | --- |
-| `legion goals list` / `legion goals show <id-or-title-part>` | Show the current goal and milestone, or one goal with milestones and queue. |
+| `legion goals list` / `legion goals show <id-or-title-part>` | Show the full open roadmap, or look up one goal with its milestones and queue. |
 | `legion backlog list` / `legion backlog show <id>` | List parked requests or show one item. |
+| `legion activity <tag>` | List roadmap changes, dispatch activity and note saves since a tag, oldest first, with who made each one (`outside` when no Guardian is recorded). A tag older than the log, or `none`, says `read fresh`. Run from the main checkout. Members cannot use it. The MCP equivalent is `activity`. |
+| `legion repair [--repo <path>]` | Repair the strategy activity record after reconciling interrupted writes in Git, or rebuild a lost tag record. Run from the main checkout in a session opened through Legion for the repository, as for a strategy write. |
 | `legion remember TEXT [--scope repo\|global\|team\|knowledge] [--override] [--repo <path>] --json` | Save a durable owner choice or record a lesson candidate for Reflect. The MCP equivalent is `remember`. |
 
 ##### Read the queue or find a receipt
@@ -431,6 +440,12 @@ When a member hits a quota during a run, `wait` reports the hit and its reset in
 Goal and backlog reads accept `--json` and `--all`. Owner-ordered items come first. The overseer follows the approved order. When the queue runs out, it records what is waiting and asks which item to take next.
 
 Task numbers stay fixed across reordering and parallel work. `goals list` and `goals show` mark open dropped tasks `(dropped)`. Goals, milestones and backlog items can show a tracker reference such as `github#142`.
+
+Plain `goals list` labels each item with its status. In an active milestone the first planned task shows `(next)` instead of `(planned)`. Each active or waiting milestone shows its recorded stage and marks the closing steps from Rethink through Close-out as done, current or ahead for that pass. The listing flags multiple current milestones once and calls out missing stages and read problems. It reports empty task lists for current milestones on clean reads.
+
+Goal and backlog reads also say the tag of each state file they read, taken from the same bytes they return. While a write is interrupted, the read shows that message instead of tags. Members and linked worktrees read without tags.
+
+Run `legion activity hp5ydxf1da` with a tag from a roadmap read to see entries such as `dispatch: started review-login`, `dispatch: collected review-login done`, `dispatch: closed review-login` or `dispatch: abandoned review-build`.
 
 The MCP read tools `goals` and `backlog` return the same JSON as the corresponding commands. Pass `action` as `list` or `show`, `id` for `show`, and optional `all` and `repo`. `--all` adds archived summaries from the history indexes. For a closed task, find its receipt in `goals list --all`. For a closed goal, milestone or backlog item, use `show <id> --all`.
 
@@ -444,9 +459,11 @@ When planning or closing a goal or milestone, a read-only member checks every op
 
 ##### Write, move or close work
 
-Strategy writes create, edit, move, reorder or close work. A title is 1 to 60 characters on one line. Picking up a parked request creates linked work and closes the original in one commit. If you see `changed since you read it; read it again`, refresh before retrying. [MCP action guide](../plugins/legion/skills/legion-overseer/references/read-tools.md#strategy)
+Strategy writes create, edit, move, reorder or close work. A title is 1 to 60 characters on one line. Picking up a parked request creates linked work and closes the original in one commit. Writes run only in the main checkout, need a session opened through Legion for the repository (a plain shell is refused with `open this repository through Legion`), and a close, drop, move or pick-up refuses to delete a file that is not saved in the last commit (`commit or restore <path> first`). MCP writes must send the tags from a read and are refused if a file the write guards has changed (`{}` only when the write touches no existing file and no order file; a missing order file needs its `none`). Follow the refusal's log hint when it gives one, and reread the affected work before retrying. [MCP action guide](../plugins/legion/skills/legion-overseer/references/read-tools.md#strategy)
 
 **Create.** Supply the owner's shaped words as `intent`. The item and its editable Markdown companion commit together. The companion quotes the intent, followed by `item.reason` for a backlog item or `why` for a goal or milestone when supplied. Tasks have no companion.
+
+If Legion reports an interrupted write, commit or restore the listed files in the state Git repository, then run `legion repair`. A clean state checkout rebuilds a missing tag record automatically. If repair is still needed, follow the message. Read the affected items again before retrying a write.
 
 **Milestone stage.** Read the stage with `legion goals list --json` or `legion goals show <id-or-title-part> --json`. On entering a stage, use `goals_write` with action `set` and `target.kind` set to `milestone`. Send the full milestone at its read revision with `stage` set to a name from the [milestone flow](../plugins/legion/skills/legion-overseer/references/milestone-flow.md). Waiting and paused milestones retain their stage. Planned, done and dropped milestones have none.
 
@@ -468,7 +485,7 @@ The check is read-only. It prints one line per finding and exits 1 if it finds a
 | --- | --- |
 | `legion --pair <id> [--guardian <g>]` | Pair a new Telegram channel using interactive Claude. |
 | `legion channel add --id <id> --kind telegram --target <chat> --guardian <id>` | Bind a verified Telegram destination to a Guardian |
-| `legion channel check --kind <kind> --account <account>` | Show channel prerequisites without launching a tool |
+| `legion channel check --kind telegram --account <account>` | Show prerequisites for the requested accounts without launching a tool. Only Claude checks for Bun. |
 | `legion channel remove --id <id>` | Remove a channel binding while its Guardian is asleep |
 | `legion telegram menu --channel <id>` | Set the selected channel bot's command menu |
 
@@ -486,7 +503,7 @@ Close the Guardian's session and run `legion --pair <id> --kind teams` from the 
 
 Run `legion channel check --kind teams --account <account>` for an active check or `legion status` for passive status. Open the channel with `legion --account <account> --channel <id>` using a local Claude or Codex subscription account. Legion reminds Claude users to check channel registration in the MCP log. A ready socket means the bot is connected. Claude delivery also requires registration under the organization's policy. [Teams diagnostics](../plugins/legion/skills/legion-teams/references/connect.md#check-and-open-the-channel)
 
-Claude replies with the `reply` tool and Codex reads Teams messages in the repository inbox. Either Guardian can pipe a reply to `legion teams send --channel <id>` from the active repository. [Teams sending guide](../plugins/legion/skills/legion-teams/references/send.md)
+Claude replies with the `reply` tool and Codex reads Teams messages in the Guardian's inbox. Either Guardian can pipe a reply to `legion teams send --channel <id>` from the active repository. [Teams sending guide](../plugins/legion/skills/legion-teams/references/send.md)
 
 ### Telegram command menu
 
@@ -502,9 +519,9 @@ Run `legion status` to find bot token files in tool-default channel folders. A s
 - Codex waits five seconds before retrying a crashed bridge, with up to five restarts in any rolling ten minutes. The terminal warns once when retries run out.
 - For Telegram on Claude, Legion warns once in the terminal and connected chat if the receiver fails to start within 60 seconds or the session stays open three seconds after the receiver exits. Close and reopen the session to reconnect.
 
-Claude sessions can download incoming Telegram audio to a file. The Codex inbox receives text or captions only. Both the Claude plugin and Legion sender send audio as a document. [Telegram audio](../plugins/legion/skills/legion-telegram/references/send.md#audio-in-and-out)
+Claude sessions can download incoming Telegram audio to a file. The Codex inbox receives text or captions only. Both the Claude plugin and Legion sender send audio as a document. [Claude audio](../plugins/legion/skills/legion-telegram/references/tools/claude.md#receive-and-reply) and [Codex audio](../plugins/legion/skills/legion-telegram/references/tools/codex.md)
 
-For offline voice recognition and spoken replies on any channel, see [legion-voice](../plugins/legion/skills/legion-voice/SKILL.md). The overseer sets it up with the owner's approval in `<home>/.legion/temp/voice`, shared across repositories. uv and ffmpeg are host prerequisites.
+For offline voice recognition and spoken replies on any channel, see [legion-voice](../plugins/legion/skills/legion-voice/SKILL.md). For incoming voice messages, the overseer checks for usable audio before asking to set up transcription. When audio is unavailable, it uses a usable caption or asks for text or a caption. The overseer sets up voice with the owner's approval in `<home>/.legion/temp/voice`, shared across repositories. uv and ffmpeg are host prerequisites.
 
 The console and each connected channel are equal; the rules are in the [personalisation skill](../plugins/legion/skills/legion-personalisation/SKILL.md#identity-and-hard-rules).
 
@@ -514,8 +531,8 @@ One overseer plans, dispatches tasks to other accounts, reviews results and keep
 
 | Mode | When | What happens |
 | --- | --- | --- |
-| Member | The overseer started this process with `LEGION_ROLE=member` and `LEGION_TASK` | One task, local commits, a report, and read access to strategy |
-| Overseer | You say continue, progress or next in a repo with `.legion/state/` | Takes the lease, reads the context pack in full, then the takeover brief, and continues the work |
+| Member | The overseer started this process with `LEGION_ROLE=member` and `LEGION_TASK` | One task, local commits, a report, and read access to strategy when the session exposes it |
+| Overseer | You say continue, progress or next in a repo with `.legion/state/` | Refreshes its context pack, reads it in full, then reads the takeover brief once, and continues the work |
 | Setup | You ask to set up orchestration | Creates the repo layout |
 | Ad hoc | Anything else | Nothing changes; an orchestrated repo shows one hint line |
 
@@ -525,32 +542,29 @@ A session you start yourself is never a legion member.
 
 - **Installer or knowledge notice.** If startup asks you to run the Legion installer, install the missing prerequisite and reopen the session. With knowledge on and a hub present, the overseer gets a topic list and sees `Legion baseline <id> (shipped lessons and methods) is not imported; follow legion-knowledge "Baseline".` when it needs to import the shipped baseline.
 - **Alternate home.** Legion passes its configured home to overseer accounts and members. Standalone hooks default to your login home. For a direct launch with an alternate `legion --home` installation, set `LEGION_HOME` to the same absolute path. Use the parent of `.legion` as `<home>`. Passing the data folder exits 1 and names its parent. [Account launcher and `legion run`](../DESIGN.md#accounts-and-legion-run)
-- **Outstanding waits or results.** Claude Code `Stop`, Codex `Stop` and Copilot `agentStop` hold a turn once and name runs needing a wait or collection. The overseer handles them without notifying the owner. A busy journal, heavy load or missing receipt or lease alias can suppress the reminder. A wait-home alias can cause one redundant wait. Codex needs one-time hook trust again after an update that adds the hook.
+- **Outstanding waits or results.** Claude Code `Stop`, Codex `Stop` and Copilot `agentStop` hold a turn once and name runs needing a wait or collection. The overseer handles them without notifying the owner. A busy journal, heavy load or missing receipt can suppress the reminder. A wait-home alias can cause one redundant wait. Codex needs one-time hook trust again after an update that adds the hook.
 - **Context reread.** At turn end, an overseer reads a fresh pack when the interval has elapsed or owner notes, Overrides, the Guardian profile or the workflow changed. A single continuation can include both a run reminder and the pack pointer. The pack names changed sources. If it says the session loaded older Legion skills, restart the session to load the installed version.
 
 ### Take over a repository
 
-1. Open the repository with `legion` and run `legion lease take` in its Guardian session. The command prints the lease result and a pointer to the context pack. Taking again refreshes the pack without rewriting the lease. Use `--repo <repo>` if the working directory changed. Put `--home <home>` before `lease` for an alternate launch home.
-2. A new take needs a launch receipt for this repository. A different repository gives `this session was started for <repo>`. A missing Guardian receipt (including direct `legion run` sessions) gives `open this repository with legion`.
-3. Taking the lease replaces the previous holder. Codex identifies both launch and conversation. An explicit take transfers the lease between conversations on one launch. Only the holder can release or dismiss while the lease is held. [Lease checks and stop rule](../plugins/legion/skills/legion-overseer/references/takeover.md#lease-checks)
+1. Open the repository with `legion` and run `legion context refresh` in its Guardian session. The command prints a pointer to the context pack. Read the pack in full, then read the takeover brief once. Repeat both after context compaction. Use `--repo <repo>` if the working directory changed. Put `--home <home>` before `context` for an alternate launch home.
+2. The refresh, the brief and saved notes need the session's Guardian launch receipt for this repository. A missing or other-repository receipt (including direct `legion run` sessions) gives `open this repository through Legion`. If the pack cannot be built, the command exits 1 with `context pack not built: <reason>`; resolve it before coordinating.
+3. Nothing takes over automatically. To reopen the same Guardian, finish its handoff and close the current launch first. A different Guardian reads the peer handoff listed in the brief and writes its own. [Takeover checks and stop rule](../plugins/legion/skills/legion-overseer/references/takeover.md#takeover-checks)
 
-Use the CLI from the lease-holding conversation if an MCP takeover brief, memory save or dispatch close is refused because the request omitted its conversation ID. Starting a dispatch requires that identity on the MCP request. Strategy writes can use the identity of the server's shell when the request omits it.
 
-If the lease names a tool absent from the packaged index, run `legion update` and restart the session before checking lease ownership again.
+Run `legion context refresh` at every takeover, including conversation resume and after context compaction. Read the pack in full, then recover current work from the takeover brief. Read the full handoff if its preview is truncated and reconcile it with the full set of open dispatches. [Takeover steps](../plugins/legion/skills/legion-overseer/references/takeover.md)
 
-Take the lease at every takeover, including conversation resume and after context compaction. Read the pack in full, then recover current work from the takeover brief. Read the full handoff if its preview is truncated and reconcile it with the full set of open dispatches. Recheck the lease immediately before dispatch. [Takeover steps](../plugins/legion/skills/legion-overseer/references/takeover.md)
-
-- **Context.** Repository mode, launch and routing, project file, scripts index and handoff. Owner notes, Guardian profile and workflow come from the context pack, which the overseer reads in full (stopping if it is not built).
+- **Context.** Repository mode, launch and routing, project file, scripts index, the caller's handoff and the other Guardians' handoff paths. Owner notes, Guardian profile and workflow come from the context pack, which the overseer reads in full (stopping if it is not built).
 - **Work.** Strategy summary, active and unclosed dispatches, lesson candidates and launch account's saved usage. Truncated files have paths and partial collections have follow-up reads.
-- **Messages.** If the brief reports pending messages, run `legion inbox read`. It reads only the inbox of the repository your session leased and refuses unless your session holds the lease; `--repo <root>` names a repository explicitly.
+- **Messages.** If the brief reports pending messages, run `legion inbox read`. From a Guardian session it reads that Guardian's messages. From your own shell, pass `--repo <root>` to read the assigned Guardian's messages. Sending saves the message first. A supported tool can then nudge the recipient's live thread once Legion knows its ID. [Send and read messages](../plugins/legion/skills/legion-overseer/references/inbox.md)
 
 ### Save a decision or route work
 
-The lease holder can use `remember` to save one line in the owner's words. The default scope, `repo`, saves a personal repository choice in the Legion home in Shared mode and in the inner workflow file in Private mode. Use `global` for a personal choice across repositories, `team` for the tracked workflow in Shared mode, or `knowledge` to queue a lesson candidate for Reflect. Filing a candidate in the knowledge hub requires the owner's approval.
+A Guardian session for the repository can use `remember` to save one line in the owner's words. The default scope, `repo`, saves a personal repository choice in the Legion home in Shared mode and in the inner workflow file in Private mode. Use `global` for a personal choice across repositories, `team` for the tracked workflow in Shared mode, or `knowledge` to queue a lesson candidate for Reflect. Filing a candidate in the knowledge hub requires the owner's approval.
 
 Use `--override` for an explicit owner override in either personal layer. It files the line under `## Overrides`. Put task requirements for members in the brief. A repeated line in the same section keeps its original date. The receipt gives the scope, file path and whether Legion saved or skipped the line. [Shared memory contract](../AI.md#shared-memory)
 
-Without a stated preference, the overseer picks among your eligible accounts by task, capacity and cost, never reviews code with the agent that wrote it, and says which account it chose. Your saved preferences take priority. Runs pass no model flag by default; a flag is passed only when owner notes name a model or allow a tier ([model tiers](../plugins/legion/skills/legion-overseer/references/task-loop.md#model-tiers)). Without owner preferences the overseer follows [default routing](../plugins/legion/skills/legion-overseer/references/task-loop.md#default-routing).
+The overseer follows your recorded review preferences. The reviewer is separate from the agent that wrote the change. For task and ad hoc reviews your notes leave open, the overseer prefers another provider when you have an eligible account there. Otherwise it uses a distinct eligible account on the builder's provider. The milestone Judge uses another provider where one is eligible. For the remaining choices, the overseer picks among eligible accounts by task, capacity and cost, and says which account it chose. Runs pass no model flag by default; a flag is passed only when owner notes name a model or allow a tier ([model tiers](../plugins/legion/skills/legion-overseer/references/task-loop.md#model-tiers)). See [default routing](../plugins/legion/skills/legion-overseer/references/task-loop.md#default-routing).
 
 Foundry agents use one Azure endpoint per agent, such as `https://<resource>.cognitiveservices.azure.com`, and the owner's `az` login. For an explicit provider configuration request, use the matching account guide with values already supplied by the owner. Model preferences for work remain in notes.
 
@@ -566,7 +580,7 @@ Before the first dispatch to a placement, the overseer explains the account's ac
 
 - **Host access.** A local member runs with your user rights, installed SDKs, PATH and tools. Its private one-commit checkout lives under `<home>/.legion/run/local/`. Include needed history in the brief and extra files in attachments.
 - **Assignment.** The overseer assigns a worktree and task. Members leave pushes and tool installation to the owner and report missing or incompatible tools. A member has the rights of the login running its coding tool.
-- **Strategy access.** Members can read goals and backlog through MCP. The overseer edits the handoff under lease. Strategy writes refuse members, non-holders of an active lease and unreadable leases. A free lease allows writes. For an unreadable lease, run `legion lease take`.
+- **Strategy access.** Members can list or show goals and backlog through MCP when their session exposes those tools. Otherwise, the overseer provides the needed evidence in the brief or read-only inbox. Each Guardian edits only its own handoff. Strategy writes refuse members and callers without a Guardian launch receipt for the repository. The lease plays no part in them.
 
 ### One run lifecycle
 
@@ -575,7 +589,7 @@ sequenceDiagram
     participant O as Overseer
     participant H as Legion host
     participant M as Member environment
-    O->>H: Dispatch under lease
+    O->>H: Dispatch from the repository's Guardian session
     H->>H: Reserve target and start runner
     H->>M: Check account capacity
     H->>M: Stage inputs and start member
@@ -597,9 +611,9 @@ sequenceDiagram
 
 #### Admission and execution
 
-1. Supply a clean, attached linked worktree for a build. For a fresh review, give the commit and omit the worktree to let Legion prepare a clean, detached checkout. Put its brief and report in the repository's `.legion/temp/`. You can supply a clean, detached worktree if you need to manage it yourself. Legion captures the target and reserves the worktree and outputs. Local admission refuses a leftover run folder or a link in its path below the Legion home.
+1. Supply a clean, attached linked worktree for a build. For a fresh review, give the commit and omit the worktree to let Legion prepare a clean, detached checkout. Put its brief and report in the repository's `.legion/temp/`. A frozen review can run only named, targeted, read-only checks allowed by its brief. A report-only brief permits no checks. You can supply a clean, detached worktree if you need to manage it yourself. Legion captures the target and reserves the worktree and outputs. Local admission refuses a leftover run folder or a link in its path below the Legion home.
 2. Legion starts a detached runner and returns a receipt. The live account check runs after the runner claims the reservation. For Contained, the runner starts and inspects the fresh container before using it to probe the account or stage inputs. A failed inspection prevents member execution.
-3. After the capacity check, the runner stages the admitted commit, brief and inbox in a fresh checkout. The brief starts with a fixed member pack, the same for every placement, with no owner notes or host paths. Builds use the admitted target's Git author name and email. The checkout path derives from the host worktree so folder-based sessions can reopen there. A Copilot member also gets its run folder granted with `--add-dir`, so it can read the brief and inbox and write `out/` without a prompt. The runner attempts member start once and monitors the heartbeat.
+3. After the capacity check, the runner stages the admitted commit, brief and inbox in a fresh checkout. The brief starts with a fixed member pack, the same for every placement, with no owner notes, repository text or host paths. Members work from the checkout and supplied inputs and leave private owner state unread. Builds use the admitted target's Git author name and email. The checkout path derives from the host worktree so folder-based sessions can reopen there. A Copilot member also gets its run folder granted with `--add-dir`, so it can read the brief and inbox and write `out/` without a prompt. The runner attempts member start once and monitors the heartbeat.
 
 Legion assigns a new session ID to each fresh local Copilot dispatch. To resume, use the earlier dispatch ID on the same account and worktree. Legion checks the account's session folder before starting the member and reopens that exact session. If the folder is missing, start a fresh dispatch.
 
@@ -607,7 +621,7 @@ Legion assigns a new session ID to each fresh local Copilot dispatch. To resume,
 
 Local results come from files on the host. For Contained, Legion confirms the container stopped, then copies the sealed result to a private spool. SSH downloads the size-limited archive sealed by the worker after confirmed shutdown.
 
-- **Evidence.** The runner validates the sealed result and publishes available reports and stream tails. Reviews return evidence, including whether the reviewed checkout changed. Closing a review removes a checkout Legion created if it is still clean and unchanged. Reports remain available, and close prints the checkout path if it needs inspection.
+- **Evidence.** The runner validates the sealed result and publishes available reports and stream tails. Reviewers leave the checkout and Git state unchanged. The result records whether the snapshot changed. If it did, the overseer rejects the report and any fallback. Closing a review removes a checkout Legion created if it is still clean and unchanged. Reports remain available, and close prints the checkout path if it needs inspection.
 - **Builds.** Only a successful build with a result bundle can advance the clean admitted worktree on its original branch and commit. Legion verifies that the proposed tip descends from the admitted commit and checks changed paths. A retry can reuse a clean target already at the verified tip. A stop observed before the checkout write or a terminal limit hit prevents import. Dirty targets are refused with the dirty paths listed.
 - **Failed or stopped builds.** When the build sealed commits, collection saves them beside the report as `<report>.<id>.unimported.bundle` (`<id>` is the dispatch ID) and leaves the target branch at its existing commit. `legion wait` prints the saved path on a separate `bundle:` line. The bundle comes from a failed member, so treat it as unchecked data. Open it in a throwaway clone that has the admitted commit, check it there with `git bundle verify "<bundle-path>"`, list its full refs with `git bundle list-heads "<bundle-path>"`, fetch each listed ref into a ref of its own and read `git log <admitted-commit>..<that-ref>` and the diff, and bring changes over only after that review, never into your working repository directly.
 - **Other branches.** After a successful import, every other local branch the member committed on is stored as `refs/legion/kept/<dispatch-id>/<branch>`, never checked out. Collection prints one `kept: <ref> <commit>` line for each as it stores the ref: in the run log when the runner collects, on the terminal for a manual `legion collect`.
@@ -637,7 +651,9 @@ flowchart TD
 
 Account setup and dispatch use the same placement rules. A packaged CLI starts with local placement and must explicitly support containers or the SSH worker's operating system to run there. Run `legion remote deploy <alias>` to record a missing worker system before dispatch.
 
-Owner placement rules (for example "all Windows testing goes to this worker") are saved with `remember` and win over default routing. Before each dispatch the overseer matches the task's needs (system, GPU, tools) to the account's placement: a container is Linux without a GPU (the runner refuses devices), and an SSH worker is its recorded system when known. If the owner's rule names a placement that cannot do the task, the overseer asks the owner. It checks a GPU, driver or tool with a short read-only run first. It saves a verified machine fact for the repository as a dated observation, and after a capability failure routes elsewhere only when no owner rule binds the work.
+Owner placement rules (for example "all Windows testing goes to this worker") are saved with `remember` and win over default routing. Before each dispatch the overseer matches the task's system, hardware, driver, tool and service needs to the account's placement. A Legion container is Linux without access to a host GPU. An SSH worker uses its recorded system. The overseer [confirms the CLI version before dispatch](#confirm-worker-cli-version).
+
+The overseer uses saved repository observations first and runs a short, authorized read-only check only for a capability that remains unknown. It saves verified findings from probes and capability failures as dated observations tied to the placement. If capability, consent or limits conflict with your placement rule, it pauses and asks you. It can route to another eligible placement when no rule binds the work.
 
 #### Prepare a container account
 
@@ -666,7 +682,7 @@ A successful build can return checked commits from `legion-result`. Import refus
 
 #### Recover a container result
 
-1. After settlement Legion removes the stopped container. The account mount persists. If interrupted or Docker cannot confirm stop, reservations remain. Bring the recorded engine online and run `legion collect <id>` as lease holder. A completed transfer can reuse the saved spool.
+1. After settlement Legion removes the stopped container. The account mount persists. If interrupted or Docker cannot confirm stop, reservations remain. Bring the recorded engine online and run `legion collect <id>` from a Guardian session for the run's repository. A completed transfer can reuse the saved spool.
 2. Retry unconfirmed removal with the same engine before updating or uninstalling. Repeating a dispatch ID and inputs returns the original receipt. The owner can approve `legion collect <id> --abandon` for an indeterminate result. A later seal cannot revive it.
 3. For permanent engine and container loss, confirm it from a host terminal with `legion forget-container <id> --engine-gone`. The runner must have exited and the startup or cleanup lock must be free. This clears physical cleanup. Settle any pending result from a spool with confirmed stop, or obtain owner approval to abandon it.
 
@@ -687,7 +703,7 @@ Progress goes to stderr. The result is `Locked <name>: source sha256:<hash>, bas
 If your Dockerfile needs a host variable during the build, grant it by name with `--build-secret NAME`. For example, set `PACKAGE_TOKEN` on the host, run `legion container lock analysis --build-secret PACKAGE_TOKEN`, and use `RUN --mount=type=secret,id=PACKAGE_TOKEN,required=true` in the Dockerfile. Repeat the flag for each variable the build may read. Build code can read and copy any secret you grant it.
 
 - **Runtime grants.** Repeat `--runtime-secret NAME` at lock time. Only names are needed then. Every lock replaces both grant lists. Include every grant you intend to keep. Omitting a flag clears its list.
-- **Reserved names.** Legion refuses grants that conflict with image `ENV` or reserved launch controls. Checks ignore case. Both lists reserve `PROGRAMFILES` because Docker receives the host variable on Windows for Buildx discovery. Individual names such as `GH_TOKEN` and `OPENAI_API_KEY` are eligible for grants.
+- **Reserved names.** Legion refuses grants that conflict with image `ENV` or reserved launch controls. Both build and runtime checks ignore case and reserve names and grant prefixes declared by packaged CLI skills. Both lists reserve `PROGRAMFILES` because Docker receives the host variable on Windows for Buildx discovery. Individual names such as `GH_TOKEN` and `OPENAI_API_KEY` are eligible for grants.
 - **Dispatch values.** Set each approved runtime variable in the dispatcher's environment. MCP must inherit them. Explicitly empty values are valid. The encoded map must fit in 64 KiB. Legion checks values before reservation and delivers them in memory at member start. Copilot's member environment drops names beginning with `COPILOT_`, `GH_` or `GITHUB_`. Collection after startup needs no values.
 - **Exposure.** Build code can copy grants into files or logs. Members can read, copy or transmit runtime values. The base supplies binaries and environment variables. Legion checks keys against granted names and warns about potentially sensitive names.
 
@@ -733,7 +749,7 @@ Codex uses device authorization and stores its login in the worker profile. Legi
 
 1. Add a worker account with `legion account add <tool> --remote build-box`. Use `claude` or `codex` and your exact SSH alias. Review the read-only preview and answer `y` once, or decline to get the command for later approval.
 2. Run the `legion account signin <id>` command printed under `Ready to sign in:`. It opens sign-in on the worker for that account.
-3. From a Legion session, dispatch the first task on that account, wait for it to finish and collect the result. Use the [worker check brief](../plugins/legion/skills/legion-personalisation/references/worker-check.md) if you just want to verify the setup.
+3. <a id="confirm-worker-cli-version"></a>After sign-in, the overseer checks the worker's last approved deploy result for the tool version and asks you if neither the result nor your saved answer gives it, with any answer or override you supply for that worker and tool valid until that worker's next deploy. From a Legion session, dispatch the first task on that account, wait for it to finish and collect the result. For a read-only check that reports the Git version or its error and leaves the checkout unchanged, use the [worker check brief](../plugins/legion/skills/legion-personalisation/references/worker-check.md).
 4. To prepare or update the worker later, settle its runs, then run `legion remote deploy build-box` and approve the plan. See [Update or retry](#update-or-retry).
 5. To retire the worker, settle its runs, remove its accounts while it is reachable and forget the enrollment. Remove its SSH alias from the host's config if you no longer need it. Then use the guide for your system to retire the worker login. See [Remove an account or replace enrollment](#remove-an-account-or-replace-enrollment).
 
@@ -780,12 +796,12 @@ The worker seals output only after its supervisor confirms shutdown. If the supe
 
 ### Collect a remote result
 
-The runner normally collects automatically. For an unsettled run, the repository lease holder runs `legion collect <id>`.
+The runner normally collects automatically. For an unsettled run, run `legion collect <id>` from a Guardian session for the run's repository. Open that repository through Legion if you are in a plain shell.
 
 | Exit | Meaning |
 | --- | --- |
 | 0 | Settled, already settled or abandoned as requested. |
-| 1 | Refused, including an indeterminate result, a missing lease or failed publication. Read the printed reason. |
+| 1 | Refused, including an indeterminate result, a missing Guardian receipt or failed publication. Read the printed reason. |
 | 4 | Worker unreachable. Retry once the worker is reachable. |
 | 5 | Run still active. Wait and try again. |
 
@@ -841,10 +857,10 @@ Private keeps these files in the inner `.legion/.git`, with an outer ignore loca
 | --- | --- |
 | Workflow settings | `<repo>/.legion/configuration/` (`project.json`, `workflow.md`) |
 | Repository scripts and index | `<repo>/.legion/scripts/`, `index.md` |
-| Overseer handoff | `<repo>/.legion/state/handoff.md` |
+| Overseer handoff, one per Guardian | `<repo>/.legion/state/handoff/<guardian>.md` |
 | Strategy and receipts | `<repo>/.legion/state/goals/`, `backlog/`, `history/` |
 
-Setup seeds the handoff with LF endings. It records branch and base, current activity, running workers, next action, decisions and evidence.
+Setup creates the `handoff/` folder; each Guardian creates its own file from the template. A handoff records branch and base, current activity, running workers, next action, decisions and evidence.
 
 Each strategy item is a JSON file. Goals, milestones and backlog items have editable Markdown companions. Sibling order is in `order.json`. Closed work leaves a receipt in strategy history (`history/goals-<year>.md`, `history/backlog-<year>.md`). See [strategy commands and tools](#strategy-commands-and-tools) to find it.
 
@@ -883,9 +899,9 @@ The overseer explains both ways when asked and acts only after the owner's yes.
 
 | Skill | Job |
 | --- | --- |
-| `legion-personalisation` | Your accounts, routing, channels and projects |
-| `legion-overseer` | Setup and dismissal, repo layout, scripts index, rules-file block, takeover, milestone flow, task loop, reviews, handoff |
-| `legion-member` | The working agent's contract and report |
+| `legion-personalisation` | Owner-side settings for accounts, routing, channels and projects |
+| `legion-overseer` | Owner-side orchestration, including setup and dismissal, repo layout, scripts index, rules-file block, takeover, milestone flow, task loop, reviews and handoff |
+| `legion-member` | The working agent's brief, evidence and report |
 | `legion-knowledge` | Consult and grow the cross-project wiki |
 | `legion-telegram` | Set up Telegram and use it to send and receive messages |
 | `legion-teams` | Set up or repair Teams and reply from a Claude or Codex Guardian |

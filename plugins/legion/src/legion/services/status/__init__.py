@@ -27,13 +27,13 @@ from legion.services.lifecycle import _targets
 from legion.core._plugin import DEFAULT_SOURCE, PackagedToolsError
 from legion.services.lifecycle._catalog import load_catalog
 from legion.core._home import (
+    handoff_path,
     legion_home,
     owner_path_safe,
-    same_path,
     scan_guardians,
     settings_path,
 )
-from legion.core._launch_record import launch_path, read_guardian_launch
+from legion.core._launch_record import read_registered_guardian_launch
 from legion.core._stop_event import awake_launches
 from legion.core._settings_models import (
     REMOVED_SECURITY_LEVEL,
@@ -100,11 +100,12 @@ class ChannelStatus(BaseModel):
     id: str
     kind: str
     guardian: str
+    tools: list[str]
     teams: TeamsReadiness | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-def _channel_status(home: Path, channel: Channel, launch_id: str | None) -> ChannelStatus:
-    status = ChannelStatus(id=channel.id, kind=channel.kind, guardian=channel.guardian)
+def _channel_status(home: Path, channel: Channel, tools: list[str], launch_id: str | None) -> ChannelStatus:
+    status = ChannelStatus(id=channel.id, kind=channel.kind, guardian=channel.guardian, tools=tools)
     if channel.kind != "teams":
         return status
     binding: Literal["ready", "unavailable"] = "ready"
@@ -180,7 +181,7 @@ def repository_status(repo: Path) -> RepositoryStatus:
     mode = repository_mode(repo)
     if mode == "none":
         return RepositoryStatus()
-    return RepositoryStatus(mode=mode, lease=_lease.state(repo).state, handoff=(repo / ".legion/state/handoff.md").is_file())
+    return RepositoryStatus(mode=mode, lease=_lease.state(repo).state)
 
 
 def channel_token_warnings(home: Path, settings: PersonalisationSettings | None) -> list[str]:
@@ -199,7 +200,7 @@ def channel_token_warnings(home: Path, settings: PersonalisationSettings | None)
     seen: set[str] = set()
     warnings = []
     for channel in channels:
-        for tool_id, state in (channel.state or {}).items():
+        for tool_id, state in channel.states.items():
             if state.token_file is None:
                 continue
             for config in config_dirs.get(tool_id, []):
@@ -285,18 +286,15 @@ def _account_placement(settings: PersonalisationSettings, agent: Agent) -> tuple
 
 
 def _guardian_status(home: Path, guardians: list[str]) -> tuple[list[GuardianStatus], dict[tuple[str, str], str]]:
-    awake = {guardian: (repo, launch_id) for guardian, repo, launch_id in awake_launches(home)} if guardians else {}
+    awake = {guardian: (key, launch_id) for guardian, key, launch_id in awake_launches(home)} if guardians else {}
     rows = []
     active_channels = {}
     for guardian in guardians:
-        location, launch_id = awake.get(guardian, (None, ""))
-        receipt = read_guardian_launch(home, launch_id) if launch_id and owner_path_safe(launch_path(home, launch_id), home) else None
-        channel = None
-        if receipt is not None and receipt.guardian == guardian and location and same_path(receipt.repo, Path(location)):
-            channel = receipt.channel
-            if channel:
-                active_channels[guardian, channel] = launch_id
-        rows.append(GuardianStatus(id=guardian, awake_in=location, channel=channel))
+        key, launch_id = awake.get(guardian, ("", ""))
+        receipt = read_registered_guardian_launch(home, launch_id, guardian, key) if launch_id else None
+        if receipt and receipt.channel:
+            active_channels[guardian, receipt.channel] = launch_id
+        rows.append(GuardianStatus(id=guardian, awake_in=str(receipt.repo) if receipt else None, channel=receipt.channel if receipt else None))
     return rows, active_channels
 
 
@@ -357,22 +355,28 @@ def status(repo: Path, home: Optional[Path] = None) -> StatusReport:
     except (OSError, ValueError) as error:
         guardians = []
         warnings.append(str(error))
-    if guardians and repository.mode != "none":
+    if repository.mode != "none":
+        guardian = None
         try:
-            repository = repository.model_copy(update={"guardian": read_guardian(repo, home)})
+            guardian = read_guardian(repo, home) if guardians else None
         except (OSError, RepositoryError) as error:
             warnings.append(str(error))
+        own = handoff_path(repo, guardian) if guardian is not None else None
+        repository = repository.model_copy(update={"guardian": guardian, "handoff": own is not None and owner_path_safe(own, repo) and own.is_file()})
     guardian_status, active_channels = _guardian_status(home, guardians)
     dispatch_repo = repo
     if shutil.which("git") is not None:
         with suppress(OSError, RepositoryError):
             dispatch_repo = code_root(repo)
     warnings.extend(_project_warnings(dispatch_repo))
+    support = {}
+    with suppress(OSError, ValueError):
+        support = {kind.id: list(kind.tools) for kind in load_descriptors(ChannelDescriptor, "channel.json")}
     return StatusReport(
         settings=settings_state,
         accounts=accounts,
         outlanders=outlanders,
-        channels=[_channel_status(home, channel, active_channels.get((channel.guardian, channel.id))) for channel in settings.channels] if settings else [],
+        channels=[_channel_status(home, channel, support.get(channel.kind, []), active_channels.get((channel.guardian, channel.id))) for channel in settings.channels] if settings else [],
         guardians=guardian_status,
         repository=repository,
         knowledge=KnowledgeStatus(

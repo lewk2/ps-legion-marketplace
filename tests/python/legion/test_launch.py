@@ -50,9 +50,9 @@ def guardian_launch(repo: Path, account: str, arguments: list[str]) -> Launch:
     git = shutil.which("git")
     assert git
     subprocess.run([git, "init", "--quiet", str(repo)], check=True)
-    project = repo / ".legion/configuration/project.json"
-    project.parent.mkdir(parents=True, exist_ok=True)
-    project.write_text('{"schemaVersion":1}', encoding="utf-8")
+    for name in _home.REQUIRED_FILES:
+        (repo / ".legion" / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / ".legion" / name).write_text('{"schemaVersion":1}' if name.endswith(".json") else "", encoding="utf-8")
     (repo / ".legion/guardian").write_text("fixture-guardian\n", encoding="utf-8")
     _home.create_guardian(repo, "fixture-guardian", "# Fixture\n")
     return Launch(account=account, home=str(repo), arguments=arguments, guardian="fixture-guardian")
@@ -249,10 +249,9 @@ def test_fixture_descriptor_with_unrelated_variable_names_is_stripped_even_when_
     shutil.copyfile(_validate.PLUGIN_ROOT / "tools.json", skills.parent / "tools.json")
     fixture = Path(__file__).resolve().parents[2] / "fixtures/channels/legion-fixture-renamed"
     shutil.copytree(fixture, skills / fixture.name)
-    descriptor = skills / fixture.name / "channel.json"
-    data = json.loads(descriptor.read_text(encoding="utf-8"))
-    data["state"]["claude"]["remove"] = ["OTHER_RECEIVER_SECRET"]
-    descriptor.write_text(json.dumps(data), encoding="utf-8")
+    descriptor = skills / fixture.name / "references/tools/claude.md"
+    text = descriptor.read_text(encoding="utf-8")
+    descriptor.write_text(text.replace('"remove": []', '"remove": ["OTHER_RECEIVER_SECRET"]'), encoding="utf-8")
     monkeypatch.setattr(_validate, "PLUGIN_ROOT", skills.parent)
 
     command = account_command(agent("codex-a", tmp_path / "config", command=str(stock)), tmp_path)

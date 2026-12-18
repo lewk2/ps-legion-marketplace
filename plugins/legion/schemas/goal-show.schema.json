@@ -390,6 +390,31 @@
   },
   "additionalProperties": false,
   "properties": {
+    "tags": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-z]{10}$",
+            "type": "string"
+          },
+          {
+            "const": "none",
+            "type": "string"
+          }
+        ]
+      },
+      "type": "object"
+    },
+    "interrupted": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "goal": {
       "anyOf": [
         {
@@ -424,6 +449,8 @@
     }
   },
   "required": [
+    "tags",
+    "interrupted",
     "goal",
     "closed",
     "counts",

@@ -12,6 +12,7 @@ from cli_runner import run
 from launcher_fakes import recording_cli
 from teams_fakes import patch_probe, write_teams_binding
 
+from legion.core._home import REQUIRED_FILES
 from waiting import eventually
 
 from legion.core import _settings_io, _validate
@@ -93,9 +94,10 @@ def configure(home: Path) -> Path:
 
 
 def prepared(repo: Path, guardian: str) -> None:
-    project = repo / ".legion/configuration/project.json"
-    project.parent.mkdir(parents=True)
-    project.write_text('{"schemaVersion":1}', encoding="utf-8")
+    for name in REQUIRED_FILES:
+        path = repo / ".legion" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"schemaVersion":1}' if name.endswith(".json") else "fixture", encoding="utf-8")
     (repo / ".legion/guardian").write_text(f"{guardian}\n", encoding="utf-8")
 
 
@@ -202,7 +204,7 @@ def test_kind_without_pairing_refuses_in_one_line_and_leaves_nothing(
     shutil.copyfile(_validate.PLUGIN_ROOT / "tools.json", plugin / "tools.json")
     fixture = plugin / "skills/legion-fixture/channel.json"
     fixture.parent.mkdir()
-    fixture.write_text('{"schemaVersion":1,"id":"fixture","launch":{"codex":[]}}', encoding="utf-8")
+    fixture.write_text('{"schemaVersion":1,"id":"fixture"}', encoding="utf-8")
     monkeypatch.setattr(_validate, "PLUGIN_ROOT", plugin)
     input_text(monkeypatch, terminal=False)
     assert run([*words(home, repo), "--kind", "fixture"]) == 1

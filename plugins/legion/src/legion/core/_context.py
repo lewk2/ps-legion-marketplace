@@ -11,51 +11,27 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from legion.core._atomic_write import atomic_write_bytes
-from legion.core._home import (
-    guardian_profile,
-    owner_path_safe,
-    run_folder,
-    settings_path,
-)
+from legion.core._home import guardian_profile, owner_path_safe, run_folder
 from legion.core._knowledge_index import hub_block, knowledge_hub
-from legion.core._launch_record import LAUNCH_ID_PATTERN, GuardianLaunch, launch_path
+from legion.core._launch_record import LAUNCH_ID_PATTERN, GuardianLaunch, context_path
 from legion.core._pack import (
     ContextPack,
     PackSources,
     build_pack,
     read_pack_sources,
 )
+from legion.core._plugin import NAME_PATTERN, channel_pairing_tool
 
 _OWNER_SOURCES = {"repository overrides", "repository notes", "global overrides", "global notes", "workflow.md", "profile.md"}
 
 
-def _connected_kind(home: Path, launch: GuardianLaunch) -> str:
-    if launch.channel_kind:
-        return launch.channel_kind
-    path = settings_path(home)
-    try:
-        if owner_path_safe(path, home) and path.stat().st_size <= 1024 * 1024:
-            rows = json.loads(path.read_text(encoding="utf-8-sig"))["channels"]
-            for row in rows:
-                if row["id"] == launch.channel and row["guardian"] == launch.guardian and row["kind"] in ("teams", "telegram"):
-                    return row["kind"]
-    except (OSError, ValueError, KeyError, TypeError):
-        pass
-    return ""
-
-
 def guardian_text(home: Path, launch: GuardianLaunch, pairing: str = "", pairing_kind: str = "") -> str:
     if launch.channel:
-        kind = _connected_kind(home, launch)
+        kind = launch.channel_kind
         label = f" ({kind.title()})" if kind else ""
         channel = f"Connected channel: {launch.channel}{label}."
-        if kind == "teams":
-            channel += "\nUse legion-teams for replies, pairing and repair."
-    elif launch.lease.tool == "claude" and all(re.fullmatch(r"[a-z][a-z0-9-]*", value) for value in (pairing, pairing_kind)):
-        if pairing_kind == "telegram":
-            channel = f"Pairing channel {pairing}. Ask the owner to message the bot and approve access with /telegram:access."
-        else:
-            channel = f"Pairing channel {pairing}. Use legion-{pairing_kind} to finish pairing."
+    elif all(re.fullmatch(NAME_PATTERN, value) for value in (pairing, pairing_kind)) and launch.lease.tool == channel_pairing_tool(pairing_kind):
+        channel = f"Pairing channel {pairing}. Use legion-{pairing_kind} to finish pairing."
     else:
         channel = "Console only: no channel connected."
     return f"You are Guardian {launch.guardian}; profile: {guardian_profile(home, launch.guardian)}\n{channel}"
@@ -81,7 +57,7 @@ def overseer_pack(
     if sources is None:
         sources = overseer_sources(home, launch)
     hub = knowledge_hub(str(home))
-    session = f"Overseer lease: {launch.lease.tool}/{launch.lease.account}.\n{guardian_text(home, launch, pairing, pairing_kind)}"
+    session = f"Guardian launch: {launch.lease.tool}/{launch.lease.account}.\n{guardian_text(home, launch, pairing, pairing_kind)}"
     return build_pack(
         sources,
         tool=launch.lease.tool,
@@ -101,10 +77,7 @@ class ContextState:
 
 class ContextFiles:
     def __init__(self, home: Path, launch: GuardianLaunch) -> None:
-        launch_id = launch.lease.launch_id
-        if not LAUNCH_ID_PATTERN.fullmatch(launch_id):
-            raise ValueError("invalid context launch ID")
-        folder = launch_path(home.absolute(), launch_id).with_suffix(".context")
+        folder = context_path(home, launch.lease.launch_id)
         self.pack = folder / "pack.md"
         self.state = folder / "state.json"
         if any(char in str(self.pack) for char in "\r\n") or not all(owner_path_safe(file, home) for file in (self.pack, self.state)):

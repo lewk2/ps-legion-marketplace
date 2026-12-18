@@ -35,12 +35,10 @@ from legion.core._launch_record import GuardianLaunch
 from legion.core._settings_models import (
     NAME_PATTERN,
     Channel,
-    ChannelDescriptor,
     SchemaVersion,
     SettingsModel,
 )
-from legion.core._validate import load_descriptors
-from legion.services.channels import _bridge, _inbox
+from legion.services.channels import _bridge, _channel, _inbox
 
 VAULT_CHECK_TIMEOUT = 10
 SEND_TIMEOUT = 10
@@ -105,7 +103,10 @@ def installed() -> bool:
 def folder(home: Path, channel_id: str) -> Path:
     if not re.fullmatch(NAME_PATTERN, channel_id):
         raise TeamsError("Teams binding has an invalid channel ID")
-    return _home.channel_folder("channels/teams", channel_id, home)
+    state = _channel._descriptor("teams").state
+    if state is None or state.credential != "os-vault":
+        raise TeamsError("Teams requires OS vault state in its channel descriptor")
+    return _home.channel_folder(state.folder, channel_id, home)
 
 
 def _binding_path(home: Path, channel_id: str) -> Path:
@@ -300,8 +301,8 @@ def check_credential(home: Path, channel_id: str) -> None:
 
 
 def command_environment() -> dict[str, str]:
-    descriptors = load_descriptors(ChannelDescriptor, "channel.json")
-    names = {name.casefold() for item in descriptors if item.id == "teams" for state in (item.state or {}).values() for name in (state.variable, *state.remove)}
+    descriptors = _channel.descriptors()
+    names = {name.casefold() for item in descriptors if item.id == "teams" for state in item.states.values() for name in (state.variable, *state.remove)}
     return {name: value for name, value in _run.launch_environment().items() if name.casefold() not in names}
 
 
@@ -333,14 +334,13 @@ def vault_ready(home: Path, channel: Channel) -> None:
 
 def _receiver_pid_files(home: Path, channel_id: str) -> dict[str, Path]:
     state = folder(home, channel_id)
-    descriptor = next((item for item in load_descriptors(ChannelDescriptor, "channel.json") if item.id == "teams"), None)
-    return {tool: state / name for tool, name in (descriptor.receiver_pid_files or {}).items()} if descriptor else {}
+    return {tool: state / name for tool, name in _channel._descriptor("teams").receiver_pid_files.items()}
 
 
 # Reserve the channel across all Teams receiver types, including maintenance.
-def claim_receiver(home: Path, channel_id: str, tool: str, require_owner: Callable[[], None] | None = None) -> Path | None:
+def claim_receiver(home: Path, channel_id: str, tool: str | None = None, require_owner: Callable[[], None] | None = None) -> Path | None:
     paths = _receiver_pid_files(home, channel_id)
-    path = paths.get(tool)
+    path = paths.get(tool) if tool is not None else next(iter(paths.values()), None)
     if path is None:
         raise TeamsError("Teams receiver claim failed for the client tool")
     if not _home.owner_path_safe(path, home):
@@ -456,6 +456,8 @@ def _launch_binding(home: Path, channel_id: str, repo: Path, launch_id: str, too
         raise _launch_refusal("account") from None
     except (OSError, ValueError):
         raise _launch_refusal("repository") from None
+    if receipt.channel_kind != "teams":
+        raise _launch_refusal("receipt")
     row = next((row for row in settings.channels if row.id == channel_id and row.kind == "teams" and row.guardian == receipt.guardian), None)
     if row is None:
         raise _launch_refusal("channel row")
@@ -664,9 +666,9 @@ async def run(
     channel: str,
     repo: Path,
     launch_id: str,
-    on_text: OnText,
+    on_text: OnText | None = None,
     *,
-    tool: str = "codex",
+    tool: str | None = None,
     home: Path | None = None,
     on_claim: OnClaim | None = None,
     publish_reply: Callable[[Reply | None], None] | None = None,
@@ -678,7 +680,12 @@ async def run(
 
     try:
         owner = _launch_binding(root, channel, repo, launch_id, tool)
-        binding = owner[2]
+        _, receipt, binding = owner
+        if tool is None:
+            tool = receipt.lease.tool
+            ref = _channel._descriptor("teams").tools.get(tool)
+            if not ref or not ref.bridge:
+                raise _launch_refusal("receipt")
 
         def require_owner() -> None:
             current = _launch_binding(root, channel, repo, launch_id, tool)
@@ -715,7 +722,7 @@ async def run(
             await _receive(
                 app,
                 binding,
-                on_text,
+                on_text or (lambda text: _inbox.send(receipt.guardian, "teams", text, home=root)),
                 require_claim,
                 lambda state: _write_health(path, root, launch_id, state),
                 channel=channel,
@@ -734,14 +741,8 @@ async def run(
 
 
 def bridge(channel: str, repo: Path, launch_id: str, *, home: Path | None = None) -> int:
-    root = _home.legion_home(home)
-    repo = _home.resolve_directory(repo)
-
-    def deliver(text: str) -> None:
-        _inbox.send(repo, "teams", text, home=root)
-
     try:
-        return asyncio.run(run(channel, repo, launch_id, deliver, home=root))
+        return asyncio.run(run(channel, repo, launch_id, home=home))
     except KeyboardInterrupt:
         return _bridge.STOPPED
 
@@ -750,7 +751,7 @@ async def _send(home: Path, channel: str, text: str, launch: tuple[Path, str]) -
     owner = _launch_binding(home, channel, *launch)
     _, receipt, binding = owner
     tool = receipt.lease.tool
-    if not any(item.id == "teams" and tool in item.launch for item in load_descriptors(ChannelDescriptor, "channel.json")):
+    if tool not in _channel._descriptor("teams").tools:
         raise _launch_refusal("account")
     secret = _read_send_secret(home, channel)
     with quiet_sdk():

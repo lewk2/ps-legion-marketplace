@@ -68,7 +68,7 @@ def account_command(agent: Agent, home: Path, *, channels: Mapping[str, Path] | 
     environment = {"LEGION_HOME": str(full_path(home))}
     clear = [PAIRING, PAIRING_KIND]
     for descriptor in load_descriptors(ChannelDescriptor, "channel.json"):
-        states = descriptor.state or {}
+        states = descriptor.states
         for state in states.values():
             clear.extend((state.variable, *state.remove))
         state = states.get(agent.tool)

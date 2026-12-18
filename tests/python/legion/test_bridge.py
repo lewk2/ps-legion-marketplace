@@ -10,7 +10,7 @@ from cli_runner import run as cli
 from settings_fakes import save_settings
 
 from legion.core import _settings_io
-from legion.core._home import run_folder
+from legion.core._home import repo_key, run_folder
 from legion.core._launch_record import launch_path, publish_launch
 from legion.core._settings_models import Agent, Provider, Worker
 from legion.services.channels import _bridge, _telegram
@@ -23,7 +23,7 @@ LAUNCH_ID = "a" * 32
 def write_registration(home: Path, repo: Path, pid: int, tool: str = "codex", guardian: str = "fixture") -> Path:
     path = run_folder(home) / f"{pid}.pid"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text("\n".join((str(pid), tool, "account-a", LAUNCH_ID, guardian, str(repo))), encoding="utf-8")
+    path.write_text("\n".join((str(pid), tool, "account-a", LAUNCH_ID, guardian, repo_key(repo))), encoding="utf-8")
     return path
 
 
@@ -190,12 +190,50 @@ class Script:
 
 
 def run(repo: Path, script: Script, delivered: list[tuple[str, str]], sleeps: Optional[list[float]] = None) -> int:
-    def deliver(_repo: Path, sender: str, text: str) -> None:
+    def deliver(guardian: str, sender: str, text: str) -> None:
+        assert guardian == "fixture"
         delivered.append((sender, text))
 
     pauses = sleeps if sleeps is not None else []
     own_launch(repo, repo)
     return _bridge.run("main", repo, LAUNCH_ID, post=script, deliver=deliver, sleep=pauses.append, home=repo)
+
+
+@pytest.mark.usefixtures("bot_folder")
+@pytest.mark.parametrize("custom_delivery", [False, True])
+def test_bridge_delivers_to_its_guardian(tmp_path: Path, custom_delivery: bool) -> None:
+    script = Script([update(1)], KeyboardInterrupt())
+    sent = "telegram chat_id=42 message_id=10 user=ann\nhello"
+    if custom_delivery:
+        delivered: list[tuple[str, str]] = []
+        assert run(tmp_path, script, delivered) == 0
+        assert delivered == [("telegram", sent)]
+    else:
+        own_launch(tmp_path, tmp_path)
+        assert _bridge.run("main", tmp_path, LAUNCH_ID, post=script, home=tmp_path) == 0
+        (saved,) = (tmp_path / ".legion/inbox/fixture/new").glob("*.json")
+        assert json.loads(saved.read_bytes())["text"] == sent
+
+
+@pytest.mark.usefixtures("bot_folder")
+def test_guardian_named_telegram_is_not_the_bridge(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    own_launch(tmp_path, tmp_path)
+    profile = tmp_path / ".legion/guardians/fixture/profile.md"
+    profile.parent.mkdir(parents=True)
+    profile.touch()
+    (tmp_path / ".legion/guardian").write_text("fixture\n", encoding="utf-8")
+    sender = "b" * 32
+    publish_launch(launch_path(tmp_path, sender), "codex", "account-a", guardian="telegram", repo=tmp_path, channel="")
+    monkeypatch.setenv("LEGION_HOME", str(tmp_path))
+    monkeypatch.setenv("LEGION_LAUNCH_ID", sender)
+    send = ["inbox", "send", "--to", str(tmp_path), "--text", "from a Guardian"]
+    assert cli([*send, "--from", "Telegram"]) == 2
+    assert "reserved for the Telegram bridge" in capsys.readouterr().err
+    assert cli(send) == 0
+    assert _bridge.run("main", tmp_path, LAUNCH_ID, post=Script([update(1)], KeyboardInterrupt()), home=tmp_path) == 0
+    capsys.readouterr()
+    assert cli(["inbox", "read", "--repo", str(tmp_path)]) == 0
+    assert sorted(line for line in capsys.readouterr().out.splitlines() if line.startswith("from:")) == ["from: Guardian telegram", "from: telegram"]
 
 
 @pytest.mark.usefixtures("bot_folder")

@@ -14,12 +14,15 @@ import test_dispatch
 from cli_runner import run
 from dispatch_fakes import external_dispatch, reserve
 from launcher_fakes import only_on_path, write_executable
+from lease_fakes import authorize
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 from mcp.shared.memory import create_connected_server_and_client_session
-from mcp_protocol_fake import Connection
+from mcp_protocol_fake import TOOLS, Connection
 from strategy_fixtures import (
     ITEM_ONE,
+    ITEM_TWO,
+    SIDE,
     history,
     seed,
     write_scaffold,
@@ -32,12 +35,14 @@ from test_limits import (
     copilot_replies,
     write_settings,
 )
+from test_strategy_writes import call, make_repo
 
 from legion.core._process import process_started_at
 from legion.core._run import run_command
 from legion.core._strategy_models import TITLE_LIMIT
 from legion.mcp.server import build
 from legion.services.dispatch import _attachments
+from legion.services.strategy import backlog_list, goals_list
 from waiting import eventually
 
 pytest_plugins = ["status_parity"]
@@ -76,7 +81,7 @@ def assert_dead(pid: int) -> None:
 def test_mcp_lists_status_limits_strategy_and_dispatch_tools(connection: Connection) -> None:
     connection.send("tools/list", request=3)
     tools = connection.receive(3)["result"]["tools"]
-    assert {tool["name"] for tool in tools} == {"status", "takeover_brief", "remember", "limits", "goals", "backlog", "goals_write", "backlog_write", "dispatch", "dispatch_close", "progress"}
+    assert {tool["name"] for tool in tools} == TOOLS
     assert all(tool["description"] and "\n" not in tool["description"] for tool in tools)
     assert all(tool["outputSchema"] for tool in tools)
     limits = next(tool for tool in tools if tool["name"] == "limits")
@@ -104,7 +109,7 @@ def test_mcp_lists_status_limits_strategy_and_dispatch_tools(connection: Connect
     assert set(schema["properties"]) == {"request"}
     request = schema["$defs"]["Request"]
     assert set(request["required"]) == {"id", "account", "mode", "brief", "report", "repo", "intent"}
-    assert set(request["properties"]) == {"id", "account", "mode", "brief", "report", "repo", "worktree", "intent", "model", "commit", "resume", "expected_minutes", "task", "attachments"}
+    assert set(request["properties"]) == {"id", "account", "mode", "brief", "report", "repo", "worktree", "intent", "model", "commit", "resume", "expected_minutes", "task", "task_key", "attachments"}
     attachments = request["properties"]["attachments"]
     assert attachments["type"] == "array"
     assert attachments["items"]["type"] == "string"
@@ -120,9 +125,14 @@ def test_mcp_lists_status_limits_strategy_and_dispatch_tools(connection: Connect
         reads = next(tool for tool in tools if tool["name"] == name)
         assert reads["inputSchema"]["required"] == ["action"]
         assert reads["annotations"]["readOnlyHint"] is True
+    log = next(tool for tool in tools if tool["name"] == "activity")
+    assert log["inputSchema"]["required"] == ["since"]
+    assert log["annotations"]["readOnlyHint"] is True
+    for name in ("goals", "backlog"):
+        assert "without changing anything" not in next(tool for tool in tools if tool["name"] == name)["description"]
     for name in ("goals_write", "backlog_write"):
         changes = next(tool for tool in tools if tool["name"] == name)
-        assert changes["inputSchema"]["required"] == ["action"]
+        assert changes["inputSchema"]["required"] == ["action", "tags"]
         assert changes["annotations"]["readOnlyHint"] is False
         assert changes["annotations"]["openWorldHint"] is False
     goals_item = next(tool for tool in tools if tool["name"] == "goals_write")["inputSchema"]["properties"]["item"]
@@ -135,7 +145,7 @@ def test_mcp_lists_status_limits_strategy_and_dispatch_tools(connection: Connect
 def test_goals_write_refuses_a_title_over_the_limit_before_the_service_runs(tmp_path: Path) -> None:
     async def check() -> None:
         async with create_connected_server_and_client_session(build(tmp_path)) as session:
-            result = await session.call_tool("goals_write", {"action": "add", "item": {"title": "x" * (TITLE_LIMIT + 1)}})
+            result = await session.call_tool("goals_write", {"action": "add", "item": {"title": "x" * (TITLE_LIMIT + 1)}, "tags": {}})
             assert result.isError
             assert "Input validation error" in str(result.content)
             assert "is too long" in str(result.content)
@@ -152,7 +162,7 @@ def test_all_hosts_register_same_installed_command() -> None:
             "command": "legion",
             "args": ["mcp"],
             "env": {name: f"${{{name}:-}}" for name in ("LEGION_LAUNCH_ID", "LEGION_ROLE", "LEGION_TASK")},
-            "tools": ["status", "takeover_brief", "remember", "limits", "goals", "backlog", "goals_write", "backlog_write", "dispatch", "dispatch_close", "progress"],
+            "tools": ["status", "takeover_brief", "remember", "limits", "goals", "backlog", "goals_write", "backlog_write", "activity", "dispatch", "dispatch_close", "progress"],
         }
     }
     assert json.loads((root / "plugin.json").read_text(encoding="utf-8"))["mcpServers"] == "./.mcp.json"
@@ -183,7 +193,7 @@ def test_mcp_status_equals_cli_and_writes_nothing(parity_home: tuple[Path, Path]
     expected = json.loads(capsys.readouterr().out)
     assert expected["repository"]["mode"] == "Shared"
     assert expected["repository"]["lease"] == "free"
-    assert expected["repository"]["handoff"] is True
+    assert expected["repository"]["handoff"] is False
     assert [row["id"] for row in expected["dispatches"]] == ["pending"]
     before = {str(path): path.read_bytes() for path in home.rglob("*") if path.is_file()}
 
@@ -422,21 +432,17 @@ def test_mcp_dispatch_attachment_refusal_hides_source(dispatch: DispatchBench, t
     assert not (dispatch.temp / "starts").exists()
 
 
-@pytest.mark.parametrize("caller", ["non-holder", "missing-thread", "member"])
+@pytest.mark.parametrize("caller", ["other-repo", "member"])
 def test_mcp_dispatch_with_attachments_requires_overseer(dispatch: DispatchBench, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caller: str) -> None:
     source = tmp_path / "input.txt"
     source.touch()
-    thread = SESSION
     if caller == "member":
         monkeypatch.setenv("LEGION_ROLE", "member")
         reason = "a member cannot dispatch another member"
-    elif caller == "non-holder":
-        thread = "other-thread"
-        reason = "dispatch requires the overseer lease"
     else:
-        thread = None
-        reason = "the Codex thread of this call is unknown"
-    dispatch.refuse("not-overseer", reason, thread=thread, attachments=[str(source)])
+        authorize(dispatch.repo / "other", monkeypatch, "b", home=dispatch.home)
+        reason = "no Guardian launch for"
+    dispatch.refuse("not-overseer", reason, attachments=[str(source)])
     assert not dispatch.snapshots()
     assert not (dispatch.temp / "starts").exists()
 
@@ -447,6 +453,7 @@ def test_member_strategy_reads_match_cli(tmp_path: Path, monkeypatch: pytest.Mon
     state = seed(repo)
     history(state)
     monkeypatch.chdir(repo)
+    monkeypatch.setenv("LEGION_TASK", "task.md")
     cases = [
         ("goals", {"action": "list"}, ["goals", "list"]),
         ("goals", {"action": "list", "all": True}, ["goals", "list", "--all"]),
@@ -459,7 +466,6 @@ def test_member_strategy_reads_match_cli(tmp_path: Path, monkeypatch: pytest.Mon
         assert run(["--home", str(home), *words, "--json"]) == 0
         expected.append(json.loads(capsys.readouterr().out))
     before = {str(path): path.read_bytes() for path in repo.rglob("*") if path.is_file()}
-    monkeypatch.setenv("LEGION_TASK", "task.md")
 
     async def check() -> None:
         async with create_connected_server_and_client_session(build(home)) as session:
@@ -481,9 +487,10 @@ def test_member_strategy_reads_match_cli(tmp_path: Path, monkeypatch: pytest.Mon
 
 @pytest.mark.parametrize("marker", [("LEGION_ROLE", "member"), ("LEGION_TASK", "task.md")])
 def test_strategy_write_role_boundary(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, marker: tuple[str, str]) -> None:
-    repo, home = tmp_path / "repo", tmp_path / "home"
+    repo, home = tmp_path / "repo", tmp_path
     repo.mkdir()
     write_scaffold(repo)
+    authorize(repo, monkeypatch)
     state = seed(repo)
 
     def run_git(*args: str) -> str:
@@ -498,8 +505,7 @@ def test_strategy_write_role_boundary(tmp_path: Path, monkeypatch: pytest.Monkey
     run_git("commit", "--quiet", "-m", "Fixture")
     head = run_git("rev-parse", "HEAD")
     before = {str(path): path.read_bytes() for path in state.rglob("*") if path.is_file()}
-    entry = json.loads((state / f"backlog/{ITEM_ONE}.json").read_text(encoding="utf-8"))
-    write = {"action": "set", "item": {**entry, "reason": "changed"}, "repo": str(repo)}
+    write = {"action": "add", "item": {"title": "Idea", "origin": "owner", "reason": "Later"}, "intent": "Park the idea.", "tags": {}, "repo": str(repo)}
 
     async def check(refused: bool) -> None:
         async with create_connected_server_and_client_session(build(home)) as session:
@@ -508,7 +514,7 @@ def test_strategy_write_role_boundary(tmp_path: Path, monkeypatch: pytest.Monkey
             assert annotations is not None
             assert annotations.readOnlyHint is False
             for tool in ("goals_write", "backlog_write"):
-                arguments = write if tool == "backlog_write" else {"action": "reorder", "target": {"kind": "goal", "order": []}, "repo": str(repo)}
+                arguments = write if tool == "backlog_write" else {"action": "add", "item": {"title": "A goal"}, "target": {"kind": "goal"}, "intent": "Start it.", "tags": {}, "repo": str(repo)}
                 result = await session.call_tool(tool, arguments)
                 if refused:
                     assert result.isError
@@ -521,7 +527,7 @@ def test_strategy_write_role_boundary(tmp_path: Path, monkeypatch: pytest.Monkey
     anyio.run(check, True)
     assert before == {str(path): path.read_bytes() for path in state.rglob("*") if path.is_file()}
     assert run_git("rev-parse", "HEAD") == head
-    # An overseer needs no lease.
+    # A Guardian with a launch receipt writes.
     monkeypatch.delenv(marker[0])
     anyio.run(check, False)
     assert run_git("rev-parse", "HEAD") != head
@@ -538,3 +544,17 @@ def test_mcp_command_without_extra_says_run_setup(monkeypatch: pytest.MonkeyPatc
     monkeypatch.setattr(builtins, "__import__", missing)
     assert run(["mcp"]) == 1
     assert capsys.readouterr().err == "MCP dependencies are missing; run legion setup.\n"
+
+
+@pytest.mark.parametrize(("tool", "path", "target"), [("goals_write", "goals/order.json", {"kind": "goal"}), ("backlog_write", "backlog/order.json", {})])
+def test_strategy_write_mcp_applies_tags(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str, path: str, target: dict[str, str]) -> None:
+    repo = make_repo(tmp_path, "shared", monkeypatch)
+    order = [SIDE] if tool == "goals_write" else [ITEM_TWO, ITEM_ONE]
+    request = {"action": "reorder", "target": {**target, "order": order}}
+    failed, refusal = call(repo, tool, {**request, "tags": {path: "none"}})
+    assert failed
+    assert f"changed since you read it:\n{path} (you saw none)\nread fresh" in refusal
+    old = goals_list(repo).tags if tool == "goals_write" else backlog_list(repo).tags
+    failed, result = call(repo, tool, {**request, "tags": {path: old[path]}})
+    assert not failed, result
+    assert result["order"] == order

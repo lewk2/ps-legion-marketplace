@@ -24,7 +24,7 @@ I develop with several AI subscriptions at once, from different providers. Each 
 
 Long sessions also forget. A context compaction or a restart, and the plan, the decisions and who was doing what were gone. One agent doing everything was slow, and it reviewed its own work; when a different provider reviewed it, it caught more. Running several agents by hand fixed the speed but meant juggling terminals, worktrees and branches until I lost track. I wanted to step away from the desk and still steer from my phone. And the lessons I learned on one project were lost by the next.
 
-I did not want a machine that writes software instead of me. I wanted my experience to drive the product while the mechanical work got done. So I built one overseer to do the part I kept doing badly. It keeps the plan and the record, hands each task to a member on whichever subscription has room, has another provider review the result, asks me only the real decisions, and carries what it learned to the next project. Legion is made for autonomous development with a high rate of success, and the way it works is distilled from my own development experience.
+I did not want a machine that writes software instead of me. I wanted my experience to drive the product while the mechanical work got done. So I built one overseer to do the part I kept doing badly. It keeps the plan and the record, hands each task to a member on whichever subscription has room, has another provider review the result when one is available, asks me only the real decisions, and carries what it learned to the next project. Legion is made for autonomous development with a high rate of success, and the way it works is distilled from my own development experience.
 
 ## What Legion gives you
 
@@ -56,7 +56,7 @@ The plan, the decisions and the next step live in your repository, not in one ch
 
 ### A second opinion from another provider
 
-Each result gets a fresh pair of eyes: a separate member reviews it before the work lands. With several providers, the review goes to a different one, so the blind spots of one model are caught by another; with a single provider, it is still a separate session that did not write the code.
+Each result gets a fresh pair of eyes: a separate member reviews it before the work lands. By default, when you have an eligible account with another provider, the review goes there, so the blind spots of one model are caught by another. Otherwise, a separate account on the same provider reviews it.
 
 ![Work moves from Plan to Dispatch, Build, Review and finally Merge, which the owner approves.](docs/images/d3-flow.png)
 

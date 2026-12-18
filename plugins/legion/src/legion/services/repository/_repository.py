@@ -8,7 +8,12 @@ from pydantic import BaseModel, Field
 
 from legion.core import _validate
 from legion.core._atomic_write import atomic_write_bytes
-from legion.core._home import check_guardian_id, guardian_profile, owner_path_safe
+from legion.core._home import (
+    REQUIRED_FILES,
+    check_guardian_id,
+    guardian_profile,
+    owner_path_safe,
+)
 from legion.core._plugin import PLUGIN_ROOT
 from legion.core._run import run_command
 from legion.core._settings_models import ToolDescriptor
@@ -21,15 +26,10 @@ from legion.core._text import (
 )
 
 PROJECT_FILE = Path(".legion/configuration/project.json")
-REQUIRED_FILES = (
-    "configuration/project.json",
-    "configuration/workflow.md",
-    "scripts/index.md",
-)
 GENERATED_FILES = (
     *REQUIRED_FILES,
     "scripts/check-task.ps1",
-    "state/handoff.md",
+    "state/handoff/.gitkeep",
     "state/history/.gitkeep",
 )
 SCAFFOLD_FOLDERS = ("docs/plans", "temp")
@@ -307,7 +307,7 @@ def _scaffold(legion: Path, mode: str, rules: Optional[str], gate: Optional[str]
     create("configuration/project.json", reference("project-template.json"))
     create("configuration/workflow.md", _workflow(rules, has_gate, mode == "private"))
     create("scripts/index.md", _index(has_gate, gate if matches_gate else None))
-    create("state/handoff.md", reference("handoff-template.md"))
+    create("state/handoff/.gitkeep", "")
     create("state/history/.gitkeep", "")
     for folder in SCAFFOLD_FOLDERS:
         (legion / folder).mkdir(parents=True, exist_ok=True)
@@ -350,7 +350,7 @@ def _check_file_destinations(repo: Path, paths: list[Path]) -> None:
 
 
 def _check_templates() -> None:
-    for name in ("project-template.json", "workflow-template.md", "scripts-index-template.md", "handoff-template.md", "rules-file-lines.md"):
+    for name in ("project-template.json", "workflow-template.md", "scripts-index-template.md", "rules-file-lines.md"):
         reference(name)
     _index(False, None)
 

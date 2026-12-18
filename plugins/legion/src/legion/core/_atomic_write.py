@@ -1,6 +1,7 @@
 import os
 import stat
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import IO, Optional
@@ -16,6 +17,19 @@ class AtomicWriteError(OSError):
 
 class FileChangedError(OSError):
     pass
+
+
+def retry_busy[T](operation: Callable[[], T], error: Callable[[OSError], Exception]) -> T:
+    # A Windows reader can briefly prevent a file from being read, replaced or removed.
+    for attempt in range(5):
+        try:
+            return operation()
+        except OSError as caught:
+            failure = caught.failure if isinstance(caught, AtomicWriteError) else caught
+            if not isinstance(failure, PermissionError) or attempt == 4:
+                raise error(failure) from None
+            time.sleep(0.025)  # wait-ok: a short retry for transient Windows file sharing
+    raise AssertionError("file retry exhausted")
 
 
 # verify runs after the temporary file is staged and just before the replace; False keeps the current file.

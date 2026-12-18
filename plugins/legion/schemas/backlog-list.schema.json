@@ -127,6 +127,31 @@
   },
   "additionalProperties": false,
   "properties": {
+    "tags": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-z]{10}$",
+            "type": "string"
+          },
+          {
+            "const": "none",
+            "type": "string"
+          }
+        ]
+      },
+      "type": "object"
+    },
+    "interrupted": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "items": {
       "items": {
         "$ref": "#/$defs/BacklogItem"
@@ -160,6 +185,8 @@
     }
   },
   "required": [
+    "tags",
+    "interrupted",
     "items",
     "order",
     "counts",

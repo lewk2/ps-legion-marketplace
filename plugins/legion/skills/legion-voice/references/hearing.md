@@ -1,6 +1,6 @@
 # Hearing with Whisper
 
-Start with a local audio file and use the [voice shell](setup.md#voice-shell). Pass the path the channel returns as it is; do not copy it into the voice folder. The script decodes the file with ffmpeg and runs faster-whisper `small` on CPU with int8. The model and packages take about half a gigabyte. Whisper weights go in `models/` (the script's `download_root`); `hf/` is only the Hugging Face cache.
+Start with a local audio file and use the [voice shell](setup.md#voice-shell). Pass the path the channel returns as it is; do not copy it into the voice folder. The script decodes the file with ffmpeg and runs faster-whisper `small` on CPU with int8. The model and packages take about half a gigabyte.
 
 ```text
 uv run --quiet transcribe.py '<audio-file>'

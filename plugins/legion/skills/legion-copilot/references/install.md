@@ -8,11 +8,11 @@ The skill's `tool.json` supplies the minimum member version, banner pattern, and
 
 When `copilot` is missing, run `legion tool install --tool copilot` to inspect status and the platform-specific official install command internally. Show commands only when requested or when the owner must run them themselves. Ask the owner whether to install Copilot CLI; offer Node.js only where the platform recipe requires it. Only after an explicit yes, run the same command with `--yes`; it checks installed state before changing anything. If the owner declines, stop the account flow for this session.
 
-If installation reports a new terminal is needed for PATH, ask the owner to open one and recheck status. Then repeat the setup step in [accounts.md](accounts.md): setup installs legion before login, and the owner logs in themselves when its table says `log in`. Never read credentials or tokens.
+If installation reports a new terminal is needed for PATH, ask the owner to open one and recheck status. If an account setup is waiting, return to [legion-personalisation](../../legion-personalisation/SKILL.md) to finish it before the owner logs in. Never read credentials or tokens.
 
 If setup cannot install legion, after the owner's yes, run `legion run --account <id> -- plugin marketplace add BlackGad/ps-legion-marketplace#stable`, then `legion run --account <id> -- plugin install legion@ps-legion-marketplace`.
 
-If winget is unavailable or fails, follow the [method choice](../../legion-overseer/references/tools.md).
+If winget is unavailable or fails, use [legion-personalisation](../../legion-personalisation/SKILL.md) for choosing, previewing and approving a Windows CLI retry. If the wiki plugin is absent, use [legion-knowledge](../../legion-knowledge/SKILL.md) for the Markdown fallback.
 
 Legion reads installed plugin state with `copilot plugin list --json` and matches the plugin by name and marketplace. [Copilot plugin listing reference](https://docs.github.com/en/copilot/reference/copilot-cli-reference/cli-plugin-reference#copilot-plugin-list-options)
 

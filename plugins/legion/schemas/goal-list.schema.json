@@ -390,6 +390,31 @@
   },
   "additionalProperties": false,
   "properties": {
+    "tags": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-z]{10}$",
+            "type": "string"
+          },
+          {
+            "const": "none",
+            "type": "string"
+          }
+        ]
+      },
+      "type": "object"
+    },
+    "interrupted": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "goals": {
       "items": {
         "$ref": "#/$defs/Goal"
@@ -423,6 +448,8 @@
     }
   },
   "required": [
+    "tags",
+    "interrupted",
     "goals",
     "goalOrder",
     "counts",

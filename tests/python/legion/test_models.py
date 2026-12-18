@@ -11,7 +11,6 @@ from pydantic import (
 from legion.core._schemas import generated_schemas
 from legion.core._settings_models import (
     Channel,
-    ChannelDescriptor,
     PersonalisationSettings,
     ProjectSettings,
     ToolDescriptor,
@@ -21,7 +20,7 @@ from legion.core._settings_models import (
     resolve_worker,
     ssh_alias,
 )
-from legion.core._validate import validate_text
+from legion.core._validate import read_channel, validate_text
 
 REPO = Path(__file__).resolve().parents[3]
 FIXTURES = REPO / "tests" / "fixtures"
@@ -61,7 +60,7 @@ def test_every_tool_descriptor_is_accepted(path: Path) -> None:
 
 @pytest.mark.parametrize("path", [*sorted(SKILLS.glob("legion-*/channel.json")), *sorted((FIXTURES / "channels").glob("*/channel.json"))], ids=lambda path: path.parent.name)
 def test_every_channel_descriptor_is_accepted(path: Path) -> None:
-    assert ChannelDescriptor.model_validate_json(path.read_text(encoding="utf-8")).launch
+    assert read_channel(path).tools
 
 
 @pytest.mark.parametrize("name", ["valid-owner", "valid-foundry", "invalid-tool", "invalid-duplicate", "invalid-foundry-default", "invalid-foundry-alias"])

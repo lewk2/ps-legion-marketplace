@@ -3,6 +3,7 @@
   "id": "copilot", "command": "copilot", "configEnv": "COPILOT_HOME",
   "signinArgs": ["login", "--device-code"], "loginFiles": {"link": "config.json"},
   "foundry": {"deploymentPrefix": "claude", "aliases": [], "preferredToken": "sol"},
+  "roles": ["overseer", "member"],
   "overseerArgs": ["-i"],
   "overseerNameArgs": {"arguments": ["--name={name}"]},
   "memberResume": {"directory": "session-state", "argumentPrefix": "--resume="},

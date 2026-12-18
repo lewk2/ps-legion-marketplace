@@ -12,12 +12,11 @@ from legion.core import _schemas
 from legion.core._atomic_write import atomic_write_bytes
 from legion.core._home import owner_path_safe
 from legion.core._settings_models import (
-    ChannelDescriptor,
     HelpersCatalog,
     ToolDescriptor,
     ToolsCatalog,
 )
-from legion.core._validate import read_text
+from legion.core._validate import read_channel, read_text
 
 PLUGIN_ROOT = Path(__file__).resolve().parents[1] / "plugins" / "legion"
 MAINTENANCE_TOOLS = {
@@ -45,11 +44,11 @@ def _check_skill(path: Path, kind: str, skill_id: str) -> None:
 def _check_channels(skills: Path, tool_ids: set[str]) -> None:
     for path in _descriptor_paths(skills, "channel.json"):
         try:
-            channel = ChannelDescriptor.model_validate_json(read_text(path))
+            channel = read_channel(path)
         except ValueError as error:
             raise ValueError(f"invalid channel descriptor '{path}': {error}") from error
         _check_skill(path, "channel", channel.id)
-        for tool_id in channel.launch:
+        for tool_id in channel.tools:
             if tool_id not in tool_ids:
                 raise ValueError(f"unknown channel tool '{tool_id}': {path}")
 

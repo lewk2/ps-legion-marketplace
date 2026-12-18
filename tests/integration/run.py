@@ -972,7 +972,7 @@ asyncio.run(main())
         if mode == "shared":
             args += ["--rules-file", "AGENTS.md"]
         output = self.legion(*args, owner=True)
-        for item in ("configuration/project.json", "configuration/workflow.md", "scripts/index.md", "scripts/check-task.ps1", "state/handoff.md"):
+        for item in ("configuration/project.json", "configuration/workflow.md", "scripts/index.md", "scripts/check-task.ps1", "state/handoff/.gitkeep"):
             require((repo / ".legion" / item).exists(), f".legion/{item} missing")
         self.legion("validate", owner=True, cwd=repo)
         if mode == "private":

@@ -45,7 +45,7 @@ def _channel_line(channel: ChannelStatus) -> str:
         teams = channel.teams
         receiver = "running" if teams.receiver_running else "stopped"
         line += f" (binding {teams.binding}, dependencies {teams.extra}, vault {teams.vault}, receiver {receiver}, socket {teams.socket})"
-    return line
+    return f"{line}  supports: {', '.join(channel.tools) or 'none'}"
 
 
 def status_lines(report: StatusReport) -> list[str]:

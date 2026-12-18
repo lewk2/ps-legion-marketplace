@@ -176,8 +176,8 @@ def test_pair_teams_without_a_coding_account_or_settings(pairing: Pairing) -> No
     shutil.copy2(_validate.PLUGIN_ROOT / "tools.json", plugin / "tools.json")
     path = plugin / "skills/legion-teams/channel.json"
     descriptor = json.loads(path.read_bytes())
-    del descriptor["state"]
-    del descriptor["pairing"]
+    descriptor["state"]["folder"] = "channels/custom"
+    (path.parent / "references/tools/claude.md").unlink()
     path.write_text(json.dumps(descriptor), encoding="utf-8")
     pairing.monkeypatch.setattr(_validate, "PLUGIN_ROOT", plugin)
     _home.settings_path(pairing.home).unlink()
@@ -190,6 +190,7 @@ def test_pair_teams_without_a_coding_account_or_settings(pairing: Pairing) -> No
     assert VAULT_VALUE not in pairing.output
     assert not (pairing.home / HISTORY).exists()
     assert not _home.inbox_root(pairing.home).exists()
+    assert _teams.folder(pairing.home, row.id) == pairing.home / ".legion/channels/custom/chat"
     assert not (_teams.folder(pairing.home, row.id) / "bridge.pid").exists()
     if os.name != "nt":
         assert (_teams.folder(pairing.home, row.id) / "binding.json").stat().st_mode & 0o777 == 0o600
@@ -308,15 +309,15 @@ def test_pairing_cancellation_and_expiry_leave_no_binding(pairing: Pairing, abor
         assert "Teams pairing cancelled." in pairing.output
     assert not pairing.vault.values
     assert not _settings_io.load(pairing.home).channels
-    assert not (_teams.folder(pairing.home, "chat") / "bridge.pid").exists()
+    assert not list(_teams.folder(pairing.home, "chat").glob("*.pid"))
 
 
 @pytest.mark.parametrize("problem", ["awake", "codex", "claude", "second-channel", "other-owner", "direct-add"])
 def test_pairing_refuses_conflicting_admission(pairing: Pairing, problem: str) -> None:
     if problem == "awake":
-        with _stop_event.registered(pairing.home, account=("codex", "codex-a"), launch_id="a" * 32, guardian="keeper", repo=str(pairing.repo)):
+        with _stop_event.registered(pairing.home, account=("codex", "codex-a"), launch_id="a" * 32, guardian="keeper", repo=_home.repo_key(pairing.repo)):
             assert pairing.command() == 1
-        assert "keeper is awake" in pairing.output
+        assert "keeper is already awake" in pairing.output
     elif problem in ("codex", "claude"):
         pid = _teams.claim_receiver(pairing.home, "chat", problem)
         assert pid is not None
@@ -508,7 +509,7 @@ def test_receiver_only_accepts_the_sender_verified_by_pairing(pairing: Pairing) 
     pairing.codex_account()
     launch = "a" * 32
     row = pairing.row
-    publish_launch(launch_path(pairing.home, launch), "codex", "codex-a", guardian=row.guardian, repo=pairing.repo, channel=row.id)
+    publish_launch(launch_path(pairing.home, launch), "codex", "codex-a", guardian=row.guardian, repo=pairing.repo, channel=row.id, channel_kind="teams")
 
     async def serve(app: FakeApp) -> None:
         pairing.ready(app)
@@ -521,6 +522,6 @@ def test_receiver_only_accepts_the_sender_verified_by_pairing(pairing: Pairing) 
     def deliver(text: str) -> None:
         received.append(text)
 
-    with _stop_event.registered(pairing.home, account=("codex", "codex-a"), launch_id=launch, guardian=row.guardian, repo=str(pairing.repo)):
+    with _stop_event.registered(pairing.home, account=("codex", "codex-a"), launch_id=launch, guardian=row.guardian, repo=_home.repo_key(pairing.repo)):
         assert asyncio.run(_teams.run(row.id, pairing.repo, launch, deliver, home=pairing.home)) == 0
     assert received == ["verified"]

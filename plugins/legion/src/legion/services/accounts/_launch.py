@@ -146,7 +146,7 @@ def _finish_session(child: "subprocess.Popen[bytes]", stdout_reader: OutputReade
 # While it runs, this process is registered for the stop event. When the program prints a session id, it is repeated
 # on stderr at the end, so the overseer can record it and resume the session later.
 def run_account(
-    account: str,
+    account: str | Agent,
     arguments: list[str],
     home: Path,
     *,

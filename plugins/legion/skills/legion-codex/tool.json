@@ -4,7 +4,9 @@
   "signinArgs": ["login", "--device-auth"], "loginFiles": {"ready": "auth.json"},
   "versionBanner": "codex-cli {version}(?:\\r?\\n)?",
   "foundry": {"deploymentPrefix": "gpt", "aliases": [], "preferredToken": "sol"},
+  "roles": ["overseer", "member"],
   "overseerArgs": [],
+  "inboxQueueArgs": ["queue", "--thread", "{session}", "--message", "{pointer}"],
   "identityEnvironment": {
     "localPresenceOnly": true,
     "prefixes": ["CODEX_", "OPENAI_", "AZURE_OPENAI_"],
@@ -33,6 +35,7 @@
     "importPrefix": "@",
     "threadEnv": "CODEX_THREAD_ID",
     "threadMeta": "threadId",
+    "threadEvidence": ["hook_event_name", "SessionStart", "session_id"],
     "turnEnd": ["hook_event_name", "Stop", "session_id"]
   },
   "install": {

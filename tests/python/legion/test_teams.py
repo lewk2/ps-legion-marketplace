@@ -315,6 +315,7 @@ def test_passive_status_reports_the_binding_without_probing_the_vault(teams_home
     assert run([*args, "--json"]) == 0
     [channel] = json.loads(capsys.readouterr().out)["channels"]
     assert channel == {
+        "tools": ["claude", "codex"],
         "id": "chat",
         "kind": "teams",
         "guardian": "keeper",
@@ -351,8 +352,8 @@ def test_teams_status_separates_live_claim_from_socket_readiness(
 
     account = f"{tool}-a"
     claim = folder / pid_file
-    with _stop_event.registered(home, account=(tool, account), launch_id=launch_id, guardian=row.guardian, repo=str(home.resolve())):
-        publish_launch(receipt, tool, account, guardian=row.guardian, repo=home, channel=row.id)
+    with _stop_event.registered(home, account=(tool, account), launch_id=launch_id, guardian=row.guardian, repo=_home.repo_key(home)):
+        publish_launch(receipt, tool, account, guardian=row.guardian, repo=home, channel=row.id, channel_kind="teams")
         claim.write_text(str(os.getpid()), encoding="ascii")
         check("starting")
         health = {"pid": os.getpid(), "launch": launch_id, "state": "ready", "since": "2026-01-01T00:00:00+00:00"}
@@ -366,11 +367,11 @@ def test_teams_status_separates_live_claim_from_socket_readiness(
         record.write_text(json.dumps(health | {"state": "disconnected"}), encoding="utf-8")
         check("disconnected")
         record.write_text(json.dumps(health), encoding="utf-8")
-        publish_launch(receipt, tool, account, guardian="wrong-guardian", repo=home, channel=row.id)
+        publish_launch(receipt, tool, account, guardian="wrong-guardian", repo=home, channel=row.id, channel_kind="teams")
         check("stale")
         publish_launch(receipt, tool, account, guardian=row.guardian, repo=home, channel="")
         check("stale")
-        publish_launch(receipt, tool, account, guardian=row.guardian, repo=home, channel=row.id)
+        publish_launch(receipt, tool, account, guardian=row.guardian, repo=home, channel=row.id, channel_kind="teams")
         claim.unlink()
         check("stopped", running=False)
 

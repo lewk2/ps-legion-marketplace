@@ -141,7 +141,7 @@ def session(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Path
 
 
 def registration(home: Path, repo: Path) -> AbstractContextManager[None]:
-    return _stop_event.registered(home, account=("claude", "claude-a"), launch_id=LAUNCH, guardian="keeper", repo=str(repo))
+    return _stop_event.registered(home, account=("claude", "claude-a"), launch_id=LAUNCH, guardian="keeper", repo=_home.repo_key(repo))
 
 
 def assert_empty(peer: Peer, initialized: dict[str, Any]) -> None:
@@ -466,6 +466,6 @@ def test_claude_teams_stdio_round_trip(session: tuple[Path, Path], tmp_path: Pat
     assert (fixture / "stopped").is_file()
     assert not (folder / "bot.pid").exists()
     assert not (folder / "health.json").exists()
-    assert not _inbox.has_pending(repo, home)
+    assert not _inbox.has_pending("keeper", home)
     assert "sensitive fixture" not in diagnostics.read_text(encoding="utf-8")
     request.node.user_properties.append(("teams_stdio_initialize_seconds", elapsed))

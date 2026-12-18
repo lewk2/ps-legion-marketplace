@@ -18,4 +18,4 @@ If registration still fails, compare the negotiated MCP revision with `2025-11-2
 
 If the bridge refuses or stops, check `bridge.err` in `~/.legion/channels/teams/<id>/`.
 
-If the launcher starts console-only, follow the reason it gives and reopen after repair. The next eligible launch checks Teams again. Once delivery works, resend DMs sent while the session was offline, its socket was disconnected or policy blocked delivery.
+If the launcher starts without Teams, follow the reason it gives and reopen after repair. The next eligible launch checks Teams again. Once delivery works, resend DMs sent while the session was offline, its socket was disconnected or policy blocked delivery.

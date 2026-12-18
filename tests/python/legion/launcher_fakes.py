@@ -8,7 +8,6 @@ import sys
 from pathlib import Path
 
 import pytest
-from conftest import REPO
 from settings_fakes import save_settings, settings_for
 
 from legion.core import _plugin, _validate
@@ -16,6 +15,7 @@ from legion.core._settings_models import Agent, CatalogTool, ToolDescriptor
 from legion.core._validate import load_descriptors
 from legion.services.lifecycle._catalog import catalog_tool, load_catalog
 
+REPO = Path(__file__).resolve().parents[3]
 WINDOWS = sys.platform == "win32"
 LIMITS_FAKE_CLI = Path(__file__).with_name("limits_fake_cli.py")
 

@@ -1,6 +1,6 @@
 # Goals, milestones and backlog
 
-Use the [work sizes](../SKILL.md#terms-and-work-size) and [strategy tools](read-tools.md#strategy) to take a request from intake through delivery or removal. Before treating a request as ad hoc, check which milestone owns its scope and acceptance criteria. Plan now when the owner asks to proceed. Park requests the owner wants to keep for later. Name items by title when acting on the owner's choice. During Rethink and Simplify, hold intake for the next planning discussion and extract scope only.
+Use the [work sizes](terms.md#work-sizes) and [strategy tools](read-tools.md#strategy) to take a request from intake through delivery or removal. Before treating a request as ad hoc, check which milestone owns its scope and acceptance criteria. Plan now when the owner asks to proceed. Park requests the owner wants to keep for later. Name items by title when acting on the owner's choice. During Rethink and Simplify, hold intake for the next planning discussion and extract scope only.
 
 **System coherence**
 
@@ -23,7 +23,7 @@ For a question or status request answered in the session, answer directly and le
 
 ## Pick up and extract scope
 
-When the owner picks up a parked request, identify it by title in the backlog. When the owner's words leave the item or its size (goal, milestone or task) unclear, ask first. Otherwise make a single `backlog_write` pick-up, and start the reply with the title and the size it became, so a wrong match is visible at once. Check the returned target's `fromBacklog`, the source removal, and the `taken into <title>` history receipt. Confirm the result and keep the approved order. Put a milestone under its goal and give a task its fixed plan number. Check that any returned companion carries over the parked text.
+When the owner picks up a parked request, identify it by title in the backlog. When the owner's words leave the item or its size (goal, milestone or task) unclear, ask first. Otherwise make a single `backlog_write` pick-up. Give the title and size in the reply using the [owner message order](communication.md#waiting-gate), so a wrong match is visible at once. Check the returned target's `fromBacklog`, the source removal, and the `taken into <title>` history receipt. Confirm the result and keep the approved order. Put a milestone under its goal and give a task its fixed plan number. Check that any returned companion carries over the parked text.
 
 Goals, milestones and backlog items participate in alignment. Route a task cut through its milestone. For an approved cut in flight or during closing, tell the owner what leaves and why, update the plan and any affected design, and park that scope with the milestone as origin and a link to it in the cut reason. Link the backlog item from the milestone record. Apply this to dropped scope still worth keeping. Preserve the task number and drop reason in the milestone's history detail at close.
 
@@ -47,4 +47,8 @@ Before switching, settle running legion rows and save the task context, evidence
 
 ## Report status
 
-For “where are we,” list strategy items and show the current goal for milestone status and queue. Use item statuses for the current goal, milestone and task numbers (including parallel tasks in plan order) and `waitingOn` for the reasons. Include any **Small requests** task in flight. Read the stage from the milestone. Use the handoff for current activity, running-member evidence and the exact next action. Report undecided work and the backlog count when relevant. If there is no current work, report that you're between requests.
+For “where are we,” roadmap status or `/where`, use the [recorded roadmap](read-tools.md#recorded-roadmap) and relay its lines unchanged. If the owner also asks about activity or the next action, answer that separately after the listing using the handoff.
+
+### Takeover status
+
+After [takeover reconciliation](takeover.md), use item statuses for the current goal, milestone and task numbers (including parallel tasks in plan order) and `waitingOn` for the reasons. Include any **Small requests** task in flight. Read the stage from the milestone. Use the handoff for current activity, running-member evidence and the exact next action. Report undecided work and the backlog count when relevant. If there is no current work, report that you're between requests.

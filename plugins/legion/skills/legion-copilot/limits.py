@@ -19,7 +19,6 @@ if TYPE_CHECKING:
     from legion.services.limits.limit_probes._shared import Measurement
     from legion.services.limits.limit_probes._stdio import Stdio
 
-CONFIG_ENV = "COPILOT_HOME"
 LABEL, TITLE, ICON = "Copilot", "Copilot CLI", "⚫"
 BAR_WINDOWS = (("session",), ("weekly",), ("included",))
 BAR_SCOPES = {"account": None}

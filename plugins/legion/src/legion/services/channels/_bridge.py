@@ -19,10 +19,11 @@ from legion.core._home import (
     legion_home,
     link_refusal,
     owner_path_safe,
+    repo_key,
     resolve_directory,
     same_path,
 )
-from legion.core._launch_record import GuardianLaunch, launch_path, read_guardian_launch
+from legion.core._launch_record import GuardianLaunch, read_registered_guardian_launch
 from legion.core._settings_models import PersonalisationSettings, placement
 from legion.services.channels import _inbox
 
@@ -97,19 +98,20 @@ def launch_owner(home: Path, launch_id: str, repo: Path, channel: str, refusal: 
         raise ClaimError(refusal, stage="launch ID")
     if _stop_event.stop_raised(home, pid=os.getpid()):
         raise ClaimError(refusal, stage="registration")
-    if not owner_path_safe(launch_path(home, launch_id), home):
-        raise ClaimError(refusal, stage="receipt")
-    receipt = read_guardian_launch(home, launch_id)
-    if receipt is None or receipt.channel != channel or (tool is not None and receipt.lease.tool != tool):
-        raise ClaimError(refusal, stage="receipt")
-    registration = _stop_event.guardian_registration(home, launch_id, account=receipt.lease.account)
+    registration = _stop_event.guardian_registration(home, launch_id)
     if registration is None:
         raise ClaimError(refusal, stage="registration")
-    process, registered_tool, guardian, registered_repo = registration
-    registered_path = Path(registered_repo)
-    if registered_tool != receipt.lease.tool or guardian != receipt.guardian or _stop_event.stop_raised(home, pid=process.pid):
+    process, registered_tool, guardian, key = registration
+    if key != repo_key(repo):
+        raise ClaimError(refusal, stage="repository")
+    receipt = read_registered_guardian_launch(home, launch_id, guardian, key)
+    if receipt is None or receipt.channel != channel or (tool is not None and receipt.lease.tool != tool):
+        raise ClaimError(refusal, stage="receipt")
+    if registered_tool != receipt.lease.tool or _stop_event.stop_raised(home, pid=process.pid):
         raise ClaimError(refusal, stage="registration")
-    if not registered_path.is_absolute() or not same_path(resolve_directory(registered_path), receipt.repo) or not same_path(resolve_directory(repo), receipt.repo):
+    if _stop_event.guardian_registration(home, launch_id, account=receipt.lease.account) != registration:
+        raise ClaimError(refusal, stage="registration")
+    if not same_path(resolve_directory(repo), receipt.repo):
         raise ClaimError(refusal, stage="repository")
     settings = _settings_io.load(home)
     if not any(agent.id == receipt.lease.account and agent.tool == registered_tool and agent.provider is None and placement(agent) == "local" for agent in settings.agents):
@@ -150,18 +152,18 @@ def _inbox_text(message: Message, sender: User) -> Optional[str]:
     return f"telegram chat_id={message.chat.id} message_id={message.message_id} user={name}\n{text}"
 
 
-def _deliver_updates(updates: list[Update], allowed: list[str], repo: Path, deliver: Callable[[Path, str, str], None]) -> None:
+def _deliver_updates(updates: list[Update], allowed: list[str], guardian: str, deliver: Callable[[str, str, str], None]) -> None:
     for item in updates:
         message = item.message
         if message is None or message.sender is None or message.chat.type != "private" or str(message.sender.id) not in allowed:
             continue
         text = _inbox_text(message, message.sender)
         if text:
-            deliver(repo, "telegram", text)
+            deliver(guardian, "telegram", text)
 
 
 def _telegram_owner(home: Path, launch_id: str, repo: Path, channel: str, refusal: str) -> tuple[psutil.Process, GuardianLaunch]:
-    process, receipt, settings = launch_owner(home, launch_id, repo, channel, refusal, tool="codex")
+    process, receipt, settings = launch_owner(home, launch_id, repo, channel, refusal)
     if not any(row.id == channel and row.kind == "telegram" and row.guardian == receipt.guardian for row in settings.channels):
         raise ClaimError(refusal)
     return process, receipt
@@ -173,7 +175,7 @@ def run(
     launch_id: str,
     *,
     post: Post | None = None,
-    deliver: Optional[Callable[[Path, str, str], None]] = None,
+    deliver: Optional[Callable[[str, str, str], None]] = None,
     sleep: Callable[[float], None] = time.sleep,
     home: Optional[Path] = None,
 ) -> int:
@@ -196,9 +198,14 @@ def run(
     try:
         repo = resolve_directory(repo)
         admitted = _telegram_owner(root, launch_id, repo, channel, refusal)
+        _, receipt = admitted
+        descriptor = channels._descriptor("telegram")
+        ref = descriptor.tools.get(receipt.lease.tool)
+        if not ref or not ref.bridge:
+            raise ClaimError(refusal)
         folder = telegram.bot_folder(channel, root)
-        filenames = channels._descriptor("telegram").receiver_pid_files or {}
-        pid_file = folder / filenames["codex"]
+        filenames = descriptor.receiver_pid_files
+        pid_file = folder / filenames[receipt.lease.tool]
         paths = [folder / name for name in filenames.values()]
         access = folder / "access.json"
         _require_real_file(access, root)
@@ -230,7 +237,7 @@ def run(
             require_owner()
             _require_real_file(access, root)
             backoff = 1
-            _deliver_updates(updates, _allow_from(access, telegram.Access), repo, send)
+            _deliver_updates(updates, _allow_from(access, telegram.Access), receipt.guardian, send)
             if updates:
                 offset = updates[-1].update_id + 1
     except KeyboardInterrupt:

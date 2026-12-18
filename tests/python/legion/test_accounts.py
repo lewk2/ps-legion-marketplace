@@ -7,8 +7,10 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+import test_activity
 from cli_runner import run
 from filelock import FileLock
+from lease_fakes import register_launch, write_lease
 from launcher_fakes import (
     fake_cli,
     only_on_path,
@@ -20,6 +22,37 @@ from legion.core import _settings_io
 from legion.core._home import settings_path
 from legion.core._settings_models import resolve_worker
 from legion.services.limits import _pool
+from legion.services.status._remember import remember
+
+local = test_activity.local
+
+
+def memory_authority(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = repo.parent / "home"
+    launch = register_launch(home, repo=repo, guardian="notes-guardian")
+    write_lease(repo, tool="claude", launchId=launch)
+    monkeypatch.setenv("LEGION_LAUNCH_ID", launch)
+    test_activity.scan(repo)
+    return home
+
+
+def test_remember_logs_notes_entry(local: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = memory_authority(local, monkeypatch)
+    text = "Use short summaries"
+    receipt = remember(local, home, text, "team")
+    assert receipt.status == "saved"
+    assert text in Path(receipt.path).read_text(encoding="utf-8")
+    entry = test_activity.entries(local)[-1]
+    assert (entry["what"], entry["by"], entry["files"]) == ("notes: saved to team", "notes-guardian", [])
+
+
+def test_skipped_remember_logs_nothing(local: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = memory_authority(local, monkeypatch)
+    assert remember(local, home, "Use short summaries", "team").status == "saved"
+    before = test_activity.entries(local)
+    assert before[-1]["what"] == "notes: saved to team"
+    assert remember(local, home, "Use short summaries", "team").status == "skipped"
+    assert test_activity.entries(local) == before
 
 
 class World:

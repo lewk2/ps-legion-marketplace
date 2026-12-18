@@ -6,6 +6,7 @@
   "signinArgs": ["connect"],
   "loginFiles": {"ready": "connected"},
   "foundry": {"deploymentPrefix": "sample/", "aliases": ["studio"]},
+  "roles": ["overseer", "member"],
   "overseerArgs": ["studio"],
   "versionBanner": "^Sample Studio {version}\\r?\\n?$",
   "identityEnvironment": {"prefixes": ["SAMPLE_LOGIN_"], "configVariable": "SAMPLE_LOGIN_DIR", "directory": "sample-login"},

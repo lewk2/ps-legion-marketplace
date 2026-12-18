@@ -18,7 +18,6 @@ from typing import Any
 import pytest
 import teams_fakes
 from click.testing import CliRunner
-from lease_fakes import write_lease
 from settings_fakes import save_settings
 from teams_fakes import (
     LAUNCH,
@@ -29,7 +28,12 @@ from teams_fakes import (
 
 from legion.cli import main
 from legion.core import _home, _settings_io, _stop_event
-from legion.core._launch_record import launch_path, publish_launch
+from legion.core._launch_record import (
+    launch_path,
+    publish_launch,
+    read_guardian_launch,
+    record_thread,
+)
 from legion.core._run import RunResult
 from legion.core._settings_models import Channel
 from legion.services.channels import _bridge, _inbox, _teams
@@ -39,7 +43,7 @@ sdk = teams_fakes.sdk
 
 
 def run_receiver(home: Path, row: Channel, callback: _teams.OnText, *, publish_reply: Callable[[_teams.Reply | None], None] | None = None) -> int:
-    with _stop_event.registered(home, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=row.guardian, repo=str(home)):
+    with _stop_event.registered(home, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=row.guardian, repo=_home.repo_key(home)):
         return asyncio.run(_teams.run(row.id, home, LAUNCH, callback, home=home, publish_reply=publish_reply))
 
 
@@ -85,11 +89,13 @@ def test_teams_bridge_nudges_codex_and_cli_sends_reply(tmp_path: Path, channel: 
     settings = _settings_io.load(tmp_path)
     settings.agents[0].command = sys.executable
     save_settings(tmp_path, settings)
-    write_lease(tmp_path, account="codex-a", launchId=LAUNCH, session="fixture-thread")
+    receipt = read_guardian_launch(tmp_path, LAUNCH)
+    assert receipt is not None
+    record_thread(tmp_path, receipt, {"hook_event_name": "SessionStart", "session_id": "fixture-thread"})
     nudges = []
 
     def queue(_program: str, argv: list[str], **_options: object) -> RunResult:
-        assert _inbox.has_pending(tmp_path, tmp_path)
+        assert _inbox.has_pending(channel.guardian, tmp_path)
         nudges.append(argv)
         return RunResult(exit_code=0, output="", error="", timed_out=False)
 
@@ -104,10 +110,10 @@ def test_teams_bridge_nudges_codex_and_cli_sends_reply(tmp_path: Path, channel: 
     prefix = ["--home", str(tmp_path)]
     bridge = [*prefix, "teams", "bridge"]
     assert "Internal" in runner.invoke(main, [*bridge, "--help"]).output
-    with _stop_event.registered(tmp_path, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=channel.guardian, repo=str(tmp_path)):
+    with _stop_event.registered(tmp_path, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=channel.guardian, repo=_home.repo_key(tmp_path)):
         result = runner.invoke(main, [*bridge, "--channel", channel.id, "--repo", str(tmp_path), "--launch", LAUNCH])
         assert result.exit_code == 0, result.output
-        [file] = _home.inbox_root(tmp_path).glob("*/new/*.json")
+        [file] = (_home.inbox_root(tmp_path) / channel.guardian).glob("new/*.json")
         message = json.loads(file.read_bytes())
         assert message == {"from": "teams", "text": "hello\nthere", "at": message["at"]}
         inbox = runner.invoke(main, [*prefix, "inbox", "read"], env={"LEGION_LAUNCH_ID": LAUNCH, "LEGION_HOME": str(tmp_path), "CODEX_THREAD_ID": "fixture-thread"})
@@ -130,12 +136,12 @@ def test_teams_bridge_refuses_when_the_vault_is_lost_after_admission(tmp_path: P
 
     monkeypatch.setattr(_teams, "read_secret", locked)
     runner = CliRunner()
-    with _stop_event.registered(tmp_path, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=channel.guardian, repo=str(tmp_path)):
+    with _stop_event.registered(tmp_path, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=channel.guardian, repo=_home.repo_key(tmp_path)):
         result = runner.invoke(main, ["--home", str(tmp_path), "teams", "bridge", "--channel", channel.id, "--repo", str(tmp_path), "--launch", LAUNCH])
     assert result.exit_code == _bridge.REFUSED
     assert result.stderr == "Teams receiver failed during vault check\n"
     assert not sdk.calls
-    assert not _inbox.has_pending(tmp_path, tmp_path)
+    assert not _inbox.has_pending(channel.guardian, tmp_path)
     assert _teams.receiver_status(tmp_path, channel.id, LAUNCH) == (False, "stopped")
 
 
@@ -254,12 +260,12 @@ def test_teams_socket_refuses_a_launch_for_the_wrong_tool(tmp_path: Path, channe
     settings = _settings_io.load(tmp_path)
     settings.agents[0].tool = "claude"
     save_settings(tmp_path, settings)
-    publish_launch(launch_path(tmp_path, LAUNCH), "claude", "codex-a", guardian=channel.guardian, repo=tmp_path, channel=channel.id)
+    publish_launch(launch_path(tmp_path, LAUNCH), "claude", "codex-a", guardian=channel.guardian, repo=tmp_path, channel=channel.id, channel_kind="teams")
 
     def callback(_text: str) -> None:
         pytest.fail("refused launch delivered a message")
 
-    with _stop_event.registered(tmp_path, account=("claude", "codex-a"), launch_id=LAUNCH, guardian=channel.guardian, repo=str(tmp_path)):
+    with _stop_event.registered(tmp_path, account=("claude", "codex-a"), launch_id=LAUNCH, guardian=channel.guardian, repo=_home.repo_key(tmp_path)):
         assert asyncio.run(_teams.run(channel.id, tmp_path, LAUNCH, callback, home=tmp_path)) == _bridge.REFUSED
     assert capsys.readouterr().err == "Teams authorization failed for the active launch: receipt\n"
     assert not sdk.calls
@@ -274,7 +280,7 @@ def test_teams_socket_matches_registration_repository_alias(tmp_path: Path, chan
     sdk.serve = serve
     child = tmp_path / "child"
     child.mkdir()
-    with _stop_event.registered(tmp_path, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=channel.guardian, repo=str(child / "..")):
+    with _stop_event.registered(tmp_path, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=channel.guardian, repo=_home.repo_key(child / "..")):
         assert asyncio.run(_teams.run(channel.id, tmp_path, LAUNCH, received.append, home=tmp_path)) == _bridge.STOPPED
     assert received == ["hello\nthere"]
 
@@ -408,7 +414,7 @@ def test_teams_send_cli_rejects_invalid_utf8_and_redacts_sdk_errors(tmp_path: Pa
     (tmp_path / ".legion/state").mkdir()
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("LEGION_LAUNCH_ID", LAUNCH)
-    with _stop_event.registered(tmp_path, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=channel.guardian, repo=str(tmp_path)):
+    with _stop_event.registered(tmp_path, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=channel.guardian, repo=_home.repo_key(tmp_path)):
         invalid = runner.invoke(main, words, input=b"\xff")
         assert invalid.exit_code == 1
         assert invalid.stderr == "Teams send could not read UTF-8 message text\n"
@@ -436,7 +442,7 @@ def test_teams_send_times_out_during_the_vault_check(tmp_path: Path, channel: Ch
     monkeypatch.setattr(_teams, "read_secret", secret)
     monkeypatch.setattr(_teams, "VAULT_CHECK_TIMEOUT", 0.05)
     try:
-        with _stop_event.registered(tmp_path, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=channel.guardian, repo=str(tmp_path)):
+        with _stop_event.registered(tmp_path, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=channel.guardian, repo=_home.repo_key(tmp_path)):
             assert _teams.send(channel.id, "reply", home=tmp_path, launch=(tmp_path, LAUNCH)) == 1
         assert readers
         assert readers[0].is_alive()
@@ -476,7 +482,7 @@ def test_teams_sdk_transport_silences_logs_with_root_at_info(tmp_path: Path, cha
     monkeypatch.setattr(sdk.SocketModeAdapter, "start", start)
     with caplog.at_level(logging.INFO):
         if operation == "send":
-            with _stop_event.registered(tmp_path, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=channel.guardian, repo=str(tmp_path)):
+            with _stop_event.registered(tmp_path, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=channel.guardian, repo=_home.repo_key(tmp_path)):
                 assert _teams.send(channel.id, "reply", home=tmp_path, launch=(tmp_path, LAUNCH)) == 0
         else:
             assert run_receiver(tmp_path, channel, lambda *_: pytest.fail("unexpected activity")) == _bridge.STOPPED

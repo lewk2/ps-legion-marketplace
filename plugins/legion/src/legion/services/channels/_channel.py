@@ -19,6 +19,7 @@ from legion.core._home import (
     owner_path_safe,
     settings_path,
 )
+from legion.core._launch_record import read_registered_guardian_launch
 from legion.core._settings_models import (
     NAME_PATTERN,
     Agent,
@@ -119,10 +120,12 @@ def remove(home: Path, channel_id: str, *, warn: Callable[[str], None] = print) 
                 if settings is None:
                     raise _settings_io.SettingsError(_settings_io.missing_settings_message(path))
                 return f"skip: channel remove {channel_id} (already done)"
-            awake = dict(_stop_event.awake_guardians(home))
-            for row in rows:
-                if row.guardian in awake:
-                    raise ChannelError(f"Guardian {row.guardian} is awake in {awake[row.guardian]}; close that session first")
+            guardians = {row.guardian for row in rows}
+            for guardian, key, launch_id in _stop_event.awake_launches(home):
+                if guardian in guardians:
+                    receipt = read_registered_guardian_launch(home, launch_id, guardian, key)
+                    where = f" in {receipt.repo}" if receipt else ""
+                    raise ChannelError(f"Guardian {guardian} is awake{where}; close that session first")
             if settings is not None and rows and all(row.kind != "teams" for row in rows):
                 _remove_rows(home, settings, channel_id)
                 return f"removed: channel {channel_id}"
@@ -157,7 +160,7 @@ def _has_teams_pairing_state(home: Path, channel_id: str) -> bool:
 def _reserve_teams_removal(home: Path, channel_id: str, claim: ExitStack) -> None:
     # The same claim fences admission and pairing while the vault is outside the Guardian lock.
     try:
-        pid_file = _teams.claim_receiver(home, channel_id, "codex")
+        pid_file = _teams.claim_receiver(home, channel_id)
     except (_bridge.ClaimError, _teams.TeamsError) as error:
         raise ChannelError(str(error)) from None
     if pid_file is None:
@@ -169,17 +172,16 @@ def _reserve_teams_removal(home: Path, channel_id: str, claim: ExitStack) -> Non
 def check(home: Path, kind: str, accounts: list[str]) -> list[str]:
     settings = _settings_io.load(home)
     descriptor = _descriptor(kind)
-    ready = descriptor.ready
     lines: list[str] = []
-    if ready is not None and ready.command:
-        lines.append(f"{ready.command:<10} {'found' if shutil.which(ready.command) else 'not found'}")
-    states = descriptor.state or {}
+    checked: set[str] = set()
+    states = descriptor.states
     state = None
     for account in accounts:
         agent = require_agent(settings, account)
         state = state or states.get(agent.tool)
-        if agent.tool not in descriptor.launch:
-            lines.append(f"{account:<10} not supported ({kind} supports: {', '.join(descriptor.launch)})")
+        ref = descriptor.tools.get(agent.tool)
+        if ref is None:
+            lines.append(f"{account:<10} not supported ({kind} supports: {', '.join(descriptor.tools)})")
             continue
         if kind == "teams":
             lines.append(f"{account:<10} {'Teams dependencies installed' if _teams.installed() else _teams.MISSING_EXTRA}")
@@ -187,7 +189,10 @@ def check(home: Path, kind: str, accounts: list[str]) -> list[str]:
                 version = _targets.installed_version(_targets.account_folder(home, agent), get_tool(agent.tool))
                 lines.append(f"{account:<10} {'Legion plugin found' if version else 'Legion plugin not found; run legion setup'}")
             continue
-        folder = ready.plugin_folder.get(agent.tool) if ready is not None else None
+        if ref.command and ref.command not in checked:
+            checked.add(ref.command)
+            lines.append(f"{ref.command:<10} {'found' if shutil.which(ref.command) else 'not found'}")
+        folder = ref.plugin_folder
         if not folder:
             lines.append(f"{account:<10} {kind} plugin not needed")
             continue

@@ -33,7 +33,7 @@ def bind_launch(home: Path, repo: Path, *, tool: str) -> Channel:
     account = {"id": f"{tool}-a", "tool": tool, "configDir": str(home / tool)}
     save_settings(home, PersonalisationSettings.model_validate({"schemaVersion": 1, "agents": [account], "channels": [row]}))
     write_teams_binding(home, row)
-    publish_launch(launch_path(home, LAUNCH), tool, account["id"], guardian=row.guardian, repo=repo, channel=row.id)
+    publish_launch(launch_path(home, LAUNCH), tool, account["id"], guardian=row.guardian, repo=repo, channel=row.id, channel_kind="teams")
     return row
 
 
