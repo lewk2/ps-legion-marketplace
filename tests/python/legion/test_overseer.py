@@ -12,8 +12,6 @@ import subprocess
 import sys
 import sysconfig
 import threading
-import time
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -681,7 +679,7 @@ def start_tab(repo: Path, launch: _overseer.Launch) -> subprocess.Popen[str]:
 
 
 @pytest.fixture
-def live_codex(repo: Path, home: Path, recording_account: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[_overseer.Launch, Path]]:
+def live_codex(repo: Path, home: Path, recording_account: Path) -> Iterator[tuple[_overseer.Launch, Path]]:
     folder = home / ".legion/channels/telegram/main"
     folder.mkdir(parents=True)
     (folder / ".env").write_text("TELEGRAM_BOT_TOKEN=123:fixture\n", encoding="utf-8")
@@ -697,17 +695,21 @@ def live_codex(repo: Path, home: Path, recording_account: Path, monkeypatch: pyt
         "    raise SystemExit(0)\n" + script.read_text(encoding="utf-8") + f"Path({str(started)!r}).touch()\nwhile not Path({str(release)!r}).exists(): time.sleep(0.05)\n",
         encoding="utf-8",
     )
-    monkeypatch.setattr(_telegram, "call_bot", lambda _token, method, *_args: [] if method == "getMyCommands" else True)
-    # The tests drive the bridge with a fake Telegram transport while the client is alive.
-    monkeypatch.setattr(_overseer, "start_bridge", lambda *_args: None)
     launch = _overseer.Launch(account="codex-a", tool="codex", home=str(home), arguments=[], guardian="fixture", channels={"telegram": "main"})
-    # The fixture launches in a worker thread. Only the main thread can install signal handlers.
-    monkeypatch.setattr(_launch.signal, "signal", lambda *_args: None)
-    with ThreadPoolExecutor(max_workers=1) as launcher:
-        running = launcher.submit(_overseer.start_launch, repo, launch, in_place=True)
+    # The launcher installs POSIX signal handlers on its main thread. The tests drive the bridge themselves.
+    launcher = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from legion.services.channels import _overseer, _telegram\n"
+        "_telegram.call_bot = lambda _token, method, *_args: [] if method == 'getMyCommands' else True\n"
+        "_overseer.start_bridge = lambda *_args: None\n"
+        "launch = _overseer.Launch.model_validate_json(sys.argv[2])\n"
+        "raise SystemExit(_overseer.start_launch(Path(sys.argv[1]), launch, in_place=True))\n"
+    )
+    with subprocess.Popen([sys.executable, "-c", launcher, str(repo), launch.model_dump_json()], cwd=repo, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as running:
         try:
-            eventually(lambda: started.exists() or running.done(), "fixture Codex to start or exit")
-            assert not running.done(), f"fixture Codex exited early with {running.result()}"
+            eventually(lambda: started.exists() or running.poll() is not None, "fixture Codex to start or exit")
+            assert running.poll() is None, "fixture Codex exited before registration"
             subprocess.run(
                 [sys.executable, str(_validate.PLUGIN_ROOT / "hooks/session_start.py")],
                 input=json.dumps({"cwd": str(repo), "hook_event_name": "SessionStart", "session_id": THREAD}),
@@ -719,7 +721,12 @@ def live_codex(repo: Path, home: Path, recording_account: Path, monkeypatch: pyt
             yield launch, queued
         finally:
             release.touch()
-            assert running.result(timeout=20) == 0
+            try:
+                output, errors = running.communicate(timeout=20)
+            except subprocess.TimeoutExpired:
+                running.kill()
+                raise
+            assert running.returncode == 0, output + errors
 
 
 @pytest.mark.integration

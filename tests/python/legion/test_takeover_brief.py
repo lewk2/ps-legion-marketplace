@@ -625,7 +625,15 @@ def test_takeover_brief_parity_and_read_only(launched: tuple[Path, Path], mode: 
     anyio.run(check)
     assert run(["takeover-brief", "--json", "--repo", str(repo)]) == 0
     assert json.loads(capsys.readouterr().out) == brief
-    assert snapshot(repo.parent) == before
+    after = snapshot(repo.parent)
+    # Reading strategy takes the repository guard. On POSIX its empty lock file can remain after release.
+    guard = repo / ".git/overseer.lock.takeover"
+    for files in (before, after):
+        if guard in files:
+            entry = files.pop(guard)
+            assert entry is not None
+            assert entry[0] == b""
+    assert after == before
 
 
 @pytest.mark.integration
