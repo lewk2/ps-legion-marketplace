@@ -262,17 +262,10 @@ def guardian_hint(tools: list[ToolDescriptor], ready_targets: set[str], rejected
 
 def _installation_steps(changes: Plan, home: Path, catalog: ToolsCatalog, settings: PersonalisationSettings, source: _plugins.Source, roots: list[Copy], *, updating: bool) -> None:
     dry_run = changes.dry_run
-<<<<<<< HEAD
-    plugin_plans: list[_plugins.Installation] = []
-||||||| 48c6879d
-    copies: list[Copy] = []
-    plugins_may_change = False
-=======
     copies: list[Copy] = []
     plugins_may_change = False
     skipped: list[str] = []
     knowledge_agents = settings.agents
->>>>>>> upstream/main
     for entry in catalog.tools:
         folders = _targets.folders(home, entry, settings)
         versions = {} if updating else {folder: _targets.installed_version(folder, entry) for folder, _ in folders}
@@ -311,7 +304,9 @@ def _installation_steps(changes: Plan, home: Path, catalog: ToolsCatalog, settin
                 continue
             before = prepared.existing_copy
             needs_yes = bool(prepared.commands)
-            plugin_plans.append(prepared)
+            if before:
+                copies.append(before)
+            plugins_may_change = plugins_may_change or needs_yes
             progress = None
             if target:
                 line = f"{'Update' if before else 'Install'} the {target.tool} plugin for {target.name}."
@@ -320,21 +315,13 @@ def _installation_steps(changes: Plan, home: Path, catalog: ToolsCatalog, settin
             changes.steps.append(Step(line, target.label if target else entry.id, folder, action, needs_yes=needs_yes, progress=progress))
     fallback = not changes.steps and not changes.failures
     if updating:
-<<<<<<< HEAD
-        _knowledge_steps(changes, home, catalog.tools, settings, settings.agents, catalog.wiki, settings.knowledge_enabled)
-    _plan_command(changes, home, source, roots, plugin_plans, fallback=fallback)
-||||||| 48c6879d
-        _knowledge_steps(changes, home, catalog.tools, settings, settings.agents, catalog.wiki, settings.knowledge_enabled)
-    _plan_command(changes, home, source, roots, copies, fallback=fallback, plugins_may_change=plugins_may_change)
-=======
         _knowledge_steps(changes, home, catalog.tools, settings, knowledge_agents, catalog.wiki, settings.knowledge_enabled)
     _plan_command(changes, home, source, roots, copies, fallback=fallback, plugins_may_change=plugins_may_change)
     # Keep failed version checks visible even when the command is already current.
     changes.notices.extend(skipped)
->>>>>>> upstream/main
 
 
-def _plan_command(changes: Plan, home: Path, source: _plugins.Source, roots: list[Copy], plugin_plans: list[_plugins.Installation], *, fallback: bool) -> None:
+def _plan_command(changes: Plan, home: Path, source: _plugins.Source, roots: list[Copy], copies: list[Copy], *, fallback: bool, plugins_may_change: bool) -> None:
     updating = changes.name == "update"
     if fallback and source.explicit and not source.checkout:
         if updating:
@@ -346,8 +333,6 @@ def _plan_command(changes: Plan, home: Path, source: _plugins.Source, roots: lis
     uv = _uv_tool.find_uv()
     checkout_root = source.checkout / "plugins/legion" if source.checkout else None
     receipt = f"{checkout_root}\n{source.digest}" if checkout_root else None
-    copies = [plan.existing_copy for plan in plugin_plans if plan.existing_copy]
-    plugins_may_change = any(plan.commands for plan in plugin_plans)
     expected_root = checkout_root or (_newest(copies)[1] if copies else PLUGIN_ROOT)
     try:
         existing = _uv_tool.installed_version(uv, updating=updating) if uv is not None else None

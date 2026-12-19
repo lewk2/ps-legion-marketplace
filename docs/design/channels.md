@@ -6,11 +6,6 @@ both, for every channel kind and every CLI that has a channel.
 
 ## Intent
 
-<<<<<<< HEAD
-`channel.json` names the kind and can provide a shared state folder, credential source and environment rules. Each `references/tools/<cli>.md` starts with a JSON block fenced by `~~~json` and `~~~`, followed by instructions for connecting, receiving and replying. The filename supplies the tool ID. The generator checks the references against packaged tools.
-||||||| 48c6879d
-`channel.json` names the kind and can provide a shared state folder, credential filename and environment rules. Each `references/tools/<cli>.md` starts with a JSON block fenced by `~~~json` and `~~~`, followed by instructions for connecting, receiving and replying. The filename supplies the tool ID. The generator checks the references against packaged tools.
-=======
 - **The caller names no channel and no chat.** Legion finds the channel from
   the launch: launch, Guardian, the channel it admitted, the kind, the
   provider. A session cannot send to a chat the owner did not bind.
@@ -21,23 +16,8 @@ both, for every channel kind and every CLI that has a channel.
   sending on ask, as for goals and backlog.
 - **Same short forms for everyone.** Skills call the MCP tools. A shell
   without MCP calls the same tools through `legion mcp`.
->>>>>>> upstream/main
 
-<<<<<<< HEAD
-- `attach` lists literal arguments, possibly empty. A `promptSeparator` goes before the overseer prompt. A tool can specify its own `state` and readiness checks for a `command` and a `pluginFolder`. Only Telegram on Claude requires Bun.
-- One reference can provide `pairing` with a menu label and setup steps. For file-backed pairing, the launcher and turn-end hook use that same tool. Teams uses its Claude reference for the menu and pairs directly in the console. Telegram requires the owner's approval in Claude and rechecks the single approved chat before saving.
-- `receiverPidFile` identifies a receiver in the binding folder. Legion checks all such files before launch. Telegram and Teams set `bridge` to true for Codex. The launcher attaches all selected integrations and supervises the first. Claude uses the plugin's push delivery.
-- The CLI skill’s `tool.json` supplies optional `inboxQueueArgs` for a best-effort notification independently of channel support. Legion replaces whole arguments `{session}` and `{pointer}` using the thread from the live Guardian launch. The same notification applies to ordinary inbox messages. Legion stores the message before attempting the notification.
-- The session follows the reply instructions in the reference and verifies the Guardian and destination before sending.
-||||||| 48c6879d
-- `attach` lists literal arguments, possibly empty. A `promptSeparator` goes before the overseer prompt. A tool can specify its own `state` and readiness checks for a `command` and a `pluginFolder`. Only the Claude reference requires Bun.
-- One reference can provide `pairing` with a menu label and setup steps. The launcher and turn-end hook use that same tool. Telegram requires the owner's approval in Claude and rechecks the single approved chat before saving.
-- `receiverPidFile` identifies a receiver in the binding folder. Legion checks all such files before launch. Only Telegram may set `bridge` to true to start the Legion receiver. Claude uses the plugin's push delivery.
-- The CLI skill’s `tool.json` supplies optional `inboxQueueArgs` for a best-effort notification independently of channel support. Legion replaces whole arguments `{session}` and `{pointer}` using the thread from the live Guardian launch. The same notification applies to ordinary inbox messages. Legion stores the message before attempting the notification.
-- The session follows the reply instructions in the reference and verifies the Guardian and destination before sending.
-=======
 ## The tools
->>>>>>> upstream/main
 
 **Not built.**
 
@@ -192,7 +172,9 @@ An inbox message has `id`, `from` (the sending Guardian), `repo`, `at` and
   token, and for Claude only its plugin. No answer, message, log or error
   holds it. Every session starts with the token variable removed, and the
   queue and files live outside the folder that holds the token. Members,
-  console-only sessions and probes get an empty state folder.
+  console-only sessions and probes get an empty state folder for file-backed
+  credentials. Teams keeps the bot secret in the OS vault and leaves its
+  state variable unset.
 - **Allowed chats.** Incoming messages count only from a private chat that
   is the binding's target and is still approved in the bot's allowlist.
   Pairing approves exactly one chat. Replies go only to the binding's
@@ -214,7 +196,7 @@ launcher starts the listener through a hidden `legion channel listen`.
 ## Channel skill files
 
 Each channel kind is a skill. `channel.json` names the kind and can
-provide a shared state folder, credential filename and environment rules.
+provide a shared state folder, credential source and environment rules.
 Each `references/tools/<cli>.md` starts with a JSON block fenced by
 `~~~json` and `~~~`, followed by instructions for connecting, receiving
 and replying. The filename supplies the tool ID. The generator checks the
@@ -222,16 +204,16 @@ references against packaged tools.
 
 - `attach` lists literal arguments, possibly empty. A `promptSeparator`
   goes before the overseer prompt. A tool can specify its own `state` and
-  readiness checks for a `command` and a `pluginFolder`. Only the Claude
-  reference requires Bun.
+  readiness checks for a `command` and a `pluginFolder`. Only Telegram on
+  Claude requires Bun.
 - One reference can provide `pairing` with a menu label and setup steps.
-  The launcher and turn-end hook use that same tool. Telegram requires the
-  owner's approval in Claude and rechecks the single approved chat before
-  saving.
+  For file-backed pairing, the launcher and turn-end hook use that same
+  tool. Telegram requires the owner's approval in Claude and rechecks the
+  single approved chat before saving. Teams uses its Claude reference for
+  the menu and pairs in the console.
 - `receiverPidFile` identifies a receiver in the binding folder. Legion
-  checks all such files before launch. Only Telegram may set `bridge` to
-  true to start the Legion receiver. Claude uses the plugin's push
-  delivery.
+  checks all such files before launch. Telegram and Teams set `bridge` to
+  true for Codex. Claude uses the plugin's push delivery.
 - The CLI skill's `tool.json` supplies optional `inboxQueueArgs` for the
   wake pointer. Legion substitutes whole arguments `{session}` and `{pointer}`
   using the thread from the live Guardian launch. Legion stores the

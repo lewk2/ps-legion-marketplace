@@ -1,8 +1,6 @@
 # Setup
 
-Preserve unrelated orchestration files, including installed skills and plugins.
-
-If install or update skips a tool, explain the printed reason. When the skill defines a version banner, the command on PATH must identify the expected CLI and meet any minimum version. With no usable CLI and no failed accounts, Legion installs or refreshes the `legion` command. If no CLI can host a Guardian, follow any PATH instructions first. In a new terminal, preview the suggested `legion tool install --tool <id>` or follow the platform guidance. Ask before installing. After installing the CLI, run `legion install` again.
+Preserve unrelated orchestration files, including installed skills and plugins. If install or update skips a tool, explain the printed reason. When the skill defines a version banner, the command on PATH must identify the expected CLI and meet any minimum version. With no usable CLI and no failed accounts, Legion installs or refreshes the `legion` command. If no CLI can host a Guardian, follow any PATH instructions first. In a new terminal, preview the suggested `legion tool install --tool <id>` or follow the platform guidance. Ask before installing. After installing the CLI, run `legion install` again.
 
 ## Choose where notes live
 Offer these once for a fresh setup. Put Private first and recommend it:

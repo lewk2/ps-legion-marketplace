@@ -105,7 +105,7 @@ class Pairing:
             settings.agents.append(Agent.model_validate({"id": "codex-a", "tool": "codex", "configDir": "~/codex"}))
             _settings_io.save_locked(self.home, settings)
 
-    def command(self, channel: str = "chat", *, inputs: tuple[str, ...] = (CLIENT, TENANT, VAULT_VALUE), confirm: str = "y\n") -> int:
+    def command(self, channel: str = "chat", *, guardian: str | None = None, inputs: tuple[str, ...] = (CLIENT, TENANT, VAULT_VALUE), confirm: str = "y\n") -> int:
         answers = iter(inputs)
 
         def hidden(prompt: str) -> str:
@@ -117,7 +117,10 @@ class Pairing:
         self.output = ""
         input_text(self.monkeypatch, confirm)
         self.monkeypatch.setattr("getpass.getpass", hidden)
-        result = run(["--home", str(self.home), "--repo", str(self.repo), "--pair", channel, "--kind", "teams"])
+        args = ["--home", str(self.home), "--repo", str(self.repo), "--pair", channel, "--kind", "teams"]
+        if guardian:
+            args.extend(["--guardian", guardian])
+        result = run(args)
         printed = self.capsys.readouterr()
         self.output += printed.out + printed.err
         return result
@@ -168,6 +171,12 @@ def test_fast_start_adds_teams_alongside_telegram_without_a_client(pairing: Pair
     assert "Pair a Telegram channel" not in pairing.output
     rows = _settings_io.load(pairing.home).channels
     assert [(row.kind, row.id, row.guardian) for row in rows] == [("telegram", "bot", "keeper"), ("teams", "keeper-teams", "keeper")]
+
+
+def test_teams_pairing_for_a_peer_preserves_the_assignment(pairing: Pairing) -> None:
+    assert pairing.command(guardian="other") == 0, pairing.output
+    assert pairing.row.guardian == "other"
+    assert _repository.read_guardian(pairing.repo, pairing.home) == "keeper"
 
 
 def test_pair_teams_without_a_coding_account_or_settings(pairing: Pairing) -> None:

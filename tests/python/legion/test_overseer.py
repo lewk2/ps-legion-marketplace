@@ -12,12 +12,8 @@ import subprocess
 import sys
 import sysconfig
 import threading
-<<<<<<< HEAD
 import time
-||||||| 48c6879d
-=======
 from contextlib import contextmanager
->>>>>>> upstream/main
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
@@ -2368,7 +2364,7 @@ def test_claude_vault_fallback_builds_argv_from_final_admission(home: Path, repo
     assert record["receipt"]["channel"] == ""
     assert record["argv"][2:] == ["--name", "fixture · my project", *literals, "continue as the overseer"]
     assert "unlock or restore access to the OS vault; starting console only" in capsys.readouterr().err
-    assert saved_launch(repo, home).channels == ["main"]
+    assert saved_launch(repo, home).arguments == list(literals)
 
 
 @pytest.mark.integration
@@ -2518,7 +2514,7 @@ def test_claude_launch_uses_the_managed_teams_channel_and_resumes(
 
     assert _overseer.run(repo, home, account="claude-a", channels=("main",), arguments=arguments) == 0
     assert json.loads(recording_account.read_bytes())["receipt"]["channel"] == ""
-    assert saved_launch(repo, home).channels == ["main"]
+    assert saved_launch(repo, home).arguments == list(arguments)
     assert "unlock or restore access to the OS vault; starting console only" in capsys.readouterr().err
 
     with monkeypatch.context() as terminal:
@@ -2537,6 +2533,7 @@ def test_claude_launch_uses_the_managed_teams_channel_and_resumes(
     options = ["--name", "fixture · my project", *arguments]
     assert fresh["argv"] == ["--session-id", session, *options, *suffix]
     assert fresh["receipt"]["channel"] == "main"
+    assert fresh["receipt"]["channelKind"] == "teams"
     environment = fresh["environment"]
     assert environment["TELEGRAM_STATE_DIR"] == str(home / ".legion/channels/telegram/.none")
     assert not (home / ".legion/channels/teams/.none").exists()
@@ -2735,7 +2732,7 @@ def test_teams_launch_falls_back_and_retries_while_preserving_generic_environmen
     assert fallback["receipt"]["channel"] == ""
     assert "LEGION_TEAMS_STATE_DIR" not in fallback["environment"]
     assert all(fallback["environment"][name] for name in inherited)
-    assert saved_launch(repo, home).channels == ["main"]
+    assert saved_launch(repo, home).account == "codex-a"
     assert not inactive_teams_bridge
     assert _overseer.run(repo, home) == 0
     assert len(inactive_teams_bridge) == 1
@@ -2750,7 +2747,7 @@ def test_teams_launch_falls_back_and_retries_while_preserving_generic_environmen
     assert normalized_args(fallback) == normalized_args(connected)
     assert _overseer.run(repo, home, no_channel=True) == 0
     assert len(inactive_teams_bridge) == 1
-    assert saved_launch(repo, home).channels == []
+    assert json.loads(recording_account.read_bytes())["receipt"]["channel"] == ""
 
 
 @pytest.mark.integration

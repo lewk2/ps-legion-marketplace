@@ -212,15 +212,9 @@ For local Claude accounts, setup adds the permission rule `Bash(LEGION_ROLE=memb
 
 Legion records only what it adds. A pre-existing permission rule stays yours. If setup reports a symbolic link or hard link in place of the settings file, replace the link with a regular file and repeat setup.
 
-<<<<<<< HEAD
 The standard command installation includes MCP. To add the optional Teams dependencies, preview `legion setup --teams`. Answer `y` at the prompt or use `legion setup --teams --yes` to apply. You can use the plugin installed from the marketplace in your default CLI folder. Setup can add Teams to the current Legion version, and a repeat skips the command replacement once Teams is installed. Teams setup requires a uv version that supports `uv tool list --show-extras`. Manual update carries the installed Teams choice forward, including a replacement deferred until the current command exits.
 
-An outlander is your default `~/.claude`, `~/.codex` or `~/.copilot` folder when that tool's stock command is on PATH. Install puts Legion there for first setup and your own work; `legion status` lists outlanders separately from accounts. The optional llm-wiki plugin goes into Legion accounts only.
-||||||| 48c6879d
-An outlander is your default `~/.claude`, `~/.codex` or `~/.copilot` folder when that tool's stock command is on PATH. Install puts Legion there for first setup and your own work; `legion status` lists outlanders separately from accounts. The optional llm-wiki plugin goes into Legion accounts only.
-=======
 An outlander is your default `~/.claude`, `~/.codex` or `~/.copilot` folder when that tool's stock command is on PATH. Install puts Legion in [eligible outlanders](#install-and-update-targets) for first setup and your own work. `legion status` lists outlanders separately from accounts. The optional llm-wiki plugin goes into Legion accounts only.
->>>>>>> upstream/main
 
 #### Validate the selected home
 
@@ -324,30 +318,12 @@ To prepare an SSH login, enroll the worker and sign in, see [Remote workers](#re
 
 | Command | What it does |
 | --- | --- |
-<<<<<<< HEAD
-| `legion [--guardian <id>] [--channel <id> \| --no-channel]` | Start the assigned Guardian or select one. |
-| `legion pick [--guardian <id>] [--channel <id> \| --no-channel]` | Choose the overseer's account. Repeat `--channel` to select several bindings in order. |
-| `legion lease take\|status\|release` | Manage the repository's overseer lease. |
-| `legion context refresh [--repo <path>]` | Rebuild this launch's context pack and print where to read it. |
-| `legion takeover-brief --json [--repo <path>]` | Read takeover context and local account limits once, after the pack (MCP `takeover_brief`). |
-| `legion dispatch-close <id>` | Close a finished dispatch and show its account limits (MCP `dispatch_close`). |
-| `legion status` | Show accounts, channels and their supported tools, knowledge, repository and work. |
-||||||| 48c6879d
-| `legion [--guardian <id>] [--channel <id> \| --no-channel]` | Start the assigned Guardian or select one. |
-| `legion pick [--guardian <id>] [--channel <id> \| --no-channel]` | Choose the overseer's account and at most one channel selector. |
-| `legion lease take\|status\|release` | Manage the repository's overseer lease. |
-| `legion context refresh [--repo <path>]` | Rebuild this launch's context pack and print where to read it. |
-| `legion takeover-brief --json [--repo <path>]` | Read takeover context and local account limits once, after the pack (MCP `takeover_brief`). |
-| `legion dispatch-close <id>` | Close a finished dispatch and show its account limits (MCP `dispatch_close`). |
-| `legion status` | Show accounts, channels and their supported tools, knowledge, repository and work. |
-=======
 | `legion [--guardian <id>] [--channel <id> \| --no-channel]` | Start the assigned Guardian or launch a named peer. |
-| `legion pick [--guardian <id>] [--channel <id> \| --no-channel]` | Choose the overseer's account and at most one channel selector. |
+| `legion pick [--guardian <id>] [--channel <id> \| --no-channel]` | Choose the overseer's account. Repeat `--channel` to select several bindings in order. |
 | `legion mcp context` | Read this Guardian launch's full context as Markdown in `data`. Run it from the launch's repository. |
 | `legion mcp status -p view takeover [-p repo <path>]` | Read takeover context and local account limits once, after reading all of the launch context. JSON puts the brief in `data`. Put `--home <home>` before `mcp` to use an explicit home. |
 | `legion mcp dispatch -p action close -p id <id>` | Close a finished dispatch and show its account limits. |
 | `legion status [--json]` | Show accounts, channels and their supported tools, knowledge, repository (including its last issued activity tag) and work. JSON puts the status report in `data`. |
->>>>>>> upstream/main
 
 #### Set up or dismiss a repository
 

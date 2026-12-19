@@ -195,12 +195,19 @@ def test_ineligible_worker_initializes_empty_without_teams_access(case: str, ses
         if case == "direct":
             assert "Internal Claude channel for verified Teams messages" in CliRunner().invoke(main, ["teams", "channel", "--help"]).output
             assert CliRunner().invoke(main, ["teams", "channel", "--channel", "chat"]).exit_code == 2
-        start = time.monotonic()
-        with local_peer(monkeypatch) as peer:
-            initialized = peer.initialize()
-            elapsed = time.monotonic() - start
-            assert_empty(peer, initialized)
-        peer.expect_eof()
+        if case in {"member-role", "member-task"}:
+            result = CliRunner().invoke(main, ["teams", "channel"])
+            assert result.exit_code == 1
+            assert result.stderr == "Error: Legion members cannot run legion commands\n"
+        else:
+            start = time.monotonic()
+            with local_peer(monkeypatch) as peer:
+                initialized = peer.initialize()
+                elapsed = time.monotonic() - start
+                assert_empty(peer, initialized)
+            peer.expect_eof()
+            if case == "direct":
+                request.node.user_properties.append(("teams_inert_seconds", elapsed))
         assert set(home.rglob("*")) == before
     assert not any(name.split(".")[0] in optional_modules for name in sys.modules)
     assert "legion.mcp.server" not in sys.modules.keys() - loaded_modules
@@ -211,7 +218,6 @@ def test_ineligible_worker_initializes_empty_without_teams_access(case: str, ses
         with local_peer(monkeypatch, ["--home", str(home), "mcp"]) as strategy:
             assert "tools" in strategy.initialize()["capabilities"]
             baseline = time.monotonic() - start
-        request.node.user_properties.append(("teams_inert_seconds", elapsed))
         request.node.user_properties.append(("legion_mcp_seconds", baseline))
 
 

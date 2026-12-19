@@ -3,7 +3,6 @@
 import asyncio
 import logging
 import os
-import re
 import sys
 from collections.abc import Callable
 from contextlib import redirect_stdout
@@ -13,6 +12,7 @@ from typing import Any, TextIO
 from legion.core import _home, _run
 from legion.core._launch_record import (
     LAUNCH_ID,
+    LAUNCH_ID_PATTERN,
     GuardianLaunch,
     launch_path,
     read_guardian_launch,
@@ -25,12 +25,12 @@ _INSTRUCTIONS = "Teams messages arrive as channel events. Answer in the verified
 
 def _candidate(home: Path) -> GuardianLaunch | None:
     launch_id = os.environ.get(LAUNCH_ID, "")
-    if _run.is_member(os.environ) or not re.fullmatch(r"[a-f0-9]{32}", launch_id):
+    if _run.is_member(os.environ) or not LAUNCH_ID_PATTERN.fullmatch(launch_id):
         return None
     if not _home.owner_path_safe(launch_path(home, launch_id), home):
         return None
     receipt = read_guardian_launch(home, launch_id)
-    return receipt if receipt is not None and receipt.channel and receipt.lease.tool == "claude" else None
+    return receipt if receipt is not None and receipt.channel and receipt.tool == "claude" else None
 
 
 async def _watch_claim(require_claim: Callable[[], None], receiver: asyncio.Task[int]) -> None:
@@ -97,7 +97,7 @@ async def _serve(home: Path, candidate: GuardianLaunch | None, protocol: TextIO)
                 return await _teams.run(
                     receipt.channel,
                     receipt.repo,
-                    receipt.lease.launch_id,
+                    receipt.launch_id,
                     notify,
                     tool="claude",
                     home=home,

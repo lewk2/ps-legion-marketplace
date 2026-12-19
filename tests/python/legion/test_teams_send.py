@@ -234,7 +234,10 @@ def test_teams_send_requires_active_non_member(tmp_path: Path, claude_channel: C
 
     assert result.exit_code == 1, result.output
     assert result.stdout == ""
-    assert result.stderr == "Error: Teams send requires an active Claude or Codex Guardian\n"
+    if "LEGION_LAUNCH_ID" in environment:
+        assert result.stderr == "Error: Teams send requires an active Claude or Codex Guardian\n"
+    else:
+        assert result.stderr == "Error: Legion members cannot run legion commands\n"
     assert not sdk.calls
 
 

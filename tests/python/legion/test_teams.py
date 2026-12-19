@@ -313,7 +313,7 @@ def test_passive_status_reports_the_binding_without_probing_the_vault(teams_home
     monkeypatch.setattr(_teams, "import_module", forbidden)
     args = ["--home", str(home), "status"]
     assert run([*args, "--json"]) == 0
-    [channel] = json.loads(capsys.readouterr().out)["channels"]
+    [channel] = json.loads(capsys.readouterr().out)["data"]["channels"]
     assert channel == {
         "tools": ["claude", "codex"],
         "id": "chat",
@@ -344,7 +344,7 @@ def test_teams_status_separates_live_claim_from_socket_readiness(
 
     def check(socket: str, *, running: bool = True) -> None:
         assert run([*args, "--json"]) == 0
-        [channel] = json.loads(capsys.readouterr().out)["channels"]
+        [channel] = json.loads(capsys.readouterr().out)["data"]["channels"]
         assert channel["teams"] == {"binding": "ready", "extra": "installed", "vault": "unchecked", "receiver_running": running, "socket": socket}
         assert run(args) == 0
         receiver = "running" if running else "stopped"

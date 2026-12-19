@@ -10,8 +10,14 @@ import pytest
 from cli_runner import run
 from launch_fakes import register_launch
 
+from legion.core._context import overseer_pack
 from legion.core._home import REQUIRED_FILES
-from legion.core._launch_record import launch_path, publish_launch, read_thread
+from legion.core._launch_record import (
+    launch_path,
+    publish_launch,
+    read_guardian_launch,
+    read_thread,
+)
 from legion.hook import _hook
 from legion.core import _knowledge_index, _plugin
 from legion.hook._hook import (
@@ -287,7 +293,10 @@ def test_hook_names_the_kind_of_the_receipt_channel(repo: Path, tmp_path: Path, 
     settings.parent.mkdir(parents=True)
     settings.write_text(json.dumps({"channels": [{"id": "chat", "kind": kind, "guardian": owner}]}), encoding="utf-8")
     text = mode_text(repo, {"LEGION_HOME": str(home), "LEGION_LAUNCH_ID": launch_id})
-    lines = pack_lines(home, launch_id, text)
+    assert f"Connected channel: {expected}." in text.splitlines()
+    launch = read_guardian_launch(home, launch_id)
+    assert launch is not None
+    lines = overseer_pack(home, launch).text.splitlines()
     assert f"Connected channel: {expected}." in lines
     assert ("`legion-teams`" in next(line for line in lines if line.startswith("Load now,"))) == (kind == "teams" and owner == "keeper")
 

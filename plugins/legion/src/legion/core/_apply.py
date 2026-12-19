@@ -52,12 +52,7 @@ class Plan:
 @dataclass
 class Results:
     failures: list[Failure]
-<<<<<<< HEAD
-    applied: bool = False
-||||||| 48c6879d
-=======
     ready_targets: set[str] = field(default_factory=set)
->>>>>>> upstream/main
 
     @property
     def exit_code(self) -> int:
@@ -107,7 +102,6 @@ def approve_plan(changes: Plan, *, yes: bool, say: Say = click.echo) -> bool:
 
 def apply_steps(changes: Plan, *, say: Say = click.echo, errors: tuple[type[Exception], ...] = (OSError,)) -> Results:
     results = Results([])
-    results.applied = not changes.dry_run
     rows = [("Target", "Folder", "Result")]
     summary = changes.summary
     for step in changes.steps:

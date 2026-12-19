@@ -682,7 +682,7 @@ async def run(
         owner = _launch_binding(root, channel, repo, launch_id, tool)
         _, receipt, binding = owner
         if tool is None:
-            tool = receipt.lease.tool
+            tool = receipt.tool
             ref = _channel._descriptor("teams").tools.get(tool)
             if not ref or not ref.bridge:
                 raise _launch_refusal("receipt")
@@ -750,7 +750,7 @@ def bridge(channel: str, repo: Path, launch_id: str, *, home: Path | None = None
 async def _send(home: Path, channel: str, text: str, launch: tuple[Path, str]) -> None:
     owner = _launch_binding(home, channel, *launch)
     _, receipt, binding = owner
-    tool = receipt.lease.tool
+    tool = receipt.tool
     if tool not in _channel._descriptor("teams").tools:
         raise _launch_refusal("account")
     secret = _read_send_secret(home, channel)

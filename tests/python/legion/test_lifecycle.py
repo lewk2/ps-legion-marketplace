@@ -51,16 +51,8 @@ from legion.core._apply import (
     apply,
 )
 from legion.core._home import create_guardian
-<<<<<<< HEAD
-from legion.core._run import RunResult
-from settings_fakes import save_settings, settings_for
-||||||| 48c6879d
-from legion.core._run import RunResult
-from settings_fakes import settings_for
-=======
 from legion.core._run import CommandTimeoutError, RunResult
 from settings_fakes import save_settings, settings_for
->>>>>>> upstream/main
 from ssh_fake import seed_worker_identity
 
 from legion.core._settings_models import Agent, Worker
@@ -183,13 +175,7 @@ def lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Lifecycle:
     home.mkdir()
     for name in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(name, str(home))
-<<<<<<< HEAD
-    for name in (*CONFIG.values(), "FAKE_CLI_FAIL", "FAKE_CLI_FAIL_FOLDER", "FAKE_UV_FAIL", "FAKE_UV_EXTRAS_LISTING", "LEGION_BOOTSTRAP_POWERSHELL"):
-||||||| 48c6879d
-    for name in (*CONFIG.values(), "FAKE_CLI_FAIL", "FAKE_CLI_FAIL_FOLDER", "FAKE_UV_FAIL", "LEGION_BOOTSTRAP_POWERSHELL"):
-=======
-    for name in (*CONFIG.values(), "FAKE_CLI_FAIL", "FAKE_CLI_FAIL_FOLDER", "FAKE_UV_FAIL", "LEGION_BOOTSTRAP_POWERSHELL", "LEGION_BOOTSTRAP_PATH"):
->>>>>>> upstream/main
+    for name in (*CONFIG.values(), "FAKE_CLI_FAIL", "FAKE_CLI_FAIL_FOLDER", "FAKE_UV_FAIL", "FAKE_UV_EXTRAS_LISTING", "LEGION_BOOTSTRAP_POWERSHELL", "LEGION_BOOTSTRAP_PATH"):
         monkeypatch.delenv(name, raising=False)
     bin_dir = tmp_path.resolve() / "bin with spaces"
     write_shim(bin_dir, "uv", Path(__file__).with_name("fake_uv.py"))
@@ -229,22 +215,12 @@ def recorded_tool_commands(monkeypatch: pytest.MonkeyPatch) -> None:
             if cwd is not None:
                 invocation.chdir(cwd)
             if env is not None:
-<<<<<<< HEAD
-                for name in (*CONFIG.values(), "NO_COLOR"):
-                    if name in env:
-                        invocation.setenv(name, env[name])
-||||||| 48c6879d
-                for name in CONFIG.values():
-                    if name in env:
-                        invocation.setenv(name, env[name])
-=======
                 if tool == "uv":
                     assert env["HOME"] == os.environ["HOME"]
                     assert env["UV_TOOL_BIN_DIR"] == os.environ["UV_TOOL_BIN_DIR"]
                     assert "LEGION_BOOTSTRAP_PATH" not in env
                     assert "UV_PROJECT_ENVIRONMENT" not in env
                 invocation.setattr(os, "environ", dict(env))
->>>>>>> upstream/main
             if tool == "uv":
                 code = fake_uv.main(list(arguments))
             else:

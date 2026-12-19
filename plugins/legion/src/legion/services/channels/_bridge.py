@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import os
-import re
 import sys
 import time
 from collections.abc import Callable
@@ -23,7 +22,7 @@ from legion.core._home import (
     resolve_directory,
     same_path,
 )
-from legion.core._launch_record import GuardianLaunch, read_registered_guardian_launch
+from legion.core._launch_record import GuardianLaunch, LAUNCH_ID_PATTERN, read_registered_guardian_launch
 from legion.core._settings_models import PersonalisationSettings, placement
 from legion.services.channels import _inbox
 
@@ -94,7 +93,7 @@ def _require_real_file(path: Path, home: Path) -> None:
 
 
 def launch_owner(home: Path, launch_id: str, repo: Path, channel: str, refusal: str, *, tool: str | None = None) -> tuple[psutil.Process, GuardianLaunch, PersonalisationSettings]:
-    if not re.fullmatch(r"[a-f0-9]{32}", launch_id):
+    if not LAUNCH_ID_PATTERN.fullmatch(launch_id):
         raise ClaimError(refusal, stage="launch ID")
     if _stop_event.stop_raised(home, pid=os.getpid()):
         raise ClaimError(refusal, stage="registration")
@@ -105,24 +104,16 @@ def launch_owner(home: Path, launch_id: str, repo: Path, channel: str, refusal: 
     if key != repo_key(repo):
         raise ClaimError(refusal, stage="repository")
     receipt = read_registered_guardian_launch(home, launch_id, guardian, key)
-<<<<<<< HEAD
-    if receipt is None or receipt.channel != channel or (tool is not None and receipt.lease.tool != tool):
+    if receipt is None or receipt.channel != channel or (tool is not None and receipt.tool != tool):
         raise ClaimError(refusal, stage="receipt")
-    if registered_tool != receipt.lease.tool or _stop_event.stop_raised(home, pid=process.pid):
+    if registered_tool != receipt.tool or _stop_event.stop_raised(home, pid=process.pid):
         raise ClaimError(refusal, stage="registration")
-    if _stop_event.guardian_registration(home, launch_id, account=receipt.lease.account) != registration:
+    if _stop_event.guardian_registration(home, launch_id, account=receipt.account) != registration:
         raise ClaimError(refusal, stage="registration")
     if not same_path(resolve_directory(repo), receipt.repo):
         raise ClaimError(refusal, stage="repository")
-||||||| 48c6879d
-    if receipt is None or receipt.channel != channel or receipt.lease.tool != tool or not same_path(receipt.repo, repo):
-        raise TelegramError(refusal)
-=======
-    if receipt is None or receipt.channel != channel or receipt.tool != tool or not same_path(receipt.repo, repo):
-        raise TelegramError(refusal)
->>>>>>> upstream/main
     settings = _settings_io.load(home)
-    if not any(agent.id == receipt.lease.account and agent.tool == registered_tool and agent.provider is None and placement(agent) == "local" for agent in settings.agents):
+    if not any(agent.id == receipt.account and agent.tool == registered_tool and agent.provider is None and placement(agent) == "local" for agent in settings.agents):
         raise ClaimError(refusal, stage="account")
     return process, receipt, settings
 
@@ -208,12 +199,12 @@ def run(
         admitted = _telegram_owner(root, launch_id, repo, channel, refusal)
         _, receipt = admitted
         descriptor = channels._descriptor("telegram")
-        ref = descriptor.tools.get(receipt.lease.tool)
+        ref = descriptor.tools.get(receipt.tool)
         if not ref or not ref.bridge:
             raise ClaimError(refusal)
         folder = telegram.bot_folder(channel, root)
         filenames = descriptor.receiver_pid_files
-        pid_file = folder / filenames[receipt.lease.tool]
+        pid_file = folder / filenames[receipt.tool]
         paths = [folder / name for name in filenames.values()]
         access = folder / "access.json"
         _require_real_file(access, root)

@@ -546,36 +546,22 @@ def _select_guardian(repo: Path, home: Path, explicit: str | None) -> tuple[str,
     return guardian, "first", profile
 
 
-def _choose_guardian(repo: Path, home: Path, guardian: str | None) -> tuple[str, bool, str | None, bool]:
+def _check_selection(repo: Path, home: Path, guardian: str, selection: GuardianSelection, profile: str | None) -> str | None:
     assigned = _repository.read_guardian(repo, home)
-    assign = guardian is not None
-    profile = None
-    fast_start = guardian is None and assigned is None and interactive()
-    if fast_start:
-        guardian, profile = _ask_guardian(home)
-        assign = True
-    guardian = _check_admission(repo, home, guardian, assigned, assign=assign, profile=profile)
-    return guardian, assign, profile, fast_start
+    if assigned is None and selection == "assigned":
+        raise _missing_guardian(repo)
+    if assigned is not None and assigned != guardian and selection != "explicit":
+        raise OverseerError("the assigned Guardian changed during launch; run legion again")
+    _check_admission(home, guardian, profile)
+    return assigned
 
 
 @contextmanager
-def _claim_repository(repo: Path, home: Path, guardian: str, *, assign: bool, profile: str | None, had_scaffold: bool) -> Iterator[str]:
+def _claim_repository(repo: Path, home: Path, guardian: str, *, selection: GuardianSelection, profile: str | None, had_scaffold: bool) -> Iterator[str]:
     if had_scaffold and not (repo / ".legion").exists():
         raise OverseerError("this repository was dismissed during launch; run legion again")
     _repository.check_guardian_untracked(repo)
-    assigned = _repository.read_guardian(repo, home)
-<<<<<<< HEAD
-    guardian = _check_admission(repo, home, guardian, assigned, assign=assign, profile=profile)
-||||||| 48c6879d
-    guardian = _check_admission(repo, home, launch.guardian, assigned, assign=launch.assign, profile=launch.profile)
-=======
-    guardian = launch.guardian
-    if assigned is None and launch.selection == "assigned":
-        raise _missing_guardian(repo)
-    if assigned is not None and assigned != guardian and launch.selection != "explicit":
-        raise OverseerError("the assigned Guardian changed during launch; run legion again")
-    _check_admission(home, guardian, launch.profile)
->>>>>>> upstream/main
+    assigned = _check_selection(repo, home, guardian, selection, profile)
     # The caller checks the channel and prepares the project when needed before committing the claim.
     yield guardian
     if assigned is None:
@@ -699,7 +685,7 @@ def start_launch(repo: Path, launch: Launch, *, in_place: bool = False, pairing_
         with FileLock(lock):
             clean_context_folders(home)
             needs_token = None
-            with _claim_repository(repo, home, launch.guardian, assign=launch.assign, profile=launch.profile, had_scaffold=launch.had_scaffold) as guardian:
+            with _claim_repository(repo, home, launch.guardian, selection=launch.selection, profile=launch.profile, had_scaffold=launch.had_scaffold) as guardian:
                 settings = _settings_io.load(home)
                 try:
                     agent = _channel.require_agent(settings, launch.account)
@@ -914,7 +900,7 @@ def _start_pairing(repo: Path, home: Path, launch: Launch, *, needs_setup: bool,
     return code
 
 
-def _pair_teams(repo: Path, home: Path, channel: str, guardian: str, *, assign: bool, profile: str | None, needs_setup: bool) -> int:
+def _pair_teams(repo: Path, home: Path, channel: str, guardian: str, *, selection: GuardianSelection, profile: str | None, needs_setup: bool) -> int:
     if needs_setup and not _confirm_repository_setup(retry=profile is not None):
         return 0
     had_scaffold = (repo / ".legion").exists()
@@ -923,7 +909,7 @@ def _pair_teams(repo: Path, home: Path, channel: str, guardian: str, *, assign: 
         try:
             with FileLock(lock):
                 _repository.check_guardian_untracked(repo)
-                _check_admission(repo, home, guardian, _repository.read_guardian(repo, home), assign=assign, profile=profile)
+                _check_selection(repo, home, guardian, selection, profile)
                 existing = _check_pairing_rows(_settings_io.load_or_empty(home), channel, guardian, "teams")
                 _teams_pairing.claim_bot_identities(home, channel, claim)
                 pid_file = _teams.claim_receiver(home, channel)
@@ -934,7 +920,7 @@ def _pair_teams(repo: Path, home: Path, channel: str, guardian: str, *, assign: 
             raise OverseerError(str(error)) from None
 
         def current() -> PersonalisationSettings:
-            _check_admission(repo, home, guardian, _repository.read_guardian(repo, home), assign=assign, profile=profile)
+            _check_selection(repo, home, guardian, selection, profile)
             settings = _settings_io.load_or_empty(home)
             if _check_pairing_rows(settings, channel, guardian, "teams") != existing:
                 raise OverseerError(f"channel {channel} changed during pairing; run legion again")
@@ -952,7 +938,7 @@ def _pair_teams(repo: Path, home: Path, channel: str, guardian: str, *, assign: 
         def publish(binding: _teams.TeamsBinding) -> None:
             with FileLock(lock), _settings_io.writer(home, require_existing=False):
                 settings = current()
-                with _claim_repository(repo, home, guardian, assign=assign, profile=profile, had_scaffold=had_scaffold):
+                with _claim_repository(repo, home, guardian, selection=selection, profile=profile, had_scaffold=had_scaffold):
                     if needs_setup:
                         _prepare_repository(repo)
                 if existing is None:
@@ -1005,74 +991,24 @@ def run(
         raise OverseerError("not a git repository; run legion inside one") from None
     pairing_kind = "telegram" if kind is None else kind
     if pair is not None and pairing_kind == "teams":
-        _pairing_state(_settings_io.load_or_empty(home), pair, "teams", home, guardian)
+        settings = _settings_io.load_or_empty(home)
+        _pairing_state(settings, pair, "teams", home, guardian)
         if account or tool or arguments:
             raise OverseerError("Teams pairing uses the local console; omit --account, --tool and --argument")
-        needs_setup = _project_needs_setup(repo)
-        guardian, assign, profile, _ = _choose_guardian(repo, home, guardian)
-        return _pair_teams(repo, home, pair, guardian, assign=assign, profile=profile, needs_setup=needs_setup)
-    if not _home.settings_path(home).is_file():
-        raise OverseerError("No accounts yet. Add one: legion account add claude")
-    settings = _settings_io.load(home)
-    if pair is not None:
-        _pairing_state(settings, pair, pairing_kind, home)
-        _check_pairing_account(settings, pairing_kind, account, tool)
-<<<<<<< HEAD
+    else:
+        if not _home.settings_path(home).is_file():
+            raise OverseerError("No accounts yet. Add one: legion account add claude")
+        settings = _settings_io.load(home)
+        if pair is not None:
+            _pairing_state(settings, pair, pairing_kind, home)
+            _check_pairing_account(settings, pairing_kind, account, tool)
     had_scaffold = (repo / ".legion").exists()
     needs_setup = _project_needs_setup(repo)
-    guardian, assign, profile, fast_start = _choose_guardian(repo, home, guardian)
-||||||| 48c6879d
-    project = repo / _repository.PROJECT_FILE
-    scaffold = repo / ".legion"
-    had_scaffold = scaffold.exists()
-    needs_setup = any(not (scaffold / name).is_file() for name in _home.REQUIRED_FILES)
-    if project.exists():
-        _validate_project(project)
-    assigned = _repository.read_guardian(repo, home)
-    assign = guardian is not None
-    profile = None
-    fast_start = guardian is None and assigned is None and interactive()
-    if fast_start:
-        guardian, profile = _ask_guardian(home)
-        assign = True
-    guardian = _check_admission(repo, home, guardian, assigned, assign=assign, profile=profile)
-=======
-    project = repo / _repository.PROJECT_FILE
-    scaffold = repo / ".legion"
-    had_scaffold = scaffold.exists()
-    needs_setup = any(not (scaffold / name).is_file() for name in _home.REQUIRED_FILES)
-    if project.exists():
-        _validate_project(project)
     guardian, selection, profile = _select_guardian(repo, home, guardian)
     _check_admission(home, guardian, profile)
->>>>>>> upstream/main
     pairing_command = "this again"
-<<<<<<< HEAD
-    if fast_start and pair is None and not (pick or channels or no_channel):
-        kinds = _pairing_kinds(settings, guardian, account, tool, arguments)
-||||||| 48c6879d
-    if fast_start and pair is None and not (pick or channels or no_channel):
-        owned = {row.kind for row in settings.channels if row.guardian == guardian}
-        kinds = [
-            (descriptor.id, descriptor.pairing.label)
-            for descriptor in _channel.descriptors()
-            if descriptor.pairing is not None
-            and descriptor.id not in owned
-            and tool in (None, descriptor.pairing_tool)
-            and any(account is None or agent.id == account for agent in _pairing_agents(settings, descriptor.pairing_tool))
-        ]
-=======
     if selection == "first" and pair is None and not (pick or channels or no_channel):
-        owned = {row.kind for row in settings.channels if row.guardian == guardian}
-        kinds = [
-            (descriptor.id, descriptor.pairing.label)
-            for descriptor in _channel.descriptors()
-            if descriptor.pairing is not None
-            and descriptor.id not in owned
-            and tool in (None, descriptor.pairing_tool)
-            and any(account is None or agent.id == account for agent in _pairing_agents(settings, descriptor.pairing_tool))
-        ]
->>>>>>> upstream/main
+        kinds = _pairing_kinds(settings, guardian, account, tool, arguments)
         if kinds:
             pairing = _ask_pairing(settings, home, guardian, kinds)
             no_channel = pairing is None and not any(row.guardian == guardian for row in settings.channels)
@@ -1082,7 +1018,7 @@ def run(
     if pair is not None:
         _check_pairing_rows(settings, pair, guardian, pairing_kind)
         if pairing_kind == "teams":
-            return _pair_teams(repo, home, pair, guardian, assign=assign, profile=profile, needs_setup=needs_setup)
+            return _pair_teams(repo, home, pair, guardian, selection=selection, profile=profile, needs_setup=needs_setup)
         required = _channel._descriptor(pairing_kind).pairing_tool
         eligible = settings.model_copy(update={"agents": _pairing_agents(settings, required)})
         selected = _select(eligible, account, required, (), None, guardian)
@@ -1134,8 +1070,6 @@ def _select_launch(
         channels = channels or _default_channels(settings, selected, guardian)
         if not channels and (reason := _unsupported_teams(settings, selected, guardian)) is not None:
             click.echo(f"{reason}; starting console only", err=True)
-        elif not channels and bare and last is not None and selected.id == saved_account and last.channels:
-            click.echo(f"channel {last.channels[0]} is no longer available to {guardian}; starting console only", err=True)
         channels = tuple(dict.fromkeys(channels))
     launch, session, resume = _launch(settings, selected, channels, arguments, saved_session, home, repo=repo, guardian=guardian)
     launch.saved = LastLaunch(

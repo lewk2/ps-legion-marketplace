@@ -325,24 +325,15 @@ def _run_lifecycle(
                 knowledge=knowledge,
                 teams=teams,
             )
-<<<<<<< HEAD
-            result = apply(changes, yes=yes, errors=errors)
-            code = result.exit_code
-            finish_teams_setup = teams and result.applied and (yes or any(step.needs_yes for step in changes.steps))
-            finish_plain_setup = not teams and setup_without_run_folder and not dry_run and run_folder.is_dir()
-            if code == 0 and (finish_teams_setup or finish_plain_setup):
-||||||| 48c6879d
-            code = apply(changes, yes=yes, errors=errors).exit_code
-            if setup_without_run_folder and not dry_run and code == 0 and run_folder.is_dir():
-=======
             tools = _tool_install.load_tools() if intent == "install" and not dry_run else []
             results = apply(changes, yes=yes, errors=errors)
             code = results.exit_code
             if tools and code == 0:
                 for line in _lifecycle.guardian_hint(tools, results.ready_targets, changes.rejected_tools):
                     click.echo(line)
-            if setup_without_run_folder and not dry_run and code == 0 and run_folder.is_dir():
->>>>>>> upstream/main
+            finish_teams_setup = teams and _lifecycle.COMMAND_TARGET in results.ready_targets and (yes or any(step.needs_yes for step in changes.steps))
+            finish_plain_setup = not teams and setup_without_run_folder and not dry_run and run_folder.is_dir()
+            if code == 0 and (finish_teams_setup or finish_plain_setup):
                 _lifecycle.first_run(home, setup_completed=True)
     except errors as error:
         message = " ".join(str(error).split())
@@ -754,7 +745,6 @@ def telegram_bridge(context: click.Context, channel: str, repo: Path, launch_id:
     context.exit(_bridge.run(channel, repo, launch_id, home=context.obj))
 
 
-<<<<<<< HEAD
 @main.group(help="Send messages through a connected Teams channel")
 def teams() -> None:
     pass
@@ -801,14 +791,13 @@ def teams_channel(context: click.Context) -> None:
 @click.option("--channel", required=True, help="The connected Teams channel ID.")
 @click.pass_context
 def teams_send(context: click.Context, channel: str) -> None:
-    from legion.core import _run
     from legion.core._launch_record import LAUNCH_ID
     from legion.services.channels import _teams
 
     if sys.stdin.isatty():
         raise click.UsageError("Pipe the message text to legion teams send on standard input.")
     launch_id = os.environ.get(LAUNCH_ID, "")
-    if not launch_id or _run.is_member(os.environ):
+    if not launch_id:
         raise click.ClickException("Teams send requires an active Claude or Codex Guardian")
     launch = (_home.find_repo_root(Path.cwd()), launch_id)
     try:
@@ -823,19 +812,6 @@ def teams_send(context: click.Context, channel: str) -> None:
     context.exit(code)
 
 
-@main.group(help="Take, check or release this repository's overseer lease")
-def lease() -> None:
-    pass
-
-
-||||||| 48c6879d
-@main.group(help="Take, check or release this repository's overseer lease")
-def lease() -> None:
-    pass
-
-
-=======
->>>>>>> upstream/main
 _repo_option = click.option("--repo", type=click.Path(path_type=Path), default=None, help="the repository (default: current folder)")
 
 
