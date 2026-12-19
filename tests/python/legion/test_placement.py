@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 from dispatch_fakes import JOURNAL_INTENT, reserve
-from lease_fakes import authorize
+from launch_fakes import authorize
 from settings_fakes import settings_for
 
 from legion.core import _home

@@ -93,7 +93,7 @@ def test_remote_worktree_and_close_wait_for_cleanup(tmp_path: Path) -> None:
     assert reserve(tmp_path, launch={"worker": "worker-a", "remote": "pending"})
     assert _journal.worktree_conflict(tmp_path, "wt") == ("task-1", "pending")
     assert _journal.account_dispatch(tmp_path, "claude-a", tmp_path / "account") is None
-    message = r"dispatch task-1 still has a result to settle on worker worker-a; run legion collect task-1\."
+    message = r"dispatch task-1 still has a result to settle on worker worker-a; run legion mcp dispatch -p action collect -p id task-1\."
     with pytest.raises(_journal.DispatchError, match="dispatch task-1 is still starting"):
         _journal.close_dispatch(tmp_path, "task-1")
     me = psutil.Process()
@@ -164,7 +164,7 @@ def test_wait_for_a_lost_remote_runner_works_without_ssh(tmp_path: Path, capsys:
     assert _journal.claim(tmp_path, "task-1", os.getpid(), 1)
     code, lines = collect(tmp_path, "task-1", capsys, "--timeout", "0")
     assert code == 4
-    assert lines[0] == "lost: task-1: the host runner ended; legion collect task-1"
+    assert lines[0] == "lost: task-1: the host runner ended; legion mcp dispatch -p action collect -p id task-1"
     assert all("retired" not in line for line in lines)
     assert _journal.worktree_conflict(tmp_path, "wt") == ("task-1", "pending")
 

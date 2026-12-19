@@ -81,11 +81,32 @@ def test_claude_model_and_resume():
     result = plan("claude", model="sonnet", resume="s-1")
     assert result["args"] == ["-p", "--model", "sonnet", *CLAUDE_TAIL, "--resume", "s-1"]
     assert result["session"] == "s-1"
+    assert plan("claude", resume="s-1")["args"] == ["-p", *CLAUDE_TAIL, "--resume", "s-1"]
+
+
+CODEX_NO_LEGION = [
+    "-c",
+    'mcp_servers.legion.command="legion"',
+    "-c",
+    'mcp_servers.legion.args=["mcp"]',
+    "-c",
+    "mcp_servers.legion.enabled=false",
+]
+
+
+def test_member_plan_excludes_legion_on_start_and_resume():
+    for resume in (None, "s-1"):
+        assert plan("codex", resume=resume)["args"][:6] == CODEX_NO_LEGION
+        args = plan("copilot", resume=resume)["args"]
+        assert args.count("--disable-mcp-server") == 1
+        assert args[args.index("--disable-mcp-server") + 1] == "legion"
+        assert "--strict-mcp-config" in plan("claude", resume=resume)["args"]
 
 
 def test_codex_new_run():
     assert plan("codex") == {
         "args": [
+            *CODEX_NO_LEGION,
             "exec",
             "--dangerously-bypass-approvals-and-sandbox",
             "-C",
@@ -102,6 +123,7 @@ def test_codex_new_run():
 def test_codex_model_and_resume():
     result = plan("codex", model="gpt-x", resume="s-1")
     assert result["args"] == [
+        *CODEX_NO_LEGION,
         "exec",
         "resume",
         "-m",
@@ -113,12 +135,13 @@ def test_codex_model_and_resume():
         "-",
     ]
     assert result["session"] == "s-1"
-    assert plan("codex", model="gpt-x")["args"][:3] == ["exec", "-m", "gpt-x"]
+    assert plan("codex", model="gpt-x")["args"][6:9] == ["exec", "-m", "gpt-x"]
+    assert plan("codex", resume="s-1")["args"][6:9] == ["exec", "resume", "--dangerously-bypass-approvals-and-sandbox"]
 
 
 def test_copilot_new_run_and_resume():
     words = "Read and follow the task in /w/.legion/temp/brief.md." + refused_read("/w/.legion/temp/report.md")
-    tail = ["-p", words, "-s", "--allow-all-tools", "--deny-tool=shell(git push)", "--add-dir=/w/.legion/temp"]
+    tail = ["-p", words, "-s", "--allow-all-tools", "--deny-tool=shell(git push)", "--add-dir=/w/.legion/temp", "--disable-mcp-server", "legion"]
     fresh = plan("copilot")
     session = fresh["session"]
     assert UUID(session).version == 4
@@ -132,16 +155,7 @@ def test_copilot_new_run_and_resume():
     reopened = plan("copilot", model="m", resume=session)
     assert reopened["args"] == [f"--resume={session}", "--model", "m", *tail]
     assert reopened["session"] == session
-
-
-@pytest.mark.parametrize("tool", TOOLS)
-@pytest.mark.parametrize("model", [None, "m-1"])
-@pytest.mark.parametrize("resume", [None, "s-1"])
-def test_every_model_and_resume_combination_plans_once_with_both_values_used(tool, model, resume):
-    args = plan(tool, model=model, resume=resume)["args"]
-    assert (model in args) == (model is not None)
-    assert (resume is not None and any(resume in argument for argument in args)) == (resume is not None)
-    assert args.count("m-1") == (1 if model else 0)
+    assert plan("copilot", resume=session)["args"] == [f"--resume={session}", *tail]
 
 
 @pytest.mark.parametrize("tool", TOOLS)
@@ -200,7 +214,7 @@ def test_plan_uses_destination_path_flavor_for_arguments_and_fallback(base: Pure
     layout = run_layout(base, token)
     paths = {"brief": str(layout.brief), "report": str(layout.report), "worktree": str(layout.repo), "run": str(layout.directory)}
     codex = plan("codex", **paths)
-    assert codex["args"][3] == str(root / "repo")
+    assert codex["args"][9] == str(root / "repo")
     assert codex["fallback"] == str(root / "out" / "report.md.last.md")
     copilot = plan("copilot", **paths)
     assert f"Read and follow the task in {root / 'brief.md'}." + refused_read(layout.report) in copilot["args"]

@@ -1,6 +1,6 @@
 # Milestone implementation plan — {PLAN}
 
-Use the installed writing-plans skill when present. Read {RULES_FILE} and the approved {SPEC}. Read the current goal and milestone, including the milestone's chosen and left backlog candidates, through the [strategy tools](../read-tools.md#strategy). This plan starts from {BASE}. Put reusable repo facts in configuration. Save at {PLAN}, using the plan path in `workflow.md`. For the method's execution choice, follow [milestone-flow.md](../milestone-flow.md#execution-choice).
+Use the installed writing-plans skill when present. Read {RULES_FILE} and the approved {SPEC}. Read the attached JSON dumps for the goal, milestone and backlog candidates named in the brief. Include the milestone's chosen and left candidates. This plan starts from {BASE}. Put reusable repo facts in configuration. Save at {PLAN}, using the plan path in `workflow.md`. For the method's execution choice, follow [milestone-flow.md](../milestone-flow.md#execution-choice).
 
 ## Goal and architecture
 

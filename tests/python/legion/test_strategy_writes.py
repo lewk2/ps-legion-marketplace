@@ -11,7 +11,7 @@ from typing import Any, Literal, cast
 import anyio
 import pytest
 from app_fakes import make_link
-from lease_fakes import authorize, register_launch, write_lease
+from launch_fakes import authorize, register_launch
 from mcp.shared.memory import create_connected_server_and_client_session
 from mcp.types import TextContent
 from mcp_protocol_fake import Connection
@@ -913,7 +913,7 @@ def test_close_milestone_archives_each_remaining_dropped_task(repo: Path, mode: 
     assert f"history/{history_file}" in receipt["tags"]
     assert not (repo / ".legion/state" / path).exists()
     assert commits(owner) == before + 1
-    closed = mcp_write(repo, "goals", action="list", all=True)["closed"]
+    closed = mcp_write(repo, "goals", action="list", all=True)["result"]["closed"]
     assert sorted((row["id"], row["title"], row["outcome"], row["why"]) for row in closed if row["kind"] == "task") == [
         ("2", "Cut from the plan", "dropped", "covered elsewhere"),
         ("2.1", "Fix links", "dropped", "milestone settled"),
@@ -1720,9 +1720,6 @@ def other_launch(repo: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None
         monkeypatch.setenv("LEGION_LAUNCH_ID", register_launch(repo.parent, guardian=""))
     elif kind == "other-repository":
         authorize(repo.parent / "elsewhere", monkeypatch, "c")
-    elif kind == "lease-without-receipt":  # A matching lease grants nothing.
-        write_lease(repo, launchId="e" * 32)
-        monkeypatch.setenv("LEGION_LAUNCH_ID", "e" * 32)
     else:  # The receipt's own file is gone.
         launch_path(repo.parent, "a" * 32).unlink()
 
@@ -1737,7 +1734,7 @@ def test_write_without_a_guardian_launch_is_refused_through_mcp(shared_repo: Pat
     assert (snapshot(shared_repo), git(shared_repo, "rev-parse", "HEAD")) == before
 
 
-@pytest.mark.parametrize("kind", ["none", "blank", "generic", "other-repository", "missing-receipt", "lease-without-receipt"])
+@pytest.mark.parametrize("kind", ["none", "blank", "generic", "other-repository", "missing-receipt"])
 def test_write_and_repair_without_a_guardian_launch_change_nothing(shared_repo: Path, monkeypatch: pytest.MonkeyPatch, kind: str) -> None:
     other_launch(shared_repo, monkeypatch, kind)
     before = snapshot(shared_repo), git(shared_repo, "rev-parse", "HEAD"), git(shared_repo, "status", "--porcelain")
@@ -1749,8 +1746,7 @@ def test_write_and_repair_without_a_guardian_launch_change_nothing(shared_repo: 
     assert not (shared_repo / ".legion/temp/activity.json").exists()
 
 
-def test_another_guardian_writes_with_current_tags_whoever_holds_the_lease(shared_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    write_lease(shared_repo, launchId="d" * 32)
+def test_another_guardian_writes_with_current_tags(shared_repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     seen = backlog_list(shared_repo).tags
     entry = stored(shared_repo, BACKLOG_ITEM)
     authorize(shared_repo, monkeypatch, "b")

@@ -15,7 +15,6 @@ from legion.core._home import (
     resolve_directory,
     run_folder,
 )
-from legion.core._lease_record import Lease, conversation_id
 from legion.core._plugin import tool_file
 
 LAUNCH_ID = "LEGION_LAUNCH_ID"
@@ -26,11 +25,19 @@ LAUNCH_ID_PATTERN = re.compile(r"[0-9a-f]{32}")
 
 @dataclass(frozen=True)
 class GuardianLaunch:
-    lease: Lease
+    tool: str
+    account: str
+    launch_id: str
     guardian: str
     repo: Path
     channel: str
     channel_kind: str = ""
+    pairing: tuple[str, str] | None = None
+
+
+# A hook rule from the tool's descriptor, such as "turnEnd" or "threadEvidence"; empty when the tool declares none.
+def hook_rule(tool: str, name: str) -> list[str]:
+    return json.loads(tool_file(tool, "tool.json").read_bytes())["hooks"].get(name) or []
 
 
 def launch_path(home: Path, launch_id: str) -> Path:
@@ -45,13 +52,13 @@ def context_path(home: Path, launch_id: str) -> Path:
 
 def record_thread(home: Path, launch: GuardianLaunch, event: Mapping[str, object]) -> None:
     with suppress(OSError, ValueError):
-        hooks = json.loads(tool_file(launch.lease.tool, "tool.json").read_bytes())["hooks"]
-        if not (rule := hooks.get("threadEvidence")):
+        if not (rule := hook_rule(launch.tool, "threadEvidence")):
             return
         field, expected, session_field = rule
-        if event.get(field) != expected or not (thread := conversation_id(event, session_field)):
+        thread = event.get(session_field)
+        if event.get(field) != expected or not isinstance(thread, str) or not thread:
             return
-        path = context_path(home, launch.lease.launch_id) / "thread.json"
+        path = context_path(home, launch.launch_id) / "thread.json"
         if owner_path_safe(path, home):
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("x", encoding="utf-8") as stream:
@@ -68,12 +75,14 @@ def read_thread(home: Path, launch_id: str) -> str:
     return ""
 
 
-def publish_launch(launch: Path, tool: str, account: str, *, guardian: str, repo: Path | None, channel: str, channel_kind: str = "") -> None:
-    receipt = {"tool": tool, "account": account, "launchId": launch.stem}
+def publish_launch(launch: Path, tool: str, account: str, *, guardian: str, repo: Path | None, channel: str, channel_kind: str = "", pairing: tuple[str, str] | None = None) -> None:
+    receipt: dict[str, str | tuple[str, str]] = {"tool": tool, "account": account, "launchId": launch.stem}
     if guardian and repo is not None:
         receipt.update(guardian=guardian, repo=str(resolve_directory(repo)), channel=channel)
         if channel_kind:
             receipt["channelKind"] = channel_kind
+        if pairing is not None:
+            receipt["pairing"] = pairing
     atomic_write_bytes(launch, (json.dumps(receipt, separators=(",", ":")) + "\n").encode(), keep_mode=False)
 
 
@@ -96,9 +105,15 @@ def read_guardian_launch(home: Path, launch_id: str) -> GuardianLaunch | None:
             check_guardian_id(channel)
         if channel_kind:
             check_guardian_id(channel_kind)
+        pairing = data.get("pairing")
+        if pairing is not None:
+            if not isinstance(pairing, list) or len(pairing) != 2 or not all(isinstance(value, str) for value in pairing):
+                return None
+            for value in pairing:
+                check_guardian_id(value)
         repo = Path(repo)
         if repo.is_absolute():
-            return GuardianLaunch(Lease(tool, account, launch_id), guardian, resolve_directory(repo), channel, channel_kind)
+            return GuardianLaunch(tool, account, launch_id, guardian, resolve_directory(repo), channel, channel_kind, (pairing[0], pairing[1]) if pairing else None)
     except (OSError, ValueError, TypeError):
         pass
     return None

@@ -105,6 +105,7 @@ def launch_owner(home: Path, launch_id: str, repo: Path, channel: str, refusal: 
     if key != repo_key(repo):
         raise ClaimError(refusal, stage="repository")
     receipt = read_registered_guardian_launch(home, launch_id, guardian, key)
+<<<<<<< HEAD
     if receipt is None or receipt.channel != channel or (tool is not None and receipt.lease.tool != tool):
         raise ClaimError(refusal, stage="receipt")
     if registered_tool != receipt.lease.tool or _stop_event.stop_raised(home, pid=process.pid):
@@ -113,6 +114,13 @@ def launch_owner(home: Path, launch_id: str, repo: Path, channel: str, refusal: 
         raise ClaimError(refusal, stage="registration")
     if not same_path(resolve_directory(repo), receipt.repo):
         raise ClaimError(refusal, stage="repository")
+||||||| 48c6879d
+    if receipt is None or receipt.channel != channel or receipt.lease.tool != tool or not same_path(receipt.repo, repo):
+        raise TelegramError(refusal)
+=======
+    if receipt is None or receipt.channel != channel or receipt.tool != tool or not same_path(receipt.repo, repo):
+        raise TelegramError(refusal)
+>>>>>>> upstream/main
     settings = _settings_io.load(home)
     if not any(agent.id == receipt.lease.account and agent.tool == registered_tool and agent.provider is None and placement(agent) == "local" for agent in settings.agents):
         raise ClaimError(refusal, stage="account")

@@ -1,6 +1,5 @@
 import re
 import sys
-from hashlib import sha256
 from pathlib import Path
 
 import pytest
@@ -39,23 +38,11 @@ def test_private_pack_precedence(sources: tuple[Path, Path, Path, Path, Path]) -
     handoff.parent.mkdir(parents=True)
     handoff.write_text("Current activity\n", encoding="utf-8")
 
-    prior_owner = {
-        label: sha256(content.encode()).hexdigest()[:12]
-        for label, content in {
-            "global notes": "Old preference\n",
-            "global overrides": "Global override\n",
-            "repository overrides": "Repo override\n",
-            "repository notes": "## Repository choices\nRepo choice\n- Rules file: `AGENTS.md`\n",
-            "profile.md": "Profile tone\n",
-        }.items()
-    }
-    pack = build_pack(read_pack_sources(home, repo, mode="Private", guardian="example"), tool="codex", prior_owner=prior_owner, session="Lease held", knowledge="Hub topics")
+    pack = build_pack(read_pack_sources(home, repo, mode="Private", guardian="example"), tool="codex", session="Guardian launch", knowledge="Hub topics")
 
     ordered = [
         "Fixed boundaries no override can lift:",
         "The owner's own words",
-        "## Owner changes",
-        "Owner text changed since your last read: global notes.",
         "## Overrides",
         "Repo override",
         "Global override",
@@ -69,7 +56,7 @@ def test_private_pack_precedence(sources: tuple[Path, Path, Path, Path, Path]) -
         "Read `AGENTS.md` if your tool did not load it.",
         "## State",
         f"Handoff: {handoff}",
-        "Lease held",
+        "Guardian launch",
         "Hub topics",
         "knowledge-candidates.md",
         "## Skills",
@@ -158,7 +145,6 @@ def test_pack_labels_absent_non_regular_and_invalid_utf8_sources(sources: tuple[
     assert "workflow.md (unreadable)" in pack.text
     assert "profile.md (missing)" in pack.text
     assert f"Handoff: {repo / '.legion/state/handoff/example.md'}" in pack.text
-    assert pack.fingerprints == {}
 
 
 def test_pack_refuses_linked_source(tmp_path: Path) -> None:
@@ -193,7 +179,7 @@ def test_pack_refuses_linked_source(tmp_path: Path) -> None:
 )
 def test_pack_names_skills_for_this_tool(sources: tuple[Path, Path, Path, Path, Path], tool: str, channel: str | None, required: list[str]) -> None:
     home, repo, _, _, _ = sources
-    pack = build_pack(read_pack_sources(home, repo, mode="Private"), tool=tool, channel=channel, stale_skills=("0.44.1", "0.44.2"))
+    pack = build_pack(read_pack_sources(home, repo, mode="Private"), tool=tool, channel=channel)
     skills = pack.text.split("## Skills\n", 1)[1]
     load_now = skills.splitlines()[1]
     assert re.findall(r"`(legion-[a-z]+)`", load_now) == required
@@ -202,7 +188,6 @@ def test_pack_names_skills_for_this_tool(sources: tuple[Path, Path, Path, Path, 
     assert "two failed attempts" in skills
     assert "`legion-voice`" in skills
     assert "voice message" in skills
-    assert "This session loaded Legion skills 0.44.1; 0.44.2 is installed. Ask the owner to restart the session." in skills
 
 
 @pytest.mark.parametrize("tool", ["claude", "codex", "copilot"])
@@ -248,24 +233,16 @@ def test_pack_size_counts_utf8_bytes_and_warns_without_trimming(sources: tuple[P
     assert set(re.findall(r"\b[\w-]+\.md\b", over.size_warning)) == {"notes.md", "profile.md", "workflow.md"}
 
 
-def test_fingerprints_normalize_endings_and_track_each_owner_part(sources: tuple[Path, Path, Path, Path, Path]) -> None:
+def test_line_endings_leave_the_pack_unchanged(sources: tuple[Path, Path, Path, Path, Path]) -> None:
     home, repo, notes, workflow, profile = sources
-    notes.write_bytes(b"## Overrides\r\npriority\r\n## Preferences\r\npreference\r\n")
-    workflow.write_bytes(b"Team rules\r\n")
-    profile.write_bytes(b"abc")
-    original = build_pack(read_pack_sources(home, repo, mode="Shared", guardian="example"), tool="codex")
-    assert original.fingerprints["profile.md"] == "ba7816bf8f01"
-    assert set(original.fingerprints) == {"global overrides", "global notes", "profile.md", "workflow.md"}
-
-    notes.write_bytes(notes.read_bytes().replace(b"\r\n", b"\n"))
-    workflow.write_bytes(b"Team rules\n")
-    normalized = build_pack(read_pack_sources(home, repo, mode="Shared", guardian="example"), tool="codex")
-    assert normalized.fingerprints == original.fingerprints
-
-    notes.write_bytes(notes.read_bytes().replace(b"priority", b"new priority"))
-    edited = build_pack(read_pack_sources(home, repo, mode="Shared", guardian="example"), tool="codex")
-    assert edited.fingerprints.keys() == original.fingerprints.keys()
-    assert {key for key, digest in edited.fingerprints.items() if digest != original.fingerprints[key]} == {"global overrides"}
+    texts = []
+    for ending in (b"\r\n", b"\n"):
+        notes.write_bytes(b"## Overrides\npriority\n## Preferences\npreference\n".replace(b"\n", ending))
+        workflow.write_bytes(b"Team rules\n".replace(b"\n", ending))
+        profile.write_bytes(b"Profile tone\n".replace(b"\n", ending))
+        texts.append(build_pack(read_pack_sources(home, repo, mode="Shared", guardian="example"), tool="codex").text)
+    assert "priority" in texts[0]
+    assert texts[0] == texts[1]
 
 
 def test_pack_checks_guardian_id_before_path_use(sources: tuple[Path, Path, Path, Path, Path]) -> None:

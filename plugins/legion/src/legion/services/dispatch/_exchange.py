@@ -407,7 +407,7 @@ def publish_file(source: Path, destination: Path, *, root: Path, id: str | None 
             chunks = iter(partial(incoming.read, 65536), b"")
             if all(existing.read(len(chunk)) == chunk for chunk in chunks) and not existing.read(1):
                 return
-    retry = f", then legion collect {id}" if id is not None else ""
+    retry = f", then {_journal.COLLECT_COMMAND} {id}" if id is not None else ""
     raise DispatchError(f"{destination} already exists with other content; move it aside{retry}.")
 
 
@@ -490,7 +490,7 @@ def _failure_reason(result: Result, *, tool: str, model: str | None, account: st
 
 
 @contextmanager
-def settlement_lock(home: Path, id: str) -> Iterator[Path]:
+def settlement_lock(home: Path, id: str, *, active_on_busy: bool = False) -> Iterator[Path]:
     directory = _home.run_folder(home)
     key = hashlib.sha256(id.encode()).hexdigest()
     path = directory / f"collect-{key}.lock"
@@ -500,6 +500,8 @@ def settlement_lock(home: Path, id: str) -> Iterator[Path]:
     try:
         lock.acquire()
     except Timeout:
+        if active_on_busy:
+            raise CollectError(f"The result for dispatch {id} is still being collected. Try again shortly.", exit_code=5) from None
         raise DispatchError(f"dispatch {id} is being collected; try again shortly.") from None
     try:
         yield path.with_suffix("")

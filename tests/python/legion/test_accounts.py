@@ -10,7 +10,7 @@ import pytest
 import test_activity
 from cli_runner import run
 from filelock import FileLock
-from lease_fakes import register_launch, write_lease
+from launch_fakes import register_launch
 from launcher_fakes import (
     fake_cli,
     only_on_path,
@@ -30,7 +30,6 @@ local = test_activity.local
 def memory_authority(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     home = repo.parent / "home"
     launch = register_launch(home, repo=repo, guardian="notes-guardian")
-    write_lease(repo, tool="claude", launchId=launch)
     monkeypatch.setenv("LEGION_LAUNCH_ID", launch)
     test_activity.scan(repo)
     return home

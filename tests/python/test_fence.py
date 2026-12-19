@@ -50,7 +50,7 @@ def test_fence_points_the_environment_at_the_linked_home(fence: Fence) -> None:
         assert Path(os.environ[name]) == fence.home / name
     assert "LEGION_ROLE" not in os.environ
     assert "LEGION_TASK" not in os.environ
-    # A Codex session names its thread here; lease tests assume no thread.
+    # A Codex session names its thread here; tests assume no thread.
     assert "CODEX_THREAD_ID" not in os.environ
     # A child interpreter writes its bytecode cache and reads startup and user files only inside the fence.
     assert Path(os.environ["PYTHONPYCACHEPREFIX"]) == fence.home / "pycache"

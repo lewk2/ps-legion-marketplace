@@ -89,7 +89,7 @@ def test_contained_guest_hit_is_read_in_the_guest_zone_and_blocks_the_import(dis
     assert result.returncode == 1, result.stdout
     assert line in result.stdout
     assert git(dispatch.worktree, "log", "-1", "--format=%s") == "initial"
-    collect_run(dispatch.home, "boxed")
+    assert collect_run(dispatch.home, "boxed").state == "settled"
     operations = [call[3] for call in containers.calls() if call[:2] == ["docker", "--host"]]
     assert operations.count("stop") == operations.count("rm") == 1
     assert operations.index("stop") < operations.index("rm")

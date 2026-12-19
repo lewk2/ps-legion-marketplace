@@ -23,7 +23,7 @@ from click.testing import CliRunner
 from conftest import REPO
 from dispatch_fakes import reserve
 from fake_cli import sample_listing
-from lease_fakes import authorize, register_launch
+from launch_fakes import authorize, register_launch
 from legion.cli import main
 from legion.core import (
     _lifetime,
@@ -32,13 +32,13 @@ from legion.core import (
     _validate,
 )
 from legion.core._exchange_archive import EXCHANGE_PROTOCOL
+from legion.core._context import READ_CONTEXT
 from legion.core._home import (
     REQUIRED_FILES,
     create_guardian,
     run_folder,
     settings_path,
 )
-from legion.core._lease_record import read_lease
 from legion.core._pack import build_member_pack, build_pack, read_pack_sources
 from legion.core._run import RunResult
 from legion.core._runtime_grants import ContainerEnvironmentError, canonical_grants, encode_runtime_grants
@@ -827,29 +827,14 @@ def test_conversation(sample: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyP
         "--format",
         "text",
     ]
-    environment = {"LEGION_HOME": str(tmp_path), "LEGION_LAUNCH_ID": launch, "SAMPLE_ROOM": event["room"]}
-    assert mode_text(repo, environment, event).startswith("legion: read ")
+    environment = {"LEGION_HOME": str(tmp_path), "LEGION_LAUNCH_ID": launch}
+    assert "context tool or `legion mcp context`" in mode_text(repo, environment, event)
 
     monkeypatch.setattr(psutil.Process, "create_time", lambda _: time.time())
-    notes = settings_path(tmp_path).with_name("notes.md")
-    notes.parent.mkdir(parents=True, exist_ok=True)
-    notes.write_text("# Changed notes\n", encoding="utf-8")
+    assert reserve(tmp_path, "fixture-run", repo=repo)
     for invalid in ({"hook_event_name": "unrelated"}, {"stop_hook_active": None}):
         assert json.loads(turn_end(json.dumps(event | invalid), tmp_path, environment)) == {}
-    assert json.loads(turn_end(json.dumps(event), tmp_path, environment))["decision"] == "block"
-
-
-def test_lease_uses_the_skill_environment(sample: Agent, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setenv("LEGION_HOME", str(tmp_path))
-    monkeypatch.setenv("LEGION_LAUNCH_ID", register_launch(tmp_path, sample.tool, sample.id))
-    monkeypatch.setenv("CODEX_THREAD_ID", "unrelated")
-    take = ["lease", "take", "--repo", str(tmp_path)]
-    assert CliRunner().invoke(main, take).exit_code == 1
-    monkeypatch.setenv("SAMPLE_ROOM", "room:blue/17")
-    assert CliRunner().invoke(main, take).exit_code == 0
-    lease = read_lease(tmp_path)
-    assert lease is not None
-    assert lease.session == "room:blue/17"
+    assert json.loads(turn_end(json.dumps(event), tmp_path, environment)) == {"decision": "block", "reason": f"Wait on run fixture-run.\n{READ_CONTEXT}"}
 
 
 @pytest.mark.parametrize("recorded", [True, False])
@@ -1035,5 +1020,8 @@ def test_stale_skills_use_descriptor_root_and_manifest(sample: Agent, packaged_f
     root = tmp_path / "loaded"
     (root / "metadata").mkdir(parents=True)
     (root / "metadata/extension.json").write_text('{"name":"legion","version":"0.0.1"}', encoding="utf-8")
-    assert _update.stale_skills(sample.tool, {"SAMPLE_EXTENSION_ROOT": str(root)}) == ("0.0.1", json.loads((packaged_fixture / "plugins/legion/plugin.json").read_bytes())["version"])
+    assert _update.stale_skills(sample.tool, {"SAMPLE_EXTENSION_ROOT": str(root)}) == (
+        "0.0.1",
+        json.loads((packaged_fixture / "plugins/legion/plugin.json").read_bytes())["version"],
+    )
     assert _update.stale_skills(sample.tool, {"PLUGIN_ROOT": str(root)}) is None

@@ -13,6 +13,7 @@ from threading import Event
 from typing import IO, Literal, Protocol
 
 import psutil
+from pydantic import BaseModel
 
 from legion.core import _home, _settings_io, _stop_event
 from legion.core._detach import DetachError
@@ -35,17 +36,21 @@ from legion.services.dispatch._admit import (
     account_and_worker,
 )
 from legion.services.dispatch._exchange import CollectError
-from legion.services.dispatch._journal import DispatchError
+from legion.services.dispatch._journal import COLLECT_COMMAND, DispatchError
 from legion.services.dispatch._security import SecurityError
 from legion.services.limits import check_account, limit_reached_line
-from legion.services.repository import _guard, _lease
+from legion.services.repository import _guard, _repository
 from legion.services.runs._named_run import RunRefusalError
 from legion.services.strategy import _activity
 from legion.services.workers._setup import enrolled_worker
 from legion.services.workers._ssh import WorkerError, require_system
 
-
 SILENCE_SECONDS = 15 * 60
+
+
+class CollectResult(BaseModel):
+    state: Literal["settled", "abandoned", "unreachable", "active"]
+    message: str
 
 
 class Placement(Protocol):
@@ -225,9 +230,9 @@ def _collect_exchange(home: Path, id: str, pid: int, placement: Placement, stop_
         if row is not None and row["state"] == "running":
             stopped = stop_requested()
             cause = f"{UPDATE_STOP}. " if stopped else ""
-            return _finish_exchange(home, id, pid, "stopped" if stopped else "lost", f"{cause}{reason}. Run legion collect {id} to settle it.")
+            return _finish_exchange(home, id, pid, "stopped" if stopped else "lost", f"{cause}{reason}. Run {COLLECT_COMMAND} {id} to settle it.")
         # The outcome may already be durable even when discard failed.
-        print(f"{reason} Run legion collect {id} to finish cleanup.", file=sys.stderr, flush=True)
+        print(f"{reason} Run {COLLECT_COMMAND} {id} to finish cleanup.", file=sys.stderr, flush=True)
     row = _journal.get(home, id)
     return (row["exit_code"] or int(row["state"] == "failed")) if row is not None else 1
 
@@ -264,7 +269,8 @@ def _wait_exchange(home: Path, id: str, pid: int, agent: Agent, placement: Place
         if state == "finished":
             return _collect_exchange(home, id, pid, placement, stop_requested)
         if state == "lost":
-            reason = f"no heartbeat from {placement.location} since {last_beat.isoformat(timespec='seconds')}; legion collect {id} later, or legion collect {id} --abandon"
+            retry = f"{COLLECT_COMMAND} {id}"
+            reason = f"no heartbeat from {placement.location} since {last_beat.isoformat(timespec='seconds')}; {retry} later, or {retry} -p abandon true"
             return _finish_exchange(home, id, pid, "lost", reason)
         if seen > counter:
             counter = seen
@@ -273,7 +279,7 @@ def _wait_exchange(home: Path, id: str, pid: int, agent: Agent, placement: Place
     with suppress(CollectError):
         if placement.stop() == "sealed":
             return _collect_exchange(home, id, pid, placement, lambda: True)
-    return _finish_exchange(home, id, pid, "stopped", f"{UPDATE_STOP}. The member may still run on {placement.location}; legion collect {id} settles it.")
+    return _finish_exchange(home, id, pid, "stopped", f"{UPDATE_STOP}. The member may still run on {placement.location}; {COLLECT_COMMAND} {id} settles it.")
 
 
 def silence_deadline(reply: str | None, last_counter: int, deadline: float, now: float) -> tuple[Literal["finished", "waiting", "lost"], int, float]:
@@ -386,7 +392,7 @@ def _abandon(home: Path, id: str, placement: Placement, row: _journal.Row, *, no
     except CollectError:
         stopped = None
     if stopped == "sealed":
-        raise CollectError(f"dispatch {id} has a result ready; run legion collect {id}")
+        raise CollectError(f"dispatch {id} has a result ready; run {COLLECT_COMMAND} {id}")
 
     reason = ". ".join(filter(None, (row["reason"], "abandoned by the owner")))
     if not _journal.abandon_result(home, id, f"{reason}; {placement.cleanup_label} not confirmed"):
@@ -404,11 +410,22 @@ def _abandon(home: Path, id: str, placement: Placement, row: _journal.Row, *, no
     return f"abandoned: dispatch {id}; {placement.cleanup_label} not confirmed"
 
 
-def collect(home: Path, id: str, *, abandon: bool = False, warn: Callable[[str], None] | None = None) -> str:
-    with _exchange.settlement_lock(home, id) as directory:
+def collect(home: Path, id: str, *, abandon: bool = False, warn: Callable[[str], None] | None = None) -> CollectResult:
+    try:
+        return _collect(home, id, abandon=abandon, warn=warn)
+    except CollectError as error:
+        if error.exit_code == 4:
+            return CollectResult(state="unreachable", message=str(error))
+        if error.exit_code == 5:
+            return CollectResult(state="active", message=str(error))
+        raise
+
+
+def _collect(home: Path, id: str, *, abandon: bool, warn: Callable[[str], None] | None) -> CollectResult:
+    with _exchange.settlement_lock(home, id, active_on_busy=True) as directory:
         repo = _repo(_row(home, id))
         with _guard.guard(repo):
-            _lease.require_guardian(repo, home)
+            _repository.require_guardian(repo, home)
             _journal.reconcile(home, recover_contained=False, dispatch_id=id)
             row = _row(home, id)
         launch = json.loads(row["launch"])
@@ -420,7 +437,7 @@ def collect(home: Path, id: str, *, abandon: bool = False, warn: Callable[[str],
         if row["state"] in _journal.ACTIVE:
             raise CollectError(running, exit_code=5)
         if phase is None:
-            return _exchange.settlement_status(id, row)
+            return CollectResult(state="abandoned" if launch.get("remote_outcome") == "abandoned" else "settled", message=_exchange.settlement_status(id, row))
         if phase == "pending" and row["state"] not in ("lost", "stopped"):
             raise CollectError(f"dispatch {id} has an invalid settlement phase or state.")
         if phase == "pending" and not abandon:
@@ -428,10 +445,10 @@ def collect(home: Path, id: str, *, abandon: bool = False, warn: Callable[[str],
             if state.startswith("running "):
                 raise CollectError(running, exit_code=5)
             if state != "finished":
-                raise CollectError(f"the outcome of dispatch {id} on {placement.location} cannot be known; legion collect {id} --abandon gives it up.")
+                raise CollectError(f"the outcome of dispatch {id} on {placement.location} cannot be known; {COLLECT_COMMAND} {id} -p abandon true gives it up.")
 
         with _guard.guard(repo) as guard:
-            caller = _lease.require_guardian(repo, home)
+            caller = _repository.require_guardian(repo, home)
 
             def note(what: str) -> None:
                 warning = _activity.note(repo, home, guard, what, caller.guardian)
@@ -439,5 +456,5 @@ def collect(home: Path, id: str, *, abandon: bool = False, warn: Callable[[str],
                     warn(warning)
 
             if phase == "pending" and abandon:
-                return _abandon(home, id, placement, row, note=note)
-            return _settle(home, id, directory, row, placement, note=note)
+                return CollectResult(state="abandoned", message=_abandon(home, id, placement, row, note=note))
+            return CollectResult(state="settled", message=_settle(home, id, directory, row, placement, note=note))

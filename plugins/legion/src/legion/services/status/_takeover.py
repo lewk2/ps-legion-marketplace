@@ -21,13 +21,13 @@ from legion.core._run import is_member
 from legion.core._settings_models import placement, resolve_worker
 from legion.services.channels._inbox import has_pending
 from legion.services.limits._summary import limit_summary
-from legion.services.repository._lease import require_guardian
 from legion.services.repository._repository import (
     PROJECT_FILE,
     RepositoryError,
     RepositoryMode,
     code_root,
     repository_mode,
+    require_guardian,
 )
 from legion.services.status import (
     DispatchStatus,
@@ -165,7 +165,7 @@ def takeover_brief(folder: Path, home: Path | None, *, progress: Callable[[str],
     repo = overseer_repository(folder, "read a takeover brief")
     home = resolve_directory(legion_home(home))
     receipt = require_guardian(repo, home)
-    launch = BriefLaunch(guardian=receipt.guardian, account=receipt.lease.account, tool=receipt.lease.tool, channel=receipt.channel)
+    launch = BriefLaunch(guardian=receipt.guardian, account=receipt.account, tool=receipt.tool, channel=receipt.channel)
     settings_state, settings = read_settings_state(home)
     accounts = [BriefAccount(id=agent.id, tool=agent.tool) for agent in settings.agents] if settings else []
     limits: list[str] = []

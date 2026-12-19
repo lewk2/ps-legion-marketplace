@@ -20,7 +20,7 @@ Use the launcher to open a Guardian session. Once you approve the Legion hooks i
 
 The Codex skill's `plan.py` declares interactive launch modes and the settings that carry the launch ID and Legion home to both shell commands and the Legion MCP server.
 
-Context refresh, the takeover brief, saved notes, dispatch, collect, abandon, close and strategy writes use the Guardian launch receipt for the repository.
+Context reads, the takeover brief, saved notes, dispatch, collect, abandon, close and strategy writes use the Guardian launch receipt for the repository.
 
 Codex CLI has no launch option to name an overseer session.
 
@@ -32,4 +32,4 @@ Codex gets no completion notice. Use `legion wait <id> --timeout <seconds>` for 
 
 ## Taking over as the overseer
 
-Open the repository with `legion`, then follow [legion-overseer](../../legion-overseer/SKILL.md) for takeover. Legion reads the launch ID from the conversation's shell and MCP settings, including when shell commands run through a shared app server. Run context refresh and read the brief from the conversation that will oversee; two conversations sharing a launch share its pack.
+Open the repository with `legion`, then follow [legion-overseer](../../legion-overseer/SKILL.md) for takeover. Legion reads the launch ID from the conversation's shell and MCP settings, including when shell commands run through a shared app server. Read the full launch context and the brief from the conversation that will oversee. Two conversations sharing a launch read the same launch context.

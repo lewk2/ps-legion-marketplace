@@ -8,7 +8,7 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import Optional, TextIO
 
-from legion.core._context import deliver_pack, guardian_text
+from legion.core._context import READ_CONTEXT, guardian_text
 from legion.core._home import (
     REQUIRED_FILES,
     find_repo_root,
@@ -18,8 +18,6 @@ from legion.core._home import (
 from legion.core._knowledge_index import hub_block, knowledge_hub
 from legion.core._launch_record import (
     LAUNCH_ID,
-    PAIRING,
-    PAIRING_KIND,
     read_guardian_launch,
     record_thread,
 )
@@ -73,16 +71,15 @@ def mode_text(folder: Path, environment: Mapping[str, str], event: Mapping[str, 
             home = Path(configured_home) if configured_home else Path.home()
             launch = read_guardian_launch(home, launch_id)
             if launch is not None and same_path(launch.repo, resolve_directory(repo)):
-                if event and not environment.get("LEGION_TASK"):
-                    record_thread(home, launch, event)
-                pairing, kind = environment.get(PAIRING, ""), environment.get(PAIRING_KIND, "")
-                guardian = guardian_text(home, launch, pairing, kind)
+                guardian = guardian_text(home, launch)
                 if not environment.get("LEGION_TASK"):
-                    return deliver_pack(home, launch, pairing, kind)
+                    if event:
+                        record_thread(home, launch, event)
+                    return f"{ORCHESTRATED}\n{ASK_PLAINLY}\n{guardian}\n{READ_CONTEXT}"
         except PackagedToolsError as error:
             update = f"\n{error}"
         except Exception:
-            pass  # Keep the session-start guidance if the receipt or pack is unavailable.
+            pass  # Keep the session-start guidance if the receipt is unavailable.
     text = f"{ORCHESTRATED}\n{ASK_PLAINLY}\n{guardian}{update}"
     hub = knowledge_hub(configured_home)
     return text if hub is None else f"{text}\n{hub_block(hub).text}"

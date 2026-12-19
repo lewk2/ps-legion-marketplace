@@ -5,6 +5,7 @@ import os
 import shutil
 from pathlib import Path
 
+from legion.core._apply import Say
 from legion.core._home import (
     full_path,
     home_path,
@@ -24,9 +25,11 @@ from legion.core._settings_models import (
     UnknownWorkerError,
     resolve_worker,
 )
-from legion.core._skill_limits import load_skill
-from legion.core._validate import read_text
+from legion.core._skill_limits import load_skill, tool_label
+from legion.core._validate import load_tool_descriptor, read_text
 from legion.services.accounts._launchers import registered_command
+from legion.services.dispatch._security import SecurityError
+from legion.services.dispatch._tool_version import VersionProbeTimeoutError, host_tool_version
 from legion.services.installation._update import compare_versions
 
 LEGION_MARKETPLACE = "ps-legion-marketplace"
@@ -72,10 +75,35 @@ def outlander(home: Path, tool: CatalogTool | ToolDescriptor) -> tuple[Path, str
     return (folder, tool.command) if folder is not None and shutil.which(tool.command) else None
 
 
-def folders(home: Path, tool: CatalogTool, settings: PersonalisationSettings) -> list[tuple[Path, str | None]]:
+def stock_problem(tool: CatalogTool, progress: Say | None = None) -> str | None:
+    program = shutil.which(tool.command)
+    if not program:
+        return None
+    descriptor = load_tool_descriptor(tool.id)
+    if descriptor is None or descriptor.version_banner is None:
+        return None
+    name = tool_label(tool.id, full=True)
+    if progress:
+        progress(f"Checking the {name} version on PATH...")
+    unreadable = f"could not verify the {name} version on PATH"
+    try:
+        version = host_tool_version(tool.id, Path(program).absolute())
+        if version is None:
+            return unreadable
+        minimum = descriptor.minimum_member_version
+        if minimum and compare_versions(version, minimum) < 0:
+            return f"version {version} is older than {minimum}. Update it"
+    except VersionProbeTimeoutError:
+        return f"timed out verifying the {name} version on PATH"
+    except (SecurityError, ValueError):
+        return unreadable
+    return None
+
+
+def folders(home: Path, tool: CatalogTool, settings: PersonalisationSettings, *, include_stock: bool = True) -> list[tuple[Path, str | None]]:
     accounts = [(account_folder(home, agent), account_command(home, tool, agent.command)) for agent in settings.agents if agent.tool == tool.id and is_host_account(settings, agent)]
     targets: dict[str, tuple[Path, str | None]] = {}
-    stock = outlander(home, tool)
+    stock = outlander(home, tool) if include_stock else None
     for folder, command in ([stock] if stock else []) + accounts:
         key = folder_key(folder)
         if key not in targets or targets[key][1] is None:

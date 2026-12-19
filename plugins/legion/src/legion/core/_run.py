@@ -61,6 +61,7 @@ def launch_environment() -> dict[str, str]:
     environment.pop("VIRTUAL_ENV", None)
     environment.pop("__PYVENV_LAUNCHER__", None)
     environment.pop("UV_PROJECT_ENVIRONMENT", None)
+    environment.pop("LEGION_BOOTSTRAP_PATH", None)
     if sys.prefix != sys.base_prefix and "PATH" in environment:
         scripts = resolve_directory(Path(sysconfig.get_path("scripts")))
         environment["PATH"] = os.pathsep.join(entry for entry in environment["PATH"].split(os.pathsep) if not entry or not same_path(resolve_directory(Path(entry)), scripts))
@@ -78,6 +79,7 @@ def tool_environment(
     guest: bool = False,
 ) -> dict[str, str]:
     names, prefixes = identity_controls(account_probe=account_probe)
+    names.add("LEGION_BOOTSTRAP_PATH")
     names.update(name.upper() for name in clear)
     defaults: dict[str, str] = {}
     if probe is not None:
@@ -135,6 +137,9 @@ def run_foreground(command: str, arguments: Sequence[str]) -> int:
 
 
 def _start_command(command: str, arguments: Sequence[str], env: Mapping[str, str] | None, cwd: Path | None, live: bool, bounded: bool, stdin: IO[bytes] | None) -> subprocess.Popen[bytes]:
+    if env is None and "LEGION_BOOTSTRAP_PATH" in os.environ:
+        env = os.environ.copy()
+        del env["LEGION_BOOTSTRAP_PATH"]
     return subprocess.Popen(
         _native_command(command, arguments),
         stdin=subprocess.DEVNULL if stdin is None else stdin,

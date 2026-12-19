@@ -25,7 +25,6 @@ from legion.core._run import is_member, run_command
 from legion.core._stop_event import awake_launches
 from legion.core._text import RULES_FILE_CHOICE, decode_text, encode_text
 from legion.services.repository._guard import guard
-from legion.services.repository._lease import require_guardian
 from legion.services.repository._repository import (
     EXCLUDE_LINE,
     SHARED_IGNORE_LINES,
@@ -39,6 +38,7 @@ from legion.services.repository._repository import (
     read_optional,
     reference,
     repository_edits,
+    require_guardian,
     rules_files,
     write_text,
 )
@@ -200,7 +200,7 @@ def dismiss(repo: Path, home: Path, yes: bool) -> int:
     if is_member(os.environ):
         raise RepositoryError("a member session cannot dismiss the repository; ask the overseer")
     repo = code_root(repo)
-    caller = require_guardian(repo, home).lease.launch_id if LAUNCH_ID in os.environ else ""
+    caller = require_guardian(repo, home).launch_id if LAUNCH_ID in os.environ else ""
     legion = repo / ".legion"
     if not _still_orchestrated(legion):
         return 0

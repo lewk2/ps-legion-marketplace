@@ -377,6 +377,25 @@ def test_check_refuses_an_unknown_account(home: Path, capsys: pytest.CaptureFixt
     assert capsys.readouterr().err == "unknown account 'nobody'\n"
 
 
+def test_channel_check_json(home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    bun = fake_bun(home / "fake-bin")
+    monkeypatch.setenv("PATH", str(bun.parent))
+    words = ["check", "--kind", "telegram", "--account", "claude1", "--account", "codex1"]
+    assert legion(home, *words) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert legion(home, *words, "--json") == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {"ok": True, "data": lines, "warnings": [], "error": None}
+    assert captured.err == ""
+
+
+def test_channel_check_json_failure(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert legion(home, "check", "--kind", "telegram", "--account", "nobody", "--json") == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {"ok": False, "data": None, "warnings": [], "error": {"code": "failed", "message": "unknown account 'nobody'"}}
+    assert captured.err == ""
+
+
 @pytest.mark.parametrize("words", [add_words("1", "missing\naccount"), add_words(channel_id="bad\nid")], ids=["guardian", "id"])
 def test_refusal_flattens_line_breaks(home: Path, capsys: pytest.CaptureFixture[str], words: list[str]) -> None:
     assert legion(home, *words) == 1

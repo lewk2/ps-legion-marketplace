@@ -24,6 +24,7 @@ BUSY_SECONDS = 5
 TERMINAL = ("done", "failed", "stopped", "lost")
 ACTIVE = ("starting", "running")
 UPDATE_FORCE_STOP = "force-stopped by legion update"
+COLLECT_COMMAND = "legion mcp dispatch -p action collect -p id"
 FORGET_CONTAINER_HINT = "if the recorded engine and its containers are permanently gone, run legion forget-container {id} --engine-gone"
 
 SCHEMA = """
@@ -656,10 +657,10 @@ def reconcile(home: Path, *, after_update_stop: bool = False, recover_contained:
             outcome = ("failed", "runner did not claim in time") if row["state"] == "starting" else ("lost", None)
             connection.execute(
                 "UPDATE dispatches SET state = ?, reason = CASE WHEN state = 'running' AND json_extract(launch, '$.remote') IS NOT NULL "
-                "THEN 'the host runner ended; legion collect ' || id ELSE COALESCE(?, reason) END, ended_at = ?, "
+                "THEN ? || id ELSE COALESCE(?, reason) END, ended_at = ?, "
                 "launch = CASE WHEN state = 'starting' THEN json_remove(launch, '$.remote') ELSE launch END "
                 "WHERE id = ? AND state = ? AND runner_pid IS ? AND runner_started IS ?",
-                (*outcome, now, row["id"], row["state"], row["runner_pid"], row["runner_started"]),
+                (outcome[0], f"the host runner ended; {COLLECT_COMMAND} ", outcome[1], now, row["id"], row["state"], row["runner_pid"], row["runner_started"]),
             )
     if recover_contained:
         _recover_containers(home, dispatch_id)
@@ -677,7 +678,7 @@ def close_dispatch(home: Path, id: str) -> str:
         if launch.get("remote"):
             alias = recorded_ssh_alias(launch)
             location = f" on worker {alias}" if alias is not None else ""
-            raise DispatchError(f"dispatch {id} still has a result to settle{location}; run legion collect {id}.")
+            raise DispatchError(f"dispatch {id} still has a result to settle{location}; run {COLLECT_COMMAND} {id}.")
         if launch.get("container_pending"):
             hint = FORGET_CONTAINER_HINT.format(id=id)
             raise DispatchError(f"dispatch {id} is waiting for Docker to confirm container removal. Retry after startup or recovery of the same engine. Otherwise, {hint}.")

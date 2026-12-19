@@ -39,16 +39,21 @@ def overseer_session(saved: str, _folder: Path, _tool: "ToolDescriptor") -> tupl
     return (saved, ["resume", saved]) if re.fullmatch(UUID, saved, re.IGNORECASE) else ("", [])
 
 
+# The Legion server's own launch pair: a launch that sets only `enabled` still needs a transport.
+LEGION_SERVER = (
+    "-c",
+    'mcp_servers.legion.command="legion"',
+    "-c",
+    'mcp_servers.legion.args=["mcp"]',
+)
+
 # A shared app server may have started under a different client. Shell settings do not reach MCP.
 LAUNCH_OVERRIDES = (
     "-c",
     "shell_environment_policy.set.LEGION_LAUNCH_ID={LEGION_LAUNCH_ID}",
     "-c",
     "shell_environment_policy.set.LEGION_HOME={LEGION_HOME}",
-    "-c",
-    'mcp_servers.legion.command="legion"',
-    "-c",
-    'mcp_servers.legion.args=["mcp"]',
+    *LEGION_SERVER,
     "-c",
     "mcp_servers.legion.env.LEGION_LAUNCH_ID={LEGION_LAUNCH_ID}",
     "-c",
@@ -132,12 +137,14 @@ def read_request() -> dict:
 
 
 def plan(request: dict) -> dict:
+    # A member never loads the Legion server.
+    without_legion = [*LEGION_SERVER, "-c", "mcp_servers.legion.enabled=false"]
     last = request["report"] + ".last.md"
     model = ["-m", request["model"]] if request["model"] else []
     if request["resume"]:
-        args = ["exec", "resume", *model, "--dangerously-bypass-approvals-and-sandbox", "-o", last, request["resume"], "-"]
+        args = [*without_legion, "exec", "resume", *model, "--dangerously-bypass-approvals-and-sandbox", "-o", last, request["resume"], "-"]
     else:
-        args = ["exec", *model, "--dangerously-bypass-approvals-and-sandbox", "-C", request["worktree"], "-o", last, "-"]
+        args = [*without_legion, "exec", *model, "--dangerously-bypass-approvals-and-sandbox", "-C", request["worktree"], "-o", last, "-"]
     return {"args": args, "stdin": "brief", "fallback": last, **({"session": request["resume"]} if request["resume"] else {})}
 
 

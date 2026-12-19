@@ -1,4 +1,5 @@
 import io
+import json
 import math
 import os
 import re
@@ -18,9 +19,15 @@ import click
 from legion.core import _home, _plugin
 from legion.core._exchange_archive import EXCHANGE_TOOLS
 from legion.core._plugin import DEFAULT_SOURCE
+from legion.mcp._bridge import (
+    MEMBER_BRIDGE_REFUSAL,
+    JsonObject,
+    assign,
+    parse_path,
+)
 
 if TYPE_CHECKING:
-    from legion.services.status._remember import MemoryScope
+    from pydantic import BaseModel
 
 
 def _show_version(context: click.Context, _parameter: click.Parameter, value: bool) -> None:
@@ -33,8 +40,18 @@ def _show_version(context: click.Context, _parameter: click.Parameter, value: bo
     context.exit()
 
 
+# A member reaches no Legion tool, so every command is refused for it except these: the turn-end
+# hook, the runner Legion starts for the member, `mcp` (it refuses with its own JSON and stdio answers)
+# and `check`, which the member skill tells a member to run for `legion check push`.
+_MEMBER_COMMANDS = {"_turn-end", "_dispatch-run", "mcp", "check"}
+
+
 # Flags before any verb (`legion --no-channel`) belong to the Python overseer launch.
 class _LegionGroup(click.Group):
+    def parse_args(self, ctx: click.Context, args: list[str]) -> list[str]:
+        ctx.meta["words"] = list(args)
+        return super().parse_args(ctx, args)
+
     def resolve_command(self, ctx: click.Context, args: list[str]) -> tuple[Optional[str], Optional[click.Command], list[str]]:
         if args and args[0].startswith("-"):
             return "", _launch_command(""), args
@@ -50,11 +67,44 @@ def main(context: click.Context, home: Optional[Path]) -> None:
     for stream in (sys.stdout, sys.stderr):
         if isinstance(stream, io.TextIOWrapper):
             stream.reconfigure(encoding="utf-8")
-    selected_home = _resolve_home(home)
+    command = context.invoked_subcommand
+    if _is_member() and command not in _MEMBER_COMMANDS:
+        _refuse_member(context)
+    # These commands select the home after Click has parsed the subcommand or its JSON flag.
+    if command in {"mcp", "status", "limits", "goals", "backlog", "update", "container", "channel", "inbox", "account"}:
+        context.obj = home
+        return
+    _select_home(context, home)
+    if command is None:
+        _report_overseer(context, Path.cwd())
+
+
+def _is_member() -> bool:
+    from legion.core._run import is_member
+
+    return is_member(os.environ)
+
+
+def _refuse_member(context: click.Context) -> None:
+    message = "Legion members cannot run legion commands"
+    if "--json" in context.meta["words"]:
+        from legion.cli._answer import exit_with_error
+
+        exit_with_error(context, message)
+    raise click.ClickException(message)
+
+
+def _select_home(context: click.Context, home: Path | None, *, as_json: bool = False) -> None:
+    try:
+        selected_home = _resolve_home(home)
+    except click.ClickException as error:
+        if not as_json:
+            raise
+        from legion.cli._answer import exit_with_error
+
+        exit_with_error(context, error.format_message())
     context.obj = selected_home if home is not None else None
     context.meta["session_home"] = selected_home
-    if context.invoked_subcommand is None:
-        _report_overseer(context, Path.cwd())
 
 
 def _resolve_home(home: Path | None) -> Path | None:
@@ -199,25 +249,35 @@ def check_push(context: click.Context, repo: Path, base: str, body: Path | None)
 @main.command("update", help="Check for updates, or update legion to the newest version of its track")
 @click.option("--check", is_flag=True, help="Check for updates without installing.")
 @click.option("--force", is_flag=True, help="Check again even if today's result is cached; requires --check.")
+@click.option("--json", "as_json", is_flag=True, help="Print the check result as JSON. Requires --check.")
 @click.option("--source", default=DEFAULT_SOURCE)
 @click.option("--ref", type=click.Choice(["release", "main"]), default="release")
 @click.option("--dry-run", is_flag=True)
 @click.option("--yes", is_flag=True, help="Confirm the update without prompting.")
 @click.pass_context
-def update(context: click.Context, check: bool, force: bool, source: str, ref: str, dry_run: bool, yes: bool) -> None:
+def update(context: click.Context, check: bool, force: bool, as_json: bool, source: str, ref: str, dry_run: bool, yes: bool) -> None:
+    if as_json and not check:
+        raise click.UsageError("--json requires --check")
     if force and not check:
         raise click.UsageError("--force requires --check")
+    _select_home(context, context.obj, as_json=as_json)
     if check:
         for flag in ("yes", "dry_run", "source", "ref"):
             if context.get_parameter_source(flag) == click.core.ParameterSource.COMMANDLINE:
                 raise click.UsageError(f"--{flag.replace('_', '-')} cannot be used with --check")
+        from legion.cli._answer import exit_with_error, print_answer
         from legion.services.installation import _update
 
-        click.echo("Checking the stable release...")
+        click.echo("Checking the stable release...", err=as_json)
         result = _update.get_update(_plugin.PLUGIN_ROOT, context.obj, force=force)
         if result is None:
+            if as_json:
+                exit_with_error(context, _update.FAILURE)
             click.echo(_update.FAILURE, err=True)
             context.exit(1)
+        if as_json:
+            print_answer({"installed": result.installed, "available": result.available, "newer": result.newer})
+            return
         if result.newer:
             click.echo("Run legion update to install the available release.")
         click.echo(f"Legion {result.installed} is installed. Stable release {result.available} is available.")
@@ -237,6 +297,7 @@ def _run_lifecycle(
     teams: bool = False,
 ) -> None:
     from legion.core._run import bound_commands
+    from legion.services.installation import _tool_install
     from legion.services.lifecycle import _lifecycle
 
     home = _home.legion_home(context.obj)
@@ -264,11 +325,24 @@ def _run_lifecycle(
                 knowledge=knowledge,
                 teams=teams,
             )
+<<<<<<< HEAD
             result = apply(changes, yes=yes, errors=errors)
             code = result.exit_code
             finish_teams_setup = teams and result.applied and (yes or any(step.needs_yes for step in changes.steps))
             finish_plain_setup = not teams and setup_without_run_folder and not dry_run and run_folder.is_dir()
             if code == 0 and (finish_teams_setup or finish_plain_setup):
+||||||| 48c6879d
+            code = apply(changes, yes=yes, errors=errors).exit_code
+            if setup_without_run_folder and not dry_run and code == 0 and run_folder.is_dir():
+=======
+            tools = _tool_install.load_tools() if intent == "install" and not dry_run else []
+            results = apply(changes, yes=yes, errors=errors)
+            code = results.exit_code
+            if tools and code == 0:
+                for line in _lifecycle.guardian_hint(tools, results.ready_targets, changes.rejected_tools):
+                    click.echo(line)
+            if setup_without_run_folder and not dry_run and code == 0 and run_folder.is_dir():
+>>>>>>> upstream/main
                 _lifecycle.first_run(home, setup_completed=True)
     except errors as error:
         message = " ".join(str(error).split())
@@ -284,12 +358,21 @@ def _run_lifecycle(
     context.exit(code)
 
 
-def _report_lines(context: click.Context, change: Callable[[], list[str]], errors: tuple[type[Exception], ...]) -> None:
+def _report_lines(context: click.Context, change: Callable[[], list[str]], errors: tuple[type[Exception], ...], *, as_json: bool = False) -> None:
     try:
         lines = change()
     except errors as error:
+        if as_json:
+            from legion.cli._answer import exit_with_error
+
+            exit_with_error(context, str(error))
         click.echo(" ".join(str(error).split()), err=True)
         context.exit(1)
+    if as_json:
+        from legion.cli._answer import print_answer
+
+        print_answer(list(lines))
+        return
     for line in lines:
         click.echo(line)
 
@@ -313,43 +396,109 @@ def uninstall(context: click.Context, purge: bool, dry_run: bool, yes: bool) -> 
     _run_lifecycle(context, "purge" if purge else "uninstall", yes, dry_run=dry_run)
 
 
-@main.command("mcp", help="Serve status, takeover, memory, limits, strategy and member dispatch tools over MCP stdio")
+_MCP_USAGE = "legion mcp [TOOL] [-p PATH VALUE]... [--input FILE|-]"
+
+
+@main.command("mcp", add_help_option=False, help="Serve Legion's MCP tools over stdio, or call one tool from the shell and print its JSON answer")
+@click.argument("tool", required=False)
+@click.option("--help", "show_help", is_flag=True, help="List the tools, or with a tool name show its description and input schema.")
+@click.option("-p", "assignments", nargs=2, multiple=True, metavar="PATH VALUE", help="Set one argument, for example -p action list. Repeat for more.")
+@click.option("--input", "input_source", metavar="FILE|-", help="Read all arguments as one JSON object from a file or standard input.")
 @click.pass_context
-def mcp_command(context: click.Context) -> None:
+def mcp_command(context: click.Context, tool: str | None, show_help: bool, assignments: tuple[tuple[str, str], ...], input_source: str | None) -> None:
+    if _is_member():
+        from legion.cli._answer import exit_with_error
+
+        if not show_help and (tool is not None or assignments or input_source is not None):
+            exit_with_error(context, MEMBER_BRIDGE_REFUSAL, code="refused")
+        raise click.ClickException(MEMBER_BRIDGE_REFUSAL)
+    import anyio
+
+    from legion.cli._answer import emit_answer, exit_with_error
+
+    calling = tool is not None and not show_help
+    _select_home(context, context.obj, as_json=calling)
     try:
-        from legion.mcp.server import main as serve
+        from legion.mcp.server import call, main as serve
     except ModuleNotFoundError as error:
         if error.name != "mcp":
             raise
-        click.echo("MCP dependencies are missing; run legion setup.", err=True)
+        message = "MCP dependencies are missing; run legion setup."
+        if calling:
+            exit_with_error(context, message)
+        click.echo(message, err=True)
         context.exit(1)
-    context.exit(serve(context.obj))
+    if show_help:
+        for line in _mcp_help(context, context.obj, tool):
+            click.echo(line)
+        return
+    if tool is None:
+        if assignments or input_source is not None:
+            exit_with_error(context, f"name a tool: {_MCP_USAGE}", code="usage")
+        context.exit(serve(context.obj))
+    if assignments and input_source is not None:
+        exit_with_error(context, "use either -p or --input, not both", code="usage")
+
+    def arguments(schema: JsonObject) -> JsonObject:
+        if input_source is not None:
+            return _read_input(input_source)
+        result: JsonObject = {}
+        for path, text in assignments:
+            assign(schema, parse_path(path), text, result)
+        return result
+
+    emit_answer(context, anyio.run(call, context.obj, tool, arguments, lambda message: click.echo(message, err=True)))
+
+
+def _read_input(source: str) -> JsonObject:
+    try:
+        data = sys.stdin.buffer.read() if source == "-" else Path(source).read_bytes()
+        text = data.decode("utf-8")
+    except OSError as error:
+        raise ValueError(f"cannot read the input: {error}") from None
+    except UnicodeDecodeError:
+        raise ValueError("the input is not JSON: it must be UTF-8") from None
+    try:
+        value = json.loads(text)
+    except ValueError as error:
+        raise ValueError(f"the input is not JSON: {error}") from None
+    if isinstance(value, dict):
+        return value
+    raise ValueError("the input must be one JSON object")
+
+
+def _mcp_help(context: click.Context, home: Path | None, tool: str | None) -> list[str]:
+    import anyio
+
+    from legion.cli._answer import exit_with_error
+    from legion.mcp.server import build
+
+    tools = {item.name: item for item in anyio.run(build(home).list_tools)}
+    if tool is None:
+        rows = [f"  {name}  {item.description.split('. ')[0].rstrip('.')}" for name, item in tools.items() if item.description]
+        return [f"Usage: {_MCP_USAGE}", "", "Without a tool, serve MCP on standard input and output. With one, print its JSON answer.", "", "Tools:", *rows]
+    if tool not in tools:
+        exit_with_error(context, f"unknown tool {tool!r}; run legion mcp --help", code="usage")
+    return [tool, "", tools[tool].description or "", "", "Input schema:", json.dumps(tools[tool].inputSchema, indent=2)]
 
 
 @main.command("status", help="Show accounts, commands, channels, Guardians and this repository")
 @click.option("--json", "as_json", is_flag=True, help="Print the typed status report as JSON.")
 @click.pass_context
 def status(context: click.Context, as_json: bool) -> None:
-    from legion.core._run import is_member
-    from legion.services.repository._lease import LeaseError
-
-    member = is_member(os.environ)
-    home = context.meta["session_home"] if member else context.obj
-    if not as_json and not member:
+    _select_home(context, context.obj, as_json=as_json)
+    home = context.obj
+    if not as_json:
         from legion.services.lifecycle._lifecycle import first_run
 
         first_run(_home.legion_home(home))
     from legion.services.status import _status
     from legion.services.status import status as status_report
 
-    try:
-        report = status_report(Path.cwd(), home)
-    except LeaseError as error:
-        raise click.ClickException(str(error)) from None
     if as_json:
-        click.echo(report.model_dump_json())
+        _report_result(context, lambda: status_report(Path.cwd(), home))
         return
-    for line in _status.status_lines(report):
+    for line in _status.status_lines(status_report(Path.cwd(), home)):
         click.echo(line)
 
 
@@ -365,19 +514,18 @@ def status(context: click.Context, as_json: bool) -> None:
 @click.option("--json", "as_json", is_flag=True, help="Print typed limits as JSON; requires explicit --id values.")
 @click.pass_context
 def limits(context: click.Context, accounts: tuple[str, ...], details: bool, as_json: bool) -> None:
-    from pydantic import TypeAdapter
-
+    from legion.cli._answer import exit_with_error, print_answer
     from legion.core._plugin import PackagedToolsError
     from legion.services.dispatch._remote_run import probe_worker_account
     from legion.services.limits.limit_probes import LimitsError
     from legion.services.limits import (
-        AccountLimits,
         bars_lines,
         configured_accounts,
         limits as limits_report,
         report_lines,
     )
 
+    _select_home(context, context.obj, as_json=as_json)
     try:
         # A bare text call lists every account; --json and the MCP tool name their accounts.
         if not accounts and not as_json:
@@ -389,24 +537,31 @@ def limits(context: click.Context, accounts: tuple[str, ...], details: bool, as_
         reports = limits_report(context.obj, accounts, progress=None if as_json else _limit_check_progress, remote_probe=probe_worker_account)
         lines = [] if as_json else report_lines(reports) if details else bars_lines(reports)
     except (LimitsError, PackagedToolsError) as error:
+        if as_json:
+            exit_with_error(context, str(error))
         click.echo(str(error), err=True)
         context.exit(1)
     if as_json:
-        click.echo(TypeAdapter(list[AccountLimits]).dump_json(reports).decode("utf-8"))
+        print_answer([report.model_dump(mode="json") for report in reports])
         return
     for line in lines:
         click.echo(line)
 
 
 def _print_strategy(read: Callable[[], Any], lines: Callable[[Any], list[str]], as_json: bool) -> None:
+    from legion.cli._answer import exit_with_error, print_answer
     from legion.services.strategy import StrategyError
 
+    context = click.get_current_context()
+    _select_home(context, context.obj, as_json=as_json)
     try:
         report = read()
     except StrategyError as error:
+        if as_json:
+            exit_with_error(context, str(error))
         raise click.ClickException(str(error)) from None
     if as_json:
-        click.echo(report.model_dump_json(by_alias=True))
+        print_answer(report.model_dump(mode="json", by_alias=True))
         return
     for line in lines(report):
         click.echo(line)
@@ -470,26 +625,10 @@ def backlog_show(item: str, as_json: bool, all_items: bool) -> None:
     _print_strategy(lambda: strategy.backlog_show(Path.cwd(), item, all_items), _view.backlog_lines, as_json)
 
 
-@main.command("activity", help="List the roadmap changes made since a tag, oldest first")
-@click.argument("since")
-@_JSON
-def activity(since: str, as_json: bool) -> None:
-    from legion.services import strategy
-    from legion.services.strategy._activity import tag_time
-
-    def lines(log: Any) -> list[str]:
-        result: list[str] = []
-        for entry in log.entries:
-            result.append(f"{entry.tag} {tag_time(entry.tag):%Y-%m-%d %H:%M:%S} {entry.by or 'outside'} {entry.what}")
-            result.extend(f"  {name}" for name in entry.files)
-        return result
-
-    _print_strategy(lambda: strategy.activity(Path.cwd(), since), lines, as_json)
-
-
 @main.group(help="Send or read Guardian messages")
-def inbox() -> None:
-    pass
+@click.pass_context
+def inbox(context: click.Context) -> None:
+    _select_home(context, context.obj)
 
 
 @inbox.command("send", help="Send a message to a Guardian")
@@ -501,7 +640,7 @@ def inbox() -> None:
 def inbox_send(context: click.Context, guardian: str | None, target: Path | None, sender: str | None, text: str) -> None:
     from legion.core._launch_record import read_guardian_launch
     from legion.services.channels import _inbox
-    from legion.services.repository import _lease
+    from legion.services.repository._repository import requesting_launch_id
 
     if (guardian is None) == (target is None):
         raise click.UsageError("specify exactly one of --guardian or --to")
@@ -523,7 +662,7 @@ def inbox_send(context: click.Context, guardian: str | None, target: Path | None
         if not exists:
             raise click.UsageError(f"unknown Guardian {guardian}")
         recipient = guardian
-    launch = read_guardian_launch(home, _lease.requesting_launch_id())
+    launch = read_guardian_launch(home, requesting_launch_id())
     origin = f"Guardian {launch.guardian}" if launch else sender or str(_home.resolve_directory(Path.cwd()))
     _inbox.send(recipient, origin, text, home)
 
@@ -542,7 +681,7 @@ def _inbox_guardian(repo: Path, home: Path) -> str | None:
 @click.pass_context
 def inbox_read(context: click.Context, repo: Optional[Path]) -> None:
     from legion.services.channels import _inbox
-    from legion.services.repository import _lease
+    from legion.services.repository._repository import RepositoryError
 
     home = _home.legion_home(context.meta["session_home"])
     if repo is not None:
@@ -553,7 +692,7 @@ def inbox_read(context: click.Context, repo: Optional[Path]) -> None:
         return
     try:
         _inbox.read_caller(home)
-    except _lease.LeaseError as error:
+    except RepositoryError as error:
         click.echo(str(error), err=True)
         context.exit(1)
 
@@ -615,6 +754,7 @@ def telegram_bridge(context: click.Context, channel: str, repo: Path, launch_id:
     context.exit(_bridge.run(channel, repo, launch_id, home=context.obj))
 
 
+<<<<<<< HEAD
 @main.group(help="Send messages through a connected Teams channel")
 def teams() -> None:
     pass
@@ -688,107 +828,31 @@ def lease() -> None:
     pass
 
 
-_repo_option = click.option("--repo", type=click.Path(path_type=Path), default=None, help="the repository (default: current folder)")
-
-
-@main.group("context", help="Rebuild this launch's context pack")
-def context_group() -> None:
+||||||| 48c6879d
+@main.group(help="Take, check or release this repository's overseer lease")
+def lease() -> None:
     pass
 
 
-@context_group.command("refresh", help="Rebuild this launch's context pack and print where to read it")
-@_repo_option
-@click.pass_context
-def context_refresh(context: click.Context, repo: Path | None) -> None:
-    from legion.core._context import deliver_pack
-    from legion.core._launch_record import PAIRING, PAIRING_KIND
-    from legion.services.installation._update import stale_skills
-    from legion.services.repository._lease import require_guardian
-
-    home = _home.legion_home(context.meta["session_home"])
-    try:
-        launch = require_guardian(repo or Path.cwd(), home)
-        click.echo(deliver_pack(home, launch, os.environ.get(PAIRING, ""), os.environ.get(PAIRING_KIND, ""), stale_skills=stale_skills(launch.lease.tool, os.environ)))
-    except Exception as error:
-        click.echo(f"context pack not built: {' '.join(str(error).split()) or type(error).__name__}", err=True)
-        context.exit(1)
-
-
-@main.command("takeover-brief", help="Read takeover context once per takeover and after context compaction, after `legion context refresh` and a full read of its pack")
-@click.option("--json", is_flag=True, required=True, expose_value=False, help="Print the typed takeover brief as JSON.")
-@_repo_option
-@click.pass_context
-def takeover_brief(context: click.Context, repo: Path | None) -> None:
-    from legion.services.status._takeover import takeover_brief as collect
-
-    _report_lease(context, lambda: collect(repo or Path.cwd(), context.meta["session_home"], progress=_limit_check_progress).model_dump_json())
+=======
+>>>>>>> upstream/main
+_repo_option = click.option("--repo", type=click.Path(path_type=Path), default=None, help="the repository (default: current folder)")
 
 
 def _limit_check_progress(account: str) -> None:
     click.echo(f"Checking limits for {account}...", err=True)
 
 
-def _activity_warning(message: str) -> None:
-    click.echo(f"warning: {' '.join(message.splitlines())}", err=True)
-
-
-@main.command(help="Save a durable owner choice or lesson for later sessions")
-@click.argument("text")
-@click.option("--scope", type=click.Choice(["repo", "global", "team", "knowledge"]), default="repo", show_default=True)
-@click.option("--override", is_flag=True, help="Save an explicit owner override in a personal layer.")
-@click.option("--json", is_flag=True, required=True, expose_value=False, help="Print the shared memory receipt as JSON.")
-@_repo_option
-@click.pass_context
-def remember(context: click.Context, text: str, scope: "MemoryScope", repo: Path | None, override: bool) -> None:
-    from legion.services.status._remember import remember as save
-
-    _report_lease(context, lambda: save(repo or Path.cwd(), context.meta["session_home"], text, scope, override=override, warn=_activity_warning).model_dump_json())
-
-
-# Prints the lease message, or its refusal on stderr with exit code 1.
-def _report_lease(context: click.Context, change: Callable[[], str]) -> None:
-    from legion.services.repository._lease import LeaseError
+def _report_result(context: click.Context, change: Callable[[], "BaseModel"]) -> None:
+    from legion.cli._answer import exit_with_error, print_answer
     from legion.services.repository._repository import RepositoryError
     from legion.services.strategy import StrategyError
 
     try:
-        click.echo(change())
-    except (LeaseError, RepositoryError, StrategyError, OSError) as error:
-        click.echo(str(error), err=True)
-        context.exit(1)
-
-
-@lease.command("take", help="Take the lease for this session, replacing the previous holder")
-@_repo_option
-@click.pass_context
-def lease_take(context: click.Context, repo: Optional[Path]) -> None:
-    from legion.services.repository import _lease
-
-    _report_lease(context, lambda: _lease.take(repo or Path.cwd(), _home.legion_home(context.meta["session_home"])))
-
-
-@lease.command("status", help="Check whether this session holds the lease")
-@_repo_option
-def lease_status(repo: Optional[Path]) -> None:
-    from legion.services.repository import _lease
-
-    try:
-        current = _lease.state(repo or Path.cwd())
-    except _lease.LeaseError as error:
-        raise click.ClickException(str(error)) from None
-    if current.state == "other" and current.lease is not None:
-        click.echo(f"lease belongs to another session: {current.lease.tool} {current.lease.account}")
-    else:
-        click.echo(current.state)
-
-
-@lease.command("release", help="Release the lease if this session holds it")
-@_repo_option
-@click.pass_context
-def lease_release(context: click.Context, repo: Optional[Path]) -> None:
-    from legion.services.repository import _lease
-
-    _report_lease(context, lambda: _lease.release(repo or Path.cwd()))
+        result = change()
+    except (RepositoryError, StrategyError, OSError) as error:
+        exit_with_error(context, str(error))
+    print_answer(result.model_dump(mode="json"))
 
 
 @main.command("dismiss", help="Release this repository from the legion: remove what setup added, then .legion/")
@@ -796,12 +860,11 @@ def lease_release(context: click.Context, repo: Optional[Path]) -> None:
 @click.pass_context
 def dismiss(context: click.Context, yes: bool) -> None:
     from legion.services.repository import _dismiss
-    from legion.services.repository._lease import LeaseError
     from legion.services.repository._repository import RepositoryError
 
     try:
         context.exit(_dismiss.dismiss(Path.cwd(), _home.legion_home(context.meta["session_home"]), yes))
-    except (RepositoryError, LeaseError, OSError, _home.LinkedGuardiansLockError) as error:
+    except (RepositoryError, OSError, _home.LinkedGuardiansLockError) as error:
         click.echo(" ".join(str(error).split()), err=True)
         context.exit(1)
 
@@ -842,11 +905,12 @@ def channel() -> None:
     pass
 
 
-def _report_channel(context: click.Context, change: Callable[[], list[str]]) -> None:
+def _report_channel(context: click.Context, change: Callable[[], list[str]], *, as_json: bool = False) -> None:
     from legion.services.channels._channel import ChannelError
     from legion.core._settings_io import SettingsError
 
-    _report_lines(context, change, (ChannelError, SettingsError, OSError, ValueError))
+    _select_home(context, context.obj, as_json=as_json)
+    _report_lines(context, change, (ChannelError, SettingsError, OSError, ValueError), as_json=as_json)
 
 
 _channel_kind_option = click.option("--kind", required=True, help="the channel kind, such as telegram")
@@ -877,16 +941,18 @@ def channel_remove(context: click.Context, channel_id: str) -> None:
 @channel.command("check", help="Show what a channel needs for each account without starting a coding client")
 @_channel_kind_option
 @_channel_accounts_option
+@click.option("--json", "as_json", is_flag=True, help="Print the report lines as JSON.")
 @click.pass_context
-def channel_check(context: click.Context, kind: str, accounts: tuple[str, ...]) -> None:
+def channel_check(context: click.Context, kind: str, accounts: tuple[str, ...], as_json: bool) -> None:
     from legion.services.channels import _channel
 
-    _report_channel(context, lambda: _channel.check(_home.legion_home(context.obj), kind, list(accounts)))
+    _report_channel(context, lambda: _channel.check(_home.legion_home(context.obj), kind, list(accounts)), as_json=as_json)
 
 
 @main.group(help="Add, sign in to, rename or remove accounts")
-def account() -> None:
-    pass
+@click.pass_context
+def account(context: click.Context) -> None:
+    _select_home(context, context.obj)
 
 
 def _report_account(context: click.Context, change: Callable[[], list[str]]) -> None:
@@ -1016,6 +1082,7 @@ def container_lock(context: click.Context, name: str, build_secret: tuple[str, .
     from legion.services.dispatch import container_environments
     from legion.services.dispatch._security import SecurityError
 
+    _select_home(context, context.obj)
     try:
         result = container_environments.lock_environment(
             _home.legion_home(context.meta["session_home"]),
@@ -1032,16 +1099,16 @@ def container_lock(context: click.Context, name: str, build_secret: tuple[str, .
 
 
 @container.command("info", help="Show a container environment. Omit NAME or use default to select Legion's own container.")
-@click.argument("name", required=False)
+@click.argument("name", required=False, default="default")
+@click.option("--json", "as_json", is_flag=True, help="Print the report lines as JSON.")
 @click.pass_context
-def container_info(context: click.Context, name: str | None) -> None:
+def container_info(context: click.Context, name: str, as_json: bool) -> None:
     from legion.core._settings_io import SettingsError
     from legion.services.dispatch.container_environments import ContainerEnvironmentError, environment_info
 
-    if name is not None:
-        _check_container_name(context, name)
+    _select_home(context, context.obj, as_json=as_json)
     home = _home.legion_home(context.meta["session_home"])
-    _report_lines(context, lambda: environment_info(home, Path.cwd(), name or "default"), (ContainerEnvironmentError, SettingsError, OSError))
+    _report_lines(context, lambda: environment_info(home, Path.cwd(), name), (ContainerEnvironmentError, SettingsError, OSError), as_json=as_json)
 
 
 def _report_worker(context: click.Context, change: Callable[[], list[str]]) -> None:
@@ -1186,61 +1253,13 @@ def wait_command(context: click.Context, dispatch_id: str, timeout: float | None
     context.exit(result.code)
 
 
-@main.command("collect", help="Settle a dispatched member's result from a Guardian session for its repository")
-@click.argument("dispatch_id")
-@click.option("--abandon", is_flag=True, help="Give up an unsettled result with the owner's approval.")
-@click.pass_context
-def collect_command(context: click.Context, dispatch_id: str, abandon: bool) -> None:
-    from legion.services.dispatch import DispatchError, collect
-    from legion.services.dispatch._exchange import CollectError
-    from legion.services.repository._lease import LeaseError
-
-    try:
-        result = collect(_home.legion_home(context.meta["session_home"]), dispatch_id, abandon=abandon, warn=_activity_warning)
-    except (DispatchError, LeaseError, OSError, ValueError) as error:
-        click.echo(" ".join(str(error).split()), err=True)
-        context.exit(error.exit_code if isinstance(error, CollectError) else 1)
-    click.echo(result)
-
-
-@main.command("dispatch-close", help="Close a finished dispatch from a Guardian session for its repository and show its account limits")
-@click.argument("dispatch_id")
-@click.pass_context
-def dispatch_close_command(context: click.Context, dispatch_id: str) -> None:
-    from legion.services.dispatch import DispatchError, close_dispatch
-    from legion.services.repository._lease import LeaseError
-
-    try:
-        result = close_dispatch(_home.legion_home(context.meta["session_home"]), dispatch_id, progress=_limit_check_progress, warn=_activity_warning)
-    except (DispatchError, LeaseError, OSError, ValueError) as error:
-        raise click.ClickException(str(error)) from error
-    click.echo(result)
-
-
-@main.command("progress", help="Read the latest output from a dispatched member")
-@click.argument("dispatch_id")
-@click.pass_context
-def progress_command(context: click.Context, dispatch_id: str) -> None:
-    from legion.services.dispatch import DispatchError, progress
-
-    try:
-        output = progress(_home.legion_home(context.meta["session_home"]), dispatch_id)
-    except (DispatchError, OSError, ValueError) as error:
-        click.echo(" ".join(str(error).split()), err=True)
-        context.exit(1)
-    click.echo(output, nl=not output.endswith("\n"))
-
-
 @main.command("forget-container", help="Clear pending cleanup for a dispatch whose Docker engine is permanently gone")
 @click.argument("dispatch_id")
 @click.option("--engine-gone", is_flag=True, required=True, expose_value=False, help="Confirm that the recorded engine and its containers are permanently gone.")
 @click.pass_context
 def forget_container_command(context: click.Context, dispatch_id: str) -> None:
-    from legion.core._run import is_member
     from legion.services.dispatch._journal import DispatchError, forget_container
 
-    if is_member(os.environ):
-        raise click.ClickException("the owner must clear pending container cleanup from a host terminal")
     try:
         click.echo(forget_container(_home.legion_home(context.meta["session_home"]), dispatch_id))
     except (DispatchError, OSError, ValueError) as error:

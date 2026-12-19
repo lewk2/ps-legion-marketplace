@@ -12,7 +12,7 @@ Start each review with the [dispatch checklist](task-loop.md#dispatch-checklist)
 
 ## Ad hoc and task reviews
 
-Send the same [prompts/review.md](prompts/review.md) brief to each reviewer, with repo rules, base, review commit and any available spec, plan and rulings. Use [dispatch attachments](task-loop.md#dispatch-attachments) for inputs the reviewer needs from `LEGION_INBOX` and mark those inputs as attached in the brief. Keep reports separate so each reviewer works independently. Use one independent verifier per report with [prompts/verify.md](prompts/verify.md). Confirm or refute each finding against file:line evidence. Record refutations and reasons in milestone history.
+Send the same [prompts/review.md](prompts/review.md) brief to each reviewer, with repo rules, base, review commit and any available spec, plan and rulings. Use [dispatch attachments](task-loop.md#dispatch-attachments) for inputs the reviewer needs from `LEGION_INBOX`, and a [host-facts dump](task-loop.md#host-facts-dump) for any host record the review checks. Mark those inputs as attached in the brief. Keep reports separate so each reviewer works independently. Use one independent verifier per report with [prompts/verify.md](prompts/verify.md). Confirm or refute each finding against file:line evidence. Record refutations and reasons in milestone history.
 
 Keep review volume low, in this order: batched reviews at stop points first (one review over a group's combined diff); a second round only if the first finds many issues; never re-review an approved diff. Verify a member's claim about existing tests on the base commit, not on the member's branch.
 

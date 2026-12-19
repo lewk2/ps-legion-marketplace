@@ -51,6 +51,8 @@ def main(args: list[str]) -> int:
     elif verb == "update-shell":
         if sys.platform == "win32":
             Path(os.environ["LEGION_TEST_USER_PATH_FILE"]).write_text(os.environ["UV_TOOL_BIN_DIR"], encoding="utf-8")
+        else:
+            state_file.with_suffix(".path").write_text(os.environ["PATH"], encoding="utf-8")
     else:
         raise ValueError(f"unexpected uv arguments: {args}")
     return 0

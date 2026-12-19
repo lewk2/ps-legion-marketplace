@@ -95,7 +95,7 @@ def _result(row: _journal.Row, now: float) -> WaitResult:
     if row["checkout"]:
         lines.append(f"checkout: {row['checkout']}")
     if launch.get("remote") == "cleanup" and state in _journal.TERMINAL:
-        lines.append(f"cleanup: run legion collect {id} to finish.")
+        lines.append(f"cleanup: run {_journal.COLLECT_COMMAND} {id} to finish.")
     return WaitResult(EXIT_CODES.get(state, PENDING_EXIT), lines)
 
 

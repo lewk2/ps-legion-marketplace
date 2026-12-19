@@ -168,8 +168,6 @@
         "hint": "Codex: approve the legion hooks once with /hooks in a Codex session.",
         "rulesFile": "AGENTS.md",
         "importPrefix": "@",
-        "threadEnv": "CODEX_THREAD_ID",
-        "threadMeta": "threadId",
         "threadEvidence": [
           "hook_event_name",
           "SessionStart",
@@ -177,8 +175,7 @@
         ],
         "turnEnd": [
           "hook_event_name",
-          "Stop",
-          "session_id"
+          "Stop"
         ]
       },
       "installHint": "irm https://chatgpt.com/codex/install.ps1 | iex"

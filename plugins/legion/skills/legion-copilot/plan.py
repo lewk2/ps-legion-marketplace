@@ -107,7 +107,7 @@ def plan(request: dict) -> dict:
         session_arg = f"--session-id={session}"
     model = ["--model", request["model"]] if request["model"] else []
     words = f"Read and follow the task in {request['brief']}. If a read is refused, name the refused path in the report at {request['report']}."
-    args = [session_arg, *model, "-p", words, "-s", "--allow-all-tools", "--deny-tool=shell(git push)", f"--add-dir={request['run']}"]
+    args = [session_arg, *model, "-p", words, "-s", "--allow-all-tools", "--deny-tool=shell(git push)", f"--add-dir={request['run']}", "--disable-mcp-server", "legion"]
     return {"args": args, "stdin": "none", "fallback": request["report"] + ".stdout.md", "session": session}
 
 

@@ -30,9 +30,7 @@
     "hint": "Set up the Sample Studio startup hook.",
     "rulesFile": "STUDIO.md",
     "importPrefix": "!include ",
-    "threadEnv": "SAMPLE_ROOM",
-    "threadMeta": "roomKey",
-    "turnEnd": ["hook_event_name", "workspaceOpened", "room"]
+    "turnEnd": ["hook_event_name", "workspaceOpened"]
   },
   "install": {
     "check": ["sample-cli", "--version"],

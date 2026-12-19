@@ -259,7 +259,7 @@ def test_validate_names_a_row_whose_guardian_profile_is_missing(tmp_path: Path, 
     assert output.out.splitlines() == ["keeper/profile.md is missing", "channel 'main': Guardian 'keeper' does not exist"]
 
     assert run(["--home", str(home), "status", "--json"]) == 0
-    status = json.loads(capsys.readouterr().out)
+    status = json.loads(capsys.readouterr().out)["data"]
     assert [(channel["id"], channel["guardian"]) for channel in status["channels"]] == [("main", "keeper")]
 
 

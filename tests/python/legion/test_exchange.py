@@ -16,7 +16,7 @@ from typing import IO
 import psutil
 import pytest
 from dispatch_fakes import reserve
-from lease_fakes import authorize
+from launch_fakes import authorize
 from test_target_git import commit_result, git, stage
 from test_target_git import worktree as worktree_fixture
 
@@ -79,7 +79,7 @@ def test_collect_removes_a_local_run_with_read_only_hardlinks(tmp_path: Path, mo
         original.chmod(stat.S_IREAD)
         report.chmod(stat.S_IREAD)
         result.chmod(stat.S_IREAD)
-        assert collect(tmp_path, id) == f"collected: dispatch {id}"
+        assert collect(tmp_path, id).message == f"collected: dispatch {id}"
         assert (output / "report.md").read_bytes() == content
         assert not run.exists()
         if outside:
@@ -164,7 +164,7 @@ def test_publish_file_creates_once_and_refuses_other_bytes(tmp_path: Path) -> No
     after = destination.stat()
     assert (after.st_ino, after.st_mtime_ns) == (before.st_ino, before.st_mtime_ns)
     source.write_bytes(b"other")
-    with pytest.raises(_journal.DispatchError, match=f"already exists with other content; move it aside, then legion collect {id}"):
+    with pytest.raises(_journal.DispatchError, match=f"already exists with other content; move it aside, then legion mcp dispatch -p action collect -p id {id}"):
         _exchange.publish_file(source, destination, root=tmp_path, id=id)
     assert destination.read_bytes() == b"report"
 

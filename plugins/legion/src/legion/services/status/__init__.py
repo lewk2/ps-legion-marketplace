@@ -12,7 +12,6 @@ from pydantic import (
 
 from legion.services.channels import _teams
 from legion.services.dispatch import DispatchError, read_dispatches, read_recent_dispatches
-from legion.services.repository import _lease
 from legion.services.repository._repository import (
     PROJECT_FILE,
     RepositoryError,
@@ -22,7 +21,12 @@ from legion.services.repository._repository import (
     repository_mode,
 )
 from legion.services.installation import _knowledge_hub, _uv_tool
-from legion.services.strategy import StrategySummary, summary
+from legion.services.strategy import (
+    StrategyError,
+    StrategySummary,
+    newest_tag,
+    summary,
+)
 from legion.services.lifecycle import _targets
 from legion.core._plugin import DEFAULT_SOURCE, PackagedToolsError
 from legion.services.lifecycle._catalog import load_catalog
@@ -122,7 +126,7 @@ class RepositoryStatus(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     mode: RepositoryMode = "none"
-    lease: Optional[_lease.State] = None
+    newest_tag: Optional[str] = None
     handoff: Optional[bool] = None
     guardian: Optional[str] = None
 
@@ -181,7 +185,17 @@ def repository_status(repo: Path) -> RepositoryStatus:
     mode = repository_mode(repo)
     if mode == "none":
         return RepositoryStatus()
-    return RepositoryStatus(mode=mode, lease=_lease.state(repo).state)
+    return RepositoryStatus(mode=mode)
+
+
+def _newest_tag(repo: Path, warnings: list[str]) -> Optional[str]:
+    try:
+        return newest_tag(repo)
+    except (OSError, StrategyError) as error:
+        warnings.append(str(error))
+    except UnicodeDecodeError:
+        warnings.append("The newest tag is unavailable: the .git marker file is not readable text.")
+    return None
 
 
 def channel_token_warnings(home: Path, settings: PersonalisationSettings | None) -> list[str]:
@@ -362,8 +376,26 @@ def status(repo: Path, home: Optional[Path] = None) -> StatusReport:
         except (OSError, RepositoryError) as error:
             warnings.append(str(error))
         own = handoff_path(repo, guardian) if guardian is not None else None
+<<<<<<< HEAD
         repository = repository.model_copy(update={"guardian": guardian, "handoff": own is not None and owner_path_safe(own, repo) and own.is_file()})
     guardian_status, active_channels = _guardian_status(home, guardians)
+||||||| 48c6879d
+        repository = repository.model_copy(update={"guardian": guardian, "handoff": own is not None and owner_path_safe(own, repo) and own.is_file()})
+    awake = {guardian: (key, launch_id) for guardian, key, launch_id in awake_launches(home)} if guardians else {}
+    guardian_status = []
+    for guardian in guardians:
+        key, launch_id = awake.get(guardian, ("", ""))
+        receipt = read_registered_guardian_launch(home, launch_id, guardian, key) if launch_id else None
+        guardian_status.append(GuardianStatus(id=guardian, awake_in=str(receipt.repo) if receipt else None, channel=receipt.channel if receipt else None))
+=======
+        repository = repository.model_copy(update={"newest_tag": _newest_tag(repo, warnings), "guardian": guardian, "handoff": own is not None and owner_path_safe(own, repo) and own.is_file()})
+    awake = {guardian: (key, launch_id) for guardian, key, launch_id in awake_launches(home)} if guardians else {}
+    guardian_status = []
+    for guardian in guardians:
+        key, launch_id = awake.get(guardian, ("", ""))
+        receipt = read_registered_guardian_launch(home, launch_id, guardian, key) if launch_id else None
+        guardian_status.append(GuardianStatus(id=guardian, awake_in=str(receipt.repo) if receipt else None, channel=receipt.channel if receipt else None))
+>>>>>>> upstream/main
     dispatch_repo = repo
     if shutil.which("git") is not None:
         with suppress(OSError, RepositoryError):

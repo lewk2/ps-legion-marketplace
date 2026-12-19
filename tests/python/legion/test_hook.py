@@ -7,9 +7,11 @@ import sys
 from pathlib import Path
 
 import pytest
-from lease_fakes import register_launch
+from cli_runner import run
+from launch_fakes import register_launch
 
 from legion.core._home import REQUIRED_FILES
+from legion.core._launch_record import launch_path, publish_launch, read_thread
 from legion.hook import _hook
 from legion.core import _knowledge_index, _plugin
 from legion.hook._hook import (
@@ -51,13 +53,6 @@ def run_hook(*args: str, stdin: str = "", cwd: Path, **environment: str) -> subp
     return subprocess.run([sys.executable, "-I", "-S", str(HOOK), *args], input=stdin, capture_output=True, text=True, cwd=cwd, env=env, check=False)
 
 
-def pack_lines(home: Path, launch_id: str, text: str) -> list[str]:
-    # A matching Guardian receipt gets the pack pointer; the Guardian and channel lines are in the pack.
-    pack = home / ".legion/run" / f"{launch_id}.context" / "pack.md"
-    assert text.startswith(f"legion: read {pack} now, in full.")
-    return pack.read_text(encoding="utf-8").splitlines()
-
-
 def stdin(text: str) -> io.TextIOWrapper:
     return io.TextIOWrapper(io.BytesIO(text.encode()), encoding="utf-8")
 
@@ -93,58 +88,40 @@ def test_subfolder_finds_the_repo_root(repo: Path) -> None:
     assert mode_text(deep, {}) == UNBOUND
 
 
-def test_a_matching_receipt_gets_its_own_pack_without_a_thread(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_matching_receipt_gets_context_instructions_without_a_thread(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     home = tmp_path / "home"
     first = register_launch(home, "codex", "codex-a", repo=repo)
-    peer = register_launch(home, "codex", "codex-a", repo=repo)
     env = {"LEGION_HOME": str(home), "LEGION_LAUNCH_ID": first}
-    pack = home / ".legion/run" / f"{first}.context" / "pack.md"
-    pointer = f"legion: read {pack} now, in full. It replaces any earlier Legion context. If you were about to end your turn, end it again after reading."
     foreign = tmp_path / "other"
     scaffold(foreign)
+    git = shutil.which("git")
+    assert git is not None
+    subprocess.run([git, "init", "--quiet", str(repo)], check=True)
+    monkeypatch.chdir(repo)
+    for key, value in env.items():
+        monkeypatch.setenv(key, value)
 
-    monkeypatch.setenv("LEGION_HOME", str(home))
-    monkeypatch.setenv("LEGION_LAUNCH_ID", first)
-    monkeypatch.setattr(sys, "stdin", stdin(json.dumps({"cwd": str(repo), "session_id": "fixture-thread"})))
+    instructions = mode_text(repo, env)
+    assert "context tool or `legion mcp context`" in instructions
+    assert "Follow next through every page" in instructions
+    assert not read_thread(home, first)
+    assert run(["mcp", "context"]) == 0
+    text = json.loads(capsys.readouterr().out)["data"]
+    assert f"Handoff: {repo / '.legion/state/handoff/fixture-guardian.md'}" in text
+    assert MILESTONE not in text
+
+    event = {"cwd": str(repo), "session_id": "fixture-thread", "hook_event_name": "SessionStart"}
+    monkeypatch.setattr(sys, "stdin", stdin(json.dumps(event)))
     assert _hook.main(["--format", "context-json"]) == 0
-    assert json.loads(capsys.readouterr().out)["additionalContext"] == pointer
-    pack_text = pack.read_text(encoding="utf-8")
-    assert f"Handoff: {repo / '.legion/state/handoff/fixture-guardian.md'}" in pack_text
-    assert MILESTONE not in pack_text
-    assert mode_text(repo, env, {"session_id": "another-thread"}) == pointer
-    assert mode_text(repo, env) == pointer
-    state = pack.with_name("state.json")
-    saved = state.read_bytes()
-    assert json.loads(saved)["read_at"] > 0
+    assert json.loads(capsys.readouterr().out)["additionalContext"] == instructions
+    assert read_thread(home, first) == "fixture-thread"
+    assert mode_text(repo, env, {**event, "session_id": "another-thread"}) == instructions
+    assert read_thread(home, first) == "fixture-thread"
     assert mode_text(repo, env | {"LEGION_ROLE": "member", "LEGION_TASK": "brief.md"}) == MEMBER
-    assert mode_text(repo, env | {"LEGION_TASK": "brief.md"}).startswith(ORCHESTRATED)
+    assert "context tool" not in mode_text(repo, env | {"LEGION_TASK": "brief.md"})
     assert mode_text(foreign, env).endswith(NO_GUARDIAN)
-    (pack.parents[1] / f"{first}.launch").unlink()
+    launch_path(home, first).unlink()
     assert mode_text(repo, env).endswith(NO_GUARDIAN)
-    assert state.read_bytes() == saved
-    assert not (pack.parents[1] / f"{peer}.context").exists()
-
-
-def test_context_write_failure_keeps_session_start_guidance(repo: Path, tmp_path: Path) -> None:
-    home = tmp_path / "home"
-    launch = register_launch(home, repo=repo)
-    context = home / ".legion/run" / f"{launch}.context"
-    context.touch()
-    env = {"LEGION_HOME": str(home), "LEGION_LAUNCH_ID": launch}
-    assert mode_text(repo, env).startswith(ORCHESTRATED)
-    context.unlink()
-    assert mode_text(repo, env).startswith(f"legion: read {context / 'pack.md'}")
-
-
-def test_context_build_failure_keeps_guidance(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    home = tmp_path / "home"
-    launch = register_launch(home, tool="claude", repo=repo)
-    monkeypatch.setattr(_plugin, "PLUGIN_ROOT", tmp_path)
-    text = mode_text(repo, {"LEGION_HOME": str(home), "LEGION_LAUNCH_ID": launch})
-    assert text.startswith(ORCHESTRATED)
-    assert "You are Guardian fixture-guardian" in text
-    assert "update Legion and restart the session" in text
-    assert not (home / ".legion/run" / f"{launch}.context").exists()
 
 
 @pytest.mark.integration
@@ -157,7 +134,7 @@ def test_hook_uses_the_admitted_guardian_after_the_assignment_changes(repo: Path
     result = run_hook(cwd=deep, LEGION_HOME=str(home), LEGION_LAUNCH_ID=launch_id)
     assert result.returncode == 0
     profile = home / ".legion" / "guardians" / "admitted" / "profile.md"
-    lines = pack_lines(home, launch_id, result.stdout)
+    lines = result.stdout.splitlines()
     assert f"You are Guardian admitted; profile: {profile}" in lines
     assert "Console only: no channel connected." in lines
 
@@ -181,7 +158,7 @@ def test_two_guardians_on_one_account_each_see_their_own_channel(repo: Path, tmp
     for root, launch_id, expected in ((repo, first, "first-chat"), (other, second, "second-chat")):
         result = run_hook(cwd=root, LEGION_HOME=str(home), LEGION_LAUNCH_ID=launch_id)
         assert result.returncode == 0
-        lines = pack_lines(home, launch_id, result.stdout)
+        lines = result.stdout.splitlines()
         assert [line for line in lines if line.startswith("Connected channel:")] == [f"Connected channel: {expected}."]
 
 
@@ -191,7 +168,7 @@ def test_no_channel_shows_console_only_without_a_warning(repo: Path, tmp_path: P
     launch_id = channel_receipt(home, repo, "fixture", "")
     result = run_hook(cwd=repo, LEGION_HOME=str(home), LEGION_LAUNCH_ID=launch_id)
     assert result.returncode == 0
-    lines = pack_lines(home, launch_id, result.stdout)
+    lines = result.stdout.splitlines()
     assert f"You are Guardian fixture; profile: {home / '.legion/guardians/fixture/profile.md'}" in lines
     assert "Console only: no channel connected." in lines
     assert result.stderr == ""
@@ -294,8 +271,8 @@ def test_hook_imports_no_process_code(repo: Path) -> None:
 import sys
 from pathlib import Path
 from legion.hook._hook import mode_text
-assert mode_text(Path(sys.argv[1]), {"LEGION_HOME": sys.argv[2], "LEGION_LAUNCH_ID": sys.argv[3]}).startswith("legion: read ")
-banned = {"legion.core._process", "legion.services.repository._lease", "psutil", "pydantic", "click", "filelock", "mcp", "urllib.request", "http.client", "ssl", "httpx", "truststore"}
+assert mode_text(Path(sys.argv[1]), {"LEGION_HOME": sys.argv[2], "LEGION_LAUNCH_ID": sys.argv[3]}).find("context tool or `legion mcp context`") >= 0
+banned = {"legion.core._process", "legion.services.repository._repository", "psutil", "pydantic", "click", "filelock", "mcp", "urllib.request", "http.client", "ssl", "httpx", "truststore"}
 assert not banned.intersection(sys.modules), banned.intersection(sys.modules)
 """
     result = subprocess.run([sys.executable, "-c", script, str(repo), str(home), launch_id], capture_output=True, text=True, check=False)
@@ -531,7 +508,7 @@ def test_over_the_cap_reads_no_article_indexes(repo: Path, tmp_path: Path, monke
     assert "more in" in mode_text(repo, {"LEGION_HOME": str(home)})
 
 
-def test_pack_pointer_preserves_non_ascii_home_on_cp1252(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_context_instructions_preserve_non_ascii_home_on_cp1252(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     home = tmp_path / "home 日本"
     launch = register_launch(home, "codex", "codex-a", repo=repo)
     monkeypatch.setenv("LEGION_HOME", str(home))
@@ -543,8 +520,9 @@ def test_pack_pointer_preserves_non_ascii_home_on_cp1252(repo: Path, tmp_path: P
     monkeypatch.setattr(sys, "stdout", out)
     assert _hook.main(["--format", "text"]) == 0
     out.flush()
-    pack = home / ".legion/run" / f"{launch}.context" / "pack.md"
-    assert raw.getvalue().decode("utf-8").startswith(f"legion: read {pack} now, in full.")
+    text = raw.getvalue().decode("utf-8")
+    assert str(home / ".legion/guardians/fixture-guardian/profile.md") in text
+    assert "context tool or `legion mcp context`" in text
 
 
 def test_home_lookup_failure_keeps_mode_guidance(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -560,14 +538,13 @@ def test_home_lookup_failure_keeps_mode_guidance(repo: Path, monkeypatch: pytest
 def test_pairing_session_names_the_channel_and_other_launches_never_see_legion_pairing(repo: Path, tmp_path: Path) -> None:
     home = tmp_path / "home"
     launch_id = register_launch(home, repo=repo, guardian="admitted")
+    peer = register_launch(home, repo=repo, guardian="peer")
+    publish_launch(launch_path(home, launch_id), "claude", "owner", guardian="admitted", repo=repo, channel="", pairing=("telegram", "bot"))
     env = {"LEGION_HOME": str(home), "LEGION_LAUNCH_ID": launch_id}
     expected = "Pairing channel bot. Use legion-telegram to finish pairing."
-    assert expected in pack_lines(home, launch_id, run_hook(cwd=repo, **env, LEGION_PAIRING="bot", LEGION_PAIRING_KIND="telegram").stdout)
-    assert "Pairing channel" not in "\n".join(pack_lines(home, launch_id, run_hook(cwd=repo, **env).stdout))
-    assert "Pairing channel" not in "\n".join(pack_lines(home, launch_id, run_hook(cwd=repo, **env, LEGION_PAIRING="bot", LEGION_PAIRING_KIND="fixture-unknown").stdout))
-    assert "Pairing channel" not in "\n".join(pack_lines(home, launch_id, run_hook(cwd=repo, **env, LEGION_PAIRING="bot\ninvalid", LEGION_PAIRING_KIND="telegram").stdout))
-    assert "Pairing channel" not in "\n".join(pack_lines(home, launch_id, run_hook(cwd=repo, **env, LEGION_PAIRING="bot", LEGION_PAIRING_KIND="fixture\ninvalid").stdout))
-    assert "Pairing channel" not in run_hook(cwd=repo, LEGION_HOME=str(home), LEGION_PAIRING="bot", LEGION_PAIRING_KIND="telegram").stdout
+    assert expected in run_hook(cwd=repo, **env).stdout.splitlines()
+    assert expected in run_hook(cwd=repo, **env, LEGION_PAIRING="unrelated", LEGION_PAIRING_KIND="fixture-unknown").stdout.splitlines()
+    assert "Pairing channel" not in run_hook(cwd=repo, LEGION_HOME=str(home), LEGION_LAUNCH_ID=peer, LEGION_PAIRING="bot", LEGION_PAIRING_KIND="telegram").stdout
 
 
 def test_pairing_notice_follows_the_channel_tool_reference(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -578,9 +555,10 @@ def test_pairing_notice_follows_the_channel_tool_reference(repo: Path, tmp_path:
     (refs / "claude.md").replace(refs / "codex.md")
     monkeypatch.setattr(_plugin, "PLUGIN_ROOT", plugin)
     home = tmp_path / "home"
-    env = {"LEGION_HOME": str(home), "LEGION_PAIRING": "bot", "LEGION_PAIRING_KIND": "telegram"}
+    env = {"LEGION_HOME": str(home)}
     codex = register_launch(home, "codex", repo=repo)
     claude = register_launch(home, "claude", repo=repo)
-    # The copied plugin cannot build a pack, so the session-start guidance carries the channel line.
+    for tool, launch_id in (("codex", codex), ("claude", claude)):
+        publish_launch(launch_path(home, launch_id), tool, "owner", guardian="fixture-guardian", repo=repo, channel="", pairing=("telegram", "bot"))
     assert "Pairing channel bot. Use legion-telegram to finish pairing." in mode_text(repo, env | {"LEGION_LAUNCH_ID": codex}).splitlines()
     assert "Console only: no channel connected." in mode_text(repo, env | {"LEGION_LAUNCH_ID": claude}).splitlines()

@@ -2,7 +2,7 @@ You run the Judgment stage of the milestone finalisation of {MILESTONE} on the f
 
 Before deciding, use the shared milestone record supplied with the brief. For each owner correction, trace the original incident to the actual shipped rule or behavior with file:line evidence. Include the trace in the report so the overseer can record it. Report any missing incident or shipped evidence as a finding.
 
-For each milestone scope change, trace the owner's decision to the recorded scope and shipped result. For retained cuts, check the backlog item or its history receipt for the originating milestone and cut reason. Report any unapproved intake during Rethink or Simplify and any missing cut receipt.
+For each milestone scope change, trace the owner's decision to the recorded scope and shipped result. For retained cuts, check the backlog item or its history receipt supplied with the brief for the originating milestone and cut reason. Report any unapproved intake during Rethink or Simplify and any missing cut receipt.
 
 Check the integrated result against the repository's current approved design.
 

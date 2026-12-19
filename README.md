@@ -97,7 +97,7 @@ The installer shows its plan and asks before it changes anything. Then:
 1. Open your AI tool and say "Add a Codex agent called `codex-a`" (or a Claude or Copilot one). It shows you how to log in once.
 2. Open a terminal in your repository and run `legion`. The first time, you pick or create a Guardian. Then say what you want done.
 
-From then on, `legion` is all you need. In a new repository it starts the overseer and sets the repository up with you; in one you already work on, it picks up exactly where you left off. When you want a different Guardian or another subscription to lead, `legion pick` lets you choose again.
+From then on, `legion` is all you need. In a new repository it starts the overseer and sets the repository up with you; in one you already work on, it picks up exactly where you left off. When you want another subscription to lead, `legion pick` lets you choose again. Several Guardians can oversee the same repository at the same time.
 
 Add more subscriptions the same way whenever you like. `legion status` shows what is set up, and `legion update` keeps Legion current. [Commands, update and uninstall](docs/reference.md)
 

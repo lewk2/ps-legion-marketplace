@@ -16,7 +16,7 @@ from unittest.mock import ANY, MagicMock
 import pytest
 
 from cli_runner import run
-from lease_fakes import register_launch, write_lease
+from launch_fakes import register_launch
 from legion.services.channels import _inbox
 from legion.services.foundry import _az
 from legion.services.foundry._az import AzAccessToken
@@ -189,7 +189,7 @@ def test_read_orders_moves_and_prunes(inbox_home: Path, repo: Path, monkeypatch:
     assert capsys.readouterr().out == "inbox: empty\n"
 
 
-def test_read_uses_callers_guardian_without_lease(inbox_home: Path, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_read_uses_callers_guardian(inbox_home: Path, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     own_new = fill_inbox(inbox_home, "caller", "for a")
     peer_new = fill_inbox(inbox_home, RECIPIENT, "for b")
     monkeypatch.setenv("LEGION_LAUNCH_ID", register_launch(inbox_home.parent, repo=repo, guardian="caller"))
@@ -224,7 +224,8 @@ def test_read_without_receipt_needs_repo(inbox_home: Path, repo: Path, monkeypat
         monkeypatch.setenv("LEGION_ROLE", "member")
     monkeypatch.chdir(repo)
     assert run(["inbox", "read"]) == 1
-    assert "inbox read needs a Guardian session." in capsys.readouterr().err
+    expected = "Legion members cannot run legion commands" if situation == "member" else "inbox read needs a Guardian session."
+    assert expected in capsys.readouterr().err
     assert all(len(list(new.glob("*.json"))) == 1 for new in inboxes)
     assert all(stale.exists() for stale in stale_files)
 
@@ -315,8 +316,7 @@ def test_send_uses_one_session_home(inbox_home: Path, repo: Path, fake_wrapper: 
 
 
 def test_message_waits_for_sleeping_recipient(inbox_home: Path, repo: Path, fake_wrapper: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    sleeping = register_launch(inbox_home.parent, "codex", "codex-a", repo=repo)
-    write_lease(repo, account="codex-a", launchId=sleeping, session="old-thread")
+    register_launch(inbox_home.parent, "codex", "codex-a", repo=repo)
     assert run(["inbox", "send", "--to", str(repo), "--text", "hello"]) == 0
     output = capsys.readouterr()
     assert output.err == ""
@@ -327,7 +327,6 @@ def test_message_waits_for_sleeping_recipient(inbox_home: Path, repo: Path, fake
 def test_message_waits_when_live_launch_has_no_thread_evidence(inbox_home: Path, repo: Path, fake_wrapper: Path, capsys: pytest.CaptureFixture[str]) -> None:
     home = inbox_home.parent
     live = register_launch(home, "codex", "codex-a", repo=repo)
-    write_lease(repo, account="codex-a", launchId=live, session="lease-thread")
     with registered(home, account=("codex", "codex-a"), launch_id=live, guardian=RECIPIENT, repo=repo_key(repo)):
         assert run(["inbox", "send", "--to", str(repo), "--text", "hello"]) == 0
     output = capsys.readouterr()
@@ -611,7 +610,7 @@ def test_emoji_and_cyrillic_survive_a_narrow_default_encoding(inbox_home: Path, 
     assert [lines[0], lines[2], lines[3]] == ["from: repo-a", "text:", f"    {text}"]
 
 
-# The lease account codex-a as a Foundry account whose Azure login has expired; returns the token check timeouts.
+# The account codex-a as a Foundry account whose Azure login has expired; returns the token check timeouts.
 def expired_foundry_account(home: Path, monkeypatch: pytest.MonkeyPatch) -> list[Optional[float]]:
     foundry = {"kind": "foundry", "endpoint": "https://example.test", "default": "m", "deployments": [{"name": "m"}]}
     codex = {"id": "codex-a", "tool": "codex", "configDir": str(home / CODEX_HOME), "provider": foundry}

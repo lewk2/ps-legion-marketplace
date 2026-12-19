@@ -173,14 +173,6 @@
           "minLength": 1,
           "type": "string"
         },
-        "threadEnv": {
-          "pattern": "^[A-Z_][A-Z0-9_]*$",
-          "type": "string"
-        },
-        "threadMeta": {
-          "minLength": 1,
-          "type": "string"
-        },
         "threadEvidence": {
           "description": "Launch thread for resume and inbox nudges (event field, matching value, and ID field).",
           "items": {
@@ -192,12 +184,12 @@
           "type": "array"
         },
         "turnEnd": {
-          "description": "Event field, matching value, and optional conversation field.",
+          "description": "Event field and matching value.",
           "items": {
             "minLength": 1,
             "type": "string"
           },
-          "maxItems": 3,
+          "maxItems": 2,
           "minItems": 2,
           "type": "array"
         }

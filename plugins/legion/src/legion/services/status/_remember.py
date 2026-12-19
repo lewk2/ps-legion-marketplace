@@ -1,8 +1,7 @@
-import os
 import re
 import stat
 from collections.abc import Callable
-from contextlib import nullcontext, suppress
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from pathlib import Path
@@ -12,7 +11,6 @@ from filelock import FileLock, Timeout
 from pydantic import BaseModel
 
 from legion.core._atomic_write import atomic_write_bytes
-from legion.core._context import ContextFiles, ContextState, overseer_pack
 from legion.core._home import (
     is_under,
     legion_home,
@@ -24,22 +22,15 @@ from legion.core._home import (
     settings_path,
 )
 from legion.core._knowledge_index import knowledge_hub
-from legion.core._launch_record import (
-    PAIRING,
-    PAIRING_KIND,
-    GuardianLaunch,
-    read_guardian_launch,
-)
-from legion.core._pack import KNOWLEDGE_CANDIDATES, memory_fingerprints
+from legion.core._launch_record import read_guardian_launch
+from legion.core._pack import KNOWLEDGE_CANDIDATES
 from legion.core._text import (
     OVERRIDES_HEADING,
     markdown_headings,
     outside_fences,
 )
 from legion.services.repository import _guard
-from legion.services.repository._lease import require_guardian
-from legion.services.installation._update import stale_skills
-from legion.services.repository._repository import RepositoryError, repository_mode
+from legion.services.repository._repository import RepositoryError, repository_mode, require_guardian
 from legion.services.status._takeover import WORKFLOW, overseer_repository
 from legion.services.strategy import _activity
 
@@ -130,33 +121,6 @@ def _read_destination(path: Path, root: Path, *, may_create: bool) -> bytes | No
         raise RepositoryError(f"{path} is missing. Restore the file and retry.") from None
 
 
-def _refresh_context(home: Path, receipt: GuardianLaunch, scope: MemoryScope, original: bytes, saved: bytes) -> None:
-    if scope == "knowledge":
-        return
-
-    pairing, kind = os.environ.get(PAIRING, ""), os.environ.get(PAIRING_KIND, "")
-    # A pack refresh is secondary to saving the owner's line.
-    with suppress(OSError, RuntimeError, ValueError):
-        files = ContextFiles(home, receipt)
-        prior = files.read_state()
-        pack = overseer_pack(home, receipt, pairing, kind, stale_skills=stale_skills(receipt.lease.tool, os.environ))
-        files.write_pack(pack)
-        if prior is None:
-            return
-        before = memory_fingerprints(scope, original)
-        after = memory_fingerprints(scope, saved)
-        owner = prior.owner.copy()
-        # Use only the save's bytes and preserve any changes that were already pending.
-        for key in before.keys() | after.keys():
-            if prior.owner.get(key) != before.get(key):
-                continue
-            if key in after:
-                owner[key] = after[key]
-            else:
-                owner.pop(key, None)
-        files.write_state(ContextState(prior.read_at, owner))
-
-
 def remember(folder: Path, home: Path | None, text: str, scope: MemoryScope, *, override: bool = False, warn: Callable[[str], None] | None = None) -> MemoryReceipt:
     repo = overseer_repository(folder, "save shared memory")
     home = resolve_directory(legion_home(home))
@@ -171,7 +135,7 @@ def remember(folder: Path, home: Path | None, text: str, scope: MemoryScope, *, 
     heading = OVERRIDES_HEADING if override else destination.heading
 
     def authorized() -> bool:
-        return read_guardian_launch(home, receipt.lease.launch_id) == receipt
+        return read_guardian_launch(home, receipt.launch_id) == receipt
 
     try:
         if lock is not None and not owner_path_safe(lock, root):
@@ -195,7 +159,6 @@ def remember(folder: Path, home: Path | None, text: str, scope: MemoryScope, *, 
             encoding = "utf-8-sig" if original and original.startswith(b"\xef\xbb\xbf") else "utf-8"
             saved = updated.encode(encoding)
             atomic_write_bytes(path, saved, verify=unchanged)
-            _refresh_context(home, receipt, scope, original or b"", saved)
             warning = _activity.note(repo, home, guard, f"notes: saved to {scope}", receipt.guardian)
             if warning and warn is not None:
                 warn(warning)

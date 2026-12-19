@@ -21,6 +21,8 @@ from strategy_fixtures import (
     write_tasks,
 )
 
+from legion.services import strategy
+
 
 @pytest.fixture
 def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
@@ -40,13 +42,27 @@ def tree(root: Path) -> dict[str, bytes]:
     return {str(path): path.read_bytes() for path in root.rglob("*") if path.is_file()}
 
 
+def test_strategy_json_answers_preserve_each_payload(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    seed(repo)
+    cases = [
+        (["goals", "list"], strategy.goals_list(repo)),
+        (["goals", "show", GOAL], strategy.goals_show(repo, GOAL)),
+        (["backlog", "list"], strategy.backlog_list(repo)),
+        (["backlog", "show", ITEM_ONE], strategy.backlog_show(repo, ITEM_ONE)),
+    ]
+    for words, report in cases:
+        code, out, err = command(capsys, *words, "--json")
+        assert (code, err) == (0, "")
+        assert json.loads(out) == {"ok": True, "data": report.model_dump(mode="json", by_alias=True), "warnings": [], "error": None}
+
+
 def test_list_and_show_keep_ids_order_and_depth(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
     state = seed(repo)
     write_json(state / "goals" / GOAL / "milestones" / DOCS / "milestone.json", item(DOCS, "Publish guide", "active", goalId=GOAL, stage="Tasks"))
     before = tree(repo)
     code, out, _ = command(capsys, "goals", "list", "--json")
     assert code == 0
-    listed = json.loads(out)
+    listed = json.loads(out)["data"]
     assert listed["goalOrder"] == [GOAL]
     assert [goal["id"] for goal in listed["goals"]] == [GOAL, SIDE]
     docs = listed["goals"][0]
@@ -89,7 +105,7 @@ def test_list_and_show_keep_ids_order_and_depth(repo: Path, capsys: pytest.Captu
     assert command(capsys, "goals", "list") == (0, out, "")
 
     code, out, _ = command(capsys, "goals", "show", "build", "--json")
-    shown = json.loads(out)
+    shown = json.loads(out)["data"]
     assert shown["goal"]["id"] == GOAL
     assert shown["goal"]["milestones"][0]["stage"] == "Tasks"
     queues = {m["title"]: m["queue"] for m in shown["goal"]["milestones"]}
@@ -114,14 +130,14 @@ def test_list_and_show_keep_ids_order_and_depth(repo: Path, capsys: pytest.Captu
     ]
 
     code, out, _ = command(capsys, "backlog", "list", "--json")
-    backlog = json.loads(out)
+    backlog = json.loads(out)["data"]
     assert backlog["order"] == [ITEM_TWO]
     assert [entry["id"] for entry in backlog["items"]] == [ITEM_TWO, ITEM_ONE]
     assert backlog["counts"] == {"backlog": 2}
     code, out, _ = command(capsys, "backlog", "list")
     assert out.splitlines() == ["backlog", "2026-11-02 Dark mode (owner)", "not ordered", "2026-11-02 Slugify registry (Build docs)"]
     code, out, _ = command(capsys, "backlog", "show", ITEM_ONE, "--json")
-    assert [entry["id"] for entry in json.loads(out)["items"]] == [ITEM_ONE]
+    assert [entry["id"] for entry in json.loads(out)["data"]["items"]] == [ITEM_ONE]
     assert tree(repo) == before
 
 
@@ -241,8 +257,8 @@ def test_empty_and_damaged_state_reports_problems(repo: Path, capsys: pytest.Cap
     for words, key in ((["goals", "list"], "goals"), (["backlog", "list"], "items")):
         code, out, _ = command(capsys, *words, "--json")
         assert code == 0
-        assert json.loads(out)[key] == []
-        assert json.loads(out)["problems"] == []
+        assert json.loads(out)["data"][key] == []
+        assert json.loads(out)["data"]["problems"] == []
     assert command(capsys, "goals", "list")[1] == "goals\n"
     assert tree(repo) == before
     assert not (repo / ".legion/state/goals").exists()
@@ -255,7 +271,7 @@ def test_empty_and_damaged_state_reports_problems(repo: Path, capsys: pytest.Cap
     write_json(state / "backlog" / f"{ITEM_ONE}.json", item(ITEM_ONE, "Waits", "open", origin="o", reason="r", extra=1))
     code, out, _ = command(capsys, "goals", "list", "--json")
     assert code == 0
-    listed = json.loads(out)
+    listed = json.loads(out)["data"]
     assert [m["id"] for m in listed["goals"][0]["milestones"]] == [DOCS]
     assert len(listed["problems"]) >= 3
     assert any(POLISH in problem for problem in listed["problems"])
@@ -264,8 +280,8 @@ def test_empty_and_damaged_state_reports_problems(repo: Path, capsys: pytest.Cap
     assert out.splitlines()[-1].startswith("problems: ")
     assert "▶ Build docs" in out
     code, out, _ = command(capsys, "backlog", "list", "--json")
-    assert [entry["id"] for entry in json.loads(out)["items"]] == [ITEM_TWO]
-    assert any(ITEM_ONE in problem for problem in json.loads(out)["problems"])
+    assert [entry["id"] for entry in json.loads(out)["data"]["items"]] == [ITEM_TWO]
+    assert any(ITEM_ONE in problem for problem in json.loads(out)["data"]["problems"])
 
 
 def test_closed_show_and_ambiguous_title(repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -274,11 +290,11 @@ def test_closed_show_and_ambiguous_title(repo: Path, capsys: pytest.CaptureFixtu
     code, out, err = command(capsys, "backlog", "show", ITEM_THREE)
     assert (code, err.strip()) == (1, f"Error: item {ITEM_THREE} not found; try --all")
     code, out, _ = command(capsys, "backlog", "show", ITEM_THREE, "--all", "--json")
-    shown = json.loads(out)
+    shown = json.loads(out)["data"]
     assert shown["items"] == []
     assert shown["closed"] == [{"id": ITEM_THREE, "kind": "backlog", "title": "Old | idea", "date": "2026-11-04", "outcome": "removed", "why": "not needed"}]
     code, out, _ = command(capsys, "backlog", "list", "--all", "--json")
-    listed = json.loads(out)
+    listed = json.loads(out)["data"]
     assert [entry["id"] for entry in listed["items"]] == [ITEM_TWO, ITEM_ONE]
     assert [entry["id"] for entry in listed["closed"]] == [ITEM_THREE]
     assert any("backlog-2026.md" in problem for problem in listed["problems"])
@@ -286,7 +302,7 @@ def test_closed_show_and_ambiguous_title(repo: Path, capsys: pytest.CaptureFixtu
     assert "closed" in out
     assert "Shipped goal" in out
     code, out, _ = command(capsys, "goals", "show", CLOSED_GOAL, "--all", "--json")
-    shown = json.loads(out)
+    shown = json.loads(out)["data"]
     assert shown["goal"] is None
     assert shown["closed"]["title"] == "Shipped goal"
     code, _, err = command(capsys, "goals", "show", CLOSED_GOAL)
@@ -297,5 +313,5 @@ def test_closed_show_and_ambiguous_title(repo: Path, capsys: pytest.CaptureFixtu
     code, _, err = command(capsys, "goals", "show", "d")
     assert (code, err.strip()) == (1, "Error: title matches several goals; use an id")
     code, out, _ = command(capsys, "goals", "show", "SIDE", "--json")
-    assert json.loads(out)["goal"]["id"] == SIDE
-    assert json.loads(out)["goal"]["milestones"][0]["id"] == OTHER
+    assert json.loads(out)["data"]["goal"]["id"] == SIDE
+    assert json.loads(out)["data"]["goal"]["milestones"][0]["id"] == OTHER

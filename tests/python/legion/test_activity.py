@@ -3,7 +3,6 @@ import os
 import time
 from collections.abc import Iterator
 from contextlib import contextmanager
-from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -11,7 +10,7 @@ import pytest
 import test_dispatch
 from app_fakes import make_link
 from click.testing import CliRunner
-from lease_fakes import authorize
+from launch_fakes import authorize
 from strategy_fixtures import (
     DOCS,
     GOAL,
@@ -215,12 +214,11 @@ def test_issue_tag_rises_when_clock_goes_back(monkeypatch: pytest.MonkeyPatch) -
     assert activity.issue_tag(TAG) == LATER
 
 
-def test_tag_is_base36_microseconds_and_decodes(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_tag_is_base36_microseconds(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(time, "time_ns", lambda: 1797499800000000123)
     tag = activity.issue_tag("")
     assert len(tag) == 10
     assert int(tag, 36) == 1797499800000000
-    assert activity.tag_time(tag).astimezone(UTC) == datetime.fromtimestamp(1797499800, UTC)
 
 
 def test_missing_log_bootstraps_log_started(local: Path) -> None:
@@ -698,18 +696,20 @@ def test_read_during_pending_returns_no_tags_and_message(local: Path, monkeypatc
     result = CliRunner().invoke(main, ["goals", "list"])
     assert result.exit_code == 0
     assert result.output.endswith(f"{report.interrupted}\n")
-    assert json.loads(CliRunner().invoke(main, ["backlog", "list", "--json"]).output)["tags"] == {}
+    assert json.loads(CliRunner().invoke(main, ["backlog", "list", "--json"]).stdout)["data"]["tags"] == {}
 
 
-def test_member_read_writes_nothing(local: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("marker", [("LEGION_ROLE", "member"), ("LEGION_TASK", "task.md")])
+def test_member_read_writes_nothing(local: Path, monkeypatch: pytest.MonkeyPatch, marker: tuple[str, str]) -> None:
     seed(local)
-    monkeypatch.setenv("LEGION_ROLE", "member")
-    report = goals_list(local)
-    assert (report.tags, report.interrupted, len(report.goals)) == ({}, None, 2)
+    monkeypatch.setenv(*marker)
+    for read in (lambda: goals_list(local), lambda: goals_show(local, "build"), lambda: backlog_list(local), lambda: backlog_show(local, ITEM_ONE)):
+        with pytest.raises(StrategyError, match="Legion members cannot read strategy items"):
+            read()
     assert not (local / HEAD).exists()
     assert not (local / LOG).exists()
     # The same read as an overseer starts the record.
-    monkeypatch.delenv("LEGION_ROLE")
+    monkeypatch.delenv(marker[0])
     assert goals_list(local).tags
     assert (local / HEAD).exists()
     assert (local / LOG).exists()
@@ -760,18 +760,69 @@ def test_activity_older_than_log_says_read_fresh(local: Path, since: str) -> Non
         read_log(local, "Not-a-tag")
 
 
-def test_activity_cli_prints_tag_time_author_and_files(local: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_activity_page_uses_log_snapshot(local: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    scan(local)
+    for _ in range(24):
+        assert add_note(local) is None
+    original = entries(local)[1:]
+    since = original[0]["tag"]
+    monkeypatch.chdir(local)
+    home = local.parent
+    runner = CliRunner()
+    command = ["--home", str(home), "mcp", "activity", "-p", "max_tokens", "1000"]
+    words = [*command, "-p", "since", since]
+    result = runner.invoke(main, words)
+    assert result.exit_code == 0, result.output
+    first = json.loads(result.stdout)["data"]
+    tag = first["tag"]
+    assert first["page"] == 1
+    assert first["pages"] > 1
+    assert tag != since
+    assert tag in first["next"]
+
+    assert add_note(local) is None
+    assert len(entries(local)[1:]) == len(original) + 1
+    continuation = ["-p", "tag", tag, "-p", "page"]
+    parts = [first["text"]]
+    for number in range(2, first["pages"] + 1):
+        result = runner.invoke(main, [*words, *continuation, str(number)])
+        assert result.exit_code == 0, result.output
+        page = json.loads(result.stdout)["data"]
+        assert (page["page"], page["tag"]) == (number, tag)
+        assert bool(page["next"]) == (number < first["pages"])
+        parts.append(page["text"])
+    assert "".join(parts) == json.dumps({"entries": original, "interrupted": None}, ensure_ascii=False, indent=2)
+
+
+def test_activity_bridge_returns_entries_and_errors(local: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     (local / STATE / "a.md").write_bytes(b"a")
     scan(local)
     tag = entries(local)[0]["tag"]
     monkeypatch.chdir(local)
-    result = CliRunner().invoke(main, ["activity", tag])
-    assert (result.exit_code, result.output) == (0, f"{tag} {activity.tag_time(tag):%Y-%m-%d %H:%M:%S} outside log started\n  a.md\n")
-    assert json.loads(CliRunner().invoke(main, ["activity", tag, "--json"]).output) == {"entries": entries(local), "interrupted": None}
+    words = ["--home", str(local.parent), "mcp", "activity", "-p", "since"]
+    result = CliRunner().invoke(main, [*words, tag])
+    assert result.exit_code == 0
+    assert json.loads(result.stdout) == {"ok": True, "data": {"entries": entries(local), "interrupted": None}, "warnings": [], "error": None}
+    assert result.stderr == ""
+    result = CliRunner().invoke(main, [*words, "zzzzzzzzzz"])
+    assert result.exit_code == 0
+    assert json.loads(result.stdout)["data"] == {"entries": [], "interrupted": None}
     pend(local)
-    result = CliRunner().invoke(main, ["activity", tag])
-    assert result.output.endswith("then run legion repair\n")
-    assert CliRunner().invoke(main, ["activity", "none"]).exit_code == 1
+    result = CliRunner().invoke(main, [*words, tag])
+    assert result.exit_code == 0
+    assert json.loads(result.stdout)["data"]["interrupted"].endswith("then run legion repair")
+    result = CliRunner().invoke(main, [*words, "0000000001"])
+    assert result.exit_code == 1
+    assert result.stderr == ""
+    assert json.loads(result.stdout) == {
+        "ok": False,
+        "data": None,
+        "warnings": [],
+        "error": {"code": "failed", "message": "read fresh: 0000000001 is no longer in the activity log"},
+    }
+    removed = CliRunner().invoke(main, ["activity", tag])
+    assert removed.exit_code == 2
+    assert "No such command 'activity'" in removed.stderr
 
 
 @pytest.mark.integration
@@ -807,10 +858,13 @@ def test_activity_tool_returns_the_log_through_mcp(tmp_path: Path, monkeypatch: 
     tag = entries(repo)[0]["tag"]
     failed, value = call(repo, "activity", {"since": tag})
     assert not failed
-    assert value == {"entries": entries(repo), "interrupted": None}
+    assert value == {"result": {"entries": entries(repo), "interrupted": None}}
     failed, message = call(repo, "activity", {"since": "none"})
     assert failed
     assert "read fresh: none is no longer in the activity log" in message
+    failed, message = call(repo, "activity", {"since": "--unknown"})
+    assert failed
+    assert "since must be a tag or none" in message
 
 
 @pytest.fixture
@@ -822,10 +876,13 @@ def busy(local: Path) -> Iterator[Path]:
 
 def test_busy_guard_gives_a_plain_cli_error_for_reads(busy: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(busy)
-    for words in (["goals", "list"], ["backlog", "show", ITEM_ONE], ["activity", TAG]):
+    for words in (["goals", "list"], ["backlog", "show", ITEM_ONE]):
         result = CliRunner().invoke(main, words)
         assert (result.exit_code, result.output) == (1, "Error: strategy is busy; try again\n")
         assert isinstance(result.exception, SystemExit)
+    result = CliRunner().invoke(main, ["--home", str(busy.parent), "mcp", "activity", "-p", "since", TAG])
+    assert result.exit_code == 1
+    assert json.loads(result.stdout)["error"] == {"code": "failed", "message": "strategy is busy; try again"}
 
 
 def test_ordinary_git_repository_never_waits_for_the_guard(busy: Path) -> None:
@@ -941,7 +998,7 @@ def test_empty_folders_keep_their_missing_record_diagnostics(local: Path) -> Non
     tracked = goals_list(local)
     assert tracked.interrupted is None
     assert "goals/20261101-100900-e001/goal.json: the file is missing" in tracked.problems
-    # The same folders read straight from disk, as members and unorchestrated folders do.
+    # The same folders read straight from disk in an unorchestrated repository.
     assert tracked.problems == _read.goals_list(local).problems
 
 

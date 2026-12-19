@@ -231,10 +231,9 @@ def test_exact_native_version_is_cached_until_binary_changes(tmp_path: Path, mon
     monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path / "real-login"))
     calls = []
 
-    def run(command: str, args: list[str], timeout: float, env: dict[str, str], cwd: Path, *, stdout_limit: int) -> RunResult:
+    def run(command: str, args: list[str], _timeout: float, env: dict[str, str], cwd: Path, *, stdout_limit: int) -> RunResult:
         assert Path(command) == program
         assert args == (["--no-auto-update", "--version"] if tool == "copilot" else ["--version"])
-        assert 0 < timeout <= 10
         assert 0 < stdout_limit <= 512
         config_vars = {"codex": "CODEX_HOME", "claude": "CLAUDE_CONFIG_DIR", "copilot": "COPILOT_HOME"}
         assert {key: env[key] for key in config_vars.values() if key in env} == {config_vars[tool]: str(cwd)}
@@ -254,6 +253,18 @@ def test_exact_native_version_is_cached_until_binary_changes(tmp_path: Path, mon
         stream.write(b"updated")
     assert _tool_version.host_tool_version(tool) == version
     assert len(calls) == 2
+
+
+def test_host_version_allows_slow_first_start(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    program = tmp_path / "copilot"
+    program.touch()
+
+    def run(_program: str, _arguments: list[str], timeout: float, *_context: object, **_options: object) -> RunResult:
+        assert timeout == 60
+        return RunResult(exit_code=0, output="GitHub Copilot CLI 1.0.129.\n", error="", timed_out=False)
+
+    monkeypatch.setattr(_tool_version, "run_command", run)
+    assert _tool_version.host_tool_version("copilot", program) == "1.0.129"
 
 
 def test_unchanged_shim_reads_the_new_backing_version(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

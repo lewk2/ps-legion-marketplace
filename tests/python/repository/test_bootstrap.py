@@ -586,9 +586,11 @@ class Shell:
         (self.home / "checkout/plugins/legion/pyproject.toml").write_text("[project]\n", encoding="utf-8")
         uv = (
             '#!/bin/sh\n[ "$1" != --version ] || exit 0\n'
+            '[ "$1" != python ] || [ -z "${LEGION_BOOTSTRAP_PATH+x}" ] || exit 1\n'
             '[ "$1:$2" != python:find ] || exit "${FAKE_UV_PYTHON:-0}"\n: > "$FAKE_UV_LOG"\n'
             'for word in "$@"; do echo "$word" >> "$FAKE_UV_LOG"; done\n'
-            'echo "env=$UV_PROJECT_ENVIRONMENT" >> "$FAKE_UV_LOG"\necho "uv=$(command -v uv)" >> "$FAKE_UV_LOG"\nexit "${FAKE_UV_EXIT:-0}"\n'
+            'echo "env=$UV_PROJECT_ENVIRONMENT" >> "$FAKE_UV_LOG"\necho "uv=$(command -v uv)" >> "$FAKE_UV_LOG"\n'
+            'echo "bootstrap_path=${LEGION_BOOTSTRAP_PATH-unset}" >> "$FAKE_UV_LOG"\nexit "${FAKE_UV_EXIT:-0}"\n'
         )
         self.write_tool(self.bin / "uv", uv)
         self.write_tool(self.bin / "id", '#!/bin/sh\nprintf "%s\\n" "${FAKE_WORKER_UID:-1000}"\n')
@@ -717,6 +719,7 @@ def test_posix_worker_identity_and_handoff(shell: Shell, intent: str, contents: 
     assert not Path(custom).exists()
     assert shell.curl_urls()[-1] == f"{REPO_URL}/main.tar.gz"
     assert shell.uv_log()[5:13] == ["legion", "--home", str(shell.home), "_worker-apply", "claude", "codex", "--ref", "main"]
+    assert "bootstrap_path=unset" in shell.uv_log()
 
 
 @pytest.mark.parametrize("prerequisite", ["no-node", "old-node", "no-npm", "bad-prefix", "ready"])
@@ -840,6 +843,7 @@ def test_shell_bootstrap_with_uv_present(shell: Shell) -> None:
     shell.run("--yes", "--uninstall", "--purge")
     logged = shell.uv_log()
     assert re.search(r"\|uninstall\|--purge\|--yes\|env=", "|".join(logged)), "Purge uses the uninstall verb"
+    assert "bootstrap_path=unset" in logged
     project_env = next(line for line in logged if line.startswith("env="))[4:]
     assert under(project_env, shell.temp), f"Purge runs outside .legion: {project_env}"
     assert not under(project_env, shell.home / ".legion"), f"Purge runs outside .legion: {project_env}"
@@ -852,6 +856,7 @@ def test_shell_bootstrap_with_uv_present(shell: Shell) -> None:
 @POSIX_ONLY
 def test_shell_bootstrap_downloads_the_archive(shell: Shell) -> None:
     # Piped from curl (no file on disk): the stable archive is downloaded and used.
+    shell.extra["LEGION_BOOTSTRAP_PATH"] = "/stale/path"
     code, text = shell.run("--yes", piped=True)
     assert code == 0, f"Shell remote run: {text}"
     assert "Preparing legion (first run can take a minute)..." in text, "The shell announces preparation"
@@ -866,9 +871,10 @@ def test_shell_bootstrap_downloads_the_archive(shell: Shell) -> None:
     assert words[2].endswith("/source/plugins/legion"), f"uv runs the downloaded project: {words}"
     assert under(words[2], shell.temp), f"uv runs the downloaded project: {words}"
     expected = ["run", "--project", words[2], "--frozen", "--quiet", "legion", "--home", str(shell.home), "update", "--ref", "main", "--dry-run", "--yes"]
-    assert words[:-2] == expected, "uv gets the complete dry-run command"
+    assert words[:-3] == expected, "uv gets the complete dry-run command"
     temporary = Path(words[2]).parents[2]
-    assert words[-2] == f"env={temporary}/env", "uv uses a disposable project environment"
+    assert words[-3] == f"env={temporary}/env", "uv uses a disposable project environment"
+    assert words[-1] == f"bootstrap_path={shell.path}"
     assert shell.left_in_temp() == 0, "Temporary files are removed"
     assert not (shell.home / ".legion").exists(), "The dry run leaves the Legion home absent"
 
@@ -915,6 +921,7 @@ def test_shell_bootstrap_obtains_uv_first(shell: Shell) -> None:
     assert f"{uv_url}.sha256" in urls, "The uv checksum is downloaded"
     assert not [url for url in urls if "api.github.com" in url.lower()], "The GitHub API is not needed"
     assert shell.installed_uv.exists(), "The verified uv is published to the default uv folder"
+    assert f"bootstrap_path={shell.path}" in shell.uv_log()
     assert "install" in shell.uv_log(), "Then legion install runs"
 
     code, text = shell.run("--uninstall", "--purge", "--yes")

@@ -7,7 +7,7 @@ description: Use when Claude Code is the member's assigned tool, the overseer di
 
 ## Identity and hard rules
 
-If the hook declares member mode, `LEGION_ROLE=member` is set, or `LEGION_TASK` is set, use only the [member contract](../legion-member/SKILL.md) and the staged brief. Stop on an incomplete contract. Claude members have no MCP servers. Use supplied strategy evidence and report what is missing. End this skill's flow here.
+If the hook declares member mode, `LEGION_ROLE=member` is set, or `LEGION_TASK` is set, use only the [member contract](../legion-member/SKILL.md) and the staged brief. Stop on an incomplete contract. Claude members have no MCP servers. End this skill's flow here.
 
 ## Owner operations
 

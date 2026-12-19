@@ -20,8 +20,14 @@ from legion.services.installation._update import compare_versions
 _NUMBER = r"(?:0|[1-9][0-9]*)"
 _VERSION = rf"{_NUMBER}\.{_NUMBER}\.{_NUMBER}(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?"
 _LIMIT = 512
+# A CLI can unpack itself into the empty profile on first start.
+_VERSION_TIMEOUT_SECONDS = 60
 _NATIVE_HEADERS = (b"MZ", b"\x7fELF", b"\xfe\xed\xfa\xcf", b"\xcf\xfa\xed\xfe", b"\xca\xfe\xba\xbe", b"\xca\xfe\xba\xbf")
 _CACHE: dict[tuple[str, Path], tuple[os.stat_result, str]] = {}
+
+
+class VersionProbeTimeoutError(SecurityError):
+    pass
 
 
 def _identity(program: Path) -> os.stat_result | None:
@@ -88,7 +94,9 @@ def host_tool_version(tool: str, program: Path | None = None) -> str | None:
             scratch = Path(folder)
             environment.update(dict.fromkeys(("HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME"), folder))
             environment = tool_environment(environment, descriptor, probe=scratch) | {descriptor.config_env: folder}
-            result = run_command(str(executable), [*prefix, *descriptor.version_check_args, "--version"], 5, environment, scratch, stdout_limit=_LIMIT)
+            result = run_command(str(executable), [*prefix, *descriptor.version_check_args, "--version"], _VERSION_TIMEOUT_SECONDS, environment, scratch, stdout_limit=_LIMIT)
+        if result.timed_out:
+            raise VersionProbeTimeoutError(refusal)
         if (version := reported_version(descriptor, result)) is None:
             raise SecurityError(refusal)
         if identity is not None:
@@ -98,7 +106,9 @@ def host_tool_version(tool: str, program: Path | None = None) -> str | None:
                 raise SecurityError(refusal)
             _CACHE[key] = identity, version
         return version
-    except (OSError, ValueError, CommandTimeoutError):
+    except CommandTimeoutError:
+        raise VersionProbeTimeoutError(refusal) from None
+    except (OSError, ValueError):
         raise SecurityError(refusal) from None
 
 

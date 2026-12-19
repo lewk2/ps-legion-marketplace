@@ -5,7 +5,6 @@ from pathlib import Path
 from filelock import FileLock, Timeout
 
 from legion.core._home import resolve_directory
-from legion.core._lease_record import lease_path
 
 
 class GuardBusyError(TimeoutError):
@@ -28,18 +27,22 @@ def linked_worktree(repo: Path) -> bool:
     return target is not None and (target / "commondir").exists()
 
 
-@contextmanager
-def guard(repo: Path, *, timeout: float = 5) -> Iterator[Path]:
+def guard_path(repo: Path) -> Path:
     # Git keeps the guard available while dismiss removes .legion, including in a linked worktree.
     git_dir = _gitdir_target(repo) or repo / ".git"
-    guard_path = (git_dir if git_dir.is_dir() else lease_path(repo).parent) / "overseer.lock.takeover"
-    lock = FileLock(guard_path, timeout=timeout)
+    return (git_dir if git_dir.is_dir() else repo / ".legion" / "temp") / "overseer.lock.takeover"
+
+
+@contextmanager
+def guard(repo: Path, *, timeout: float = 5) -> Iterator[Path]:
+    path = guard_path(repo)
+    lock = FileLock(path, timeout=timeout)
     try:
-        guard_path.parent.mkdir(parents=True, exist_ok=True)
+        path.parent.mkdir(parents=True, exist_ok=True)
         lock.acquire()
     except Timeout:
         raise GuardBusyError("repository is busy in another session; try again") from None
     try:
-        yield guard_path
+        yield path
     finally:
         lock.release()

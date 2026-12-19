@@ -20,6 +20,7 @@ import pytest
 from app_fakes import make_link
 from cli_runner import run
 from conftest import REPO
+from launch_fakes import ACCOUNT_RUNNER
 from launcher_fakes import LIMITS_FAKE_CLI, write_executable
 
 from legion.core._home import (
@@ -149,7 +150,17 @@ def test_limits_rejects_duplicate_configured_ids_without_probes(bench: Bench, in
         if interface == "json":
             words.append("--json")
         assert run(["--home", str(bench.home), "limits", *words]) == 1
-        assert "duplicate account id 'claude-a'" in capsys.readouterr().err
+        result = capsys.readouterr()
+        if interface == "json":
+            assert json.loads(result.out) == {
+                "ok": False,
+                "data": None,
+                "warnings": [],
+                "error": {"code": "failed", "message": "duplicate account id 'claude-a' in legion settings"},
+            }
+            assert result.err == ""
+        else:
+            assert "duplicate account id 'claude-a'" in result.err
     assert not list(bench.logs.iterdir())
 
 
@@ -181,22 +192,11 @@ def test_automated_cli_rejects_missing_or_invalid_selection_before_probes(bench:
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(("environment", "value"), [("LEGION_ROLE", "member"), ("LEGION_TASK", "task.md")])
-def test_bare_text_cli_lists_every_account_in_any_role(bench: Bench, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], environment: str, value: str) -> None:
-    write_settings(bench.home, ACCOUNTS)
-    monkeypatch.setenv(environment, value)
-    assert run(["--home", str(bench.home), "limits"]) == 0
-    output = capsys.readouterr().out
-    assert any(line.startswith("🟠 a ") for line in output.splitlines())
-    assert any(line.startswith("⚫ a ") for line in output.splitlines())
-
-
-@pytest.mark.integration
 def test_cli_limits_json_repeatable_id(bench: Bench, capsys: pytest.CaptureFixture[str]) -> None:
     write_settings(bench.home, ACCOUNTS)
     expected = limits(bench.home, ["copilot-a", "claude-a"])
     assert run(["--home", str(bench.home), "limits", "--id", "copilot-a", "--id", "claude-a", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out) == [item.model_dump(mode="json") for item in expected]
+    assert json.loads(capsys.readouterr().out) == {"ok": True, "data": [item.model_dump(mode="json") for item in expected], "warnings": [], "error": None}
     assert [len(bench.calls(name)) for name in ("claude", "codex", "copilot", "az")] == [0, 0, 2, 0]
 
 
@@ -204,9 +204,19 @@ def test_cli_limits_json_repeatable_id(bench: Bench, capsys: pytest.CaptureFixtu
 def test_cli_repeated_account_gets_one_check(bench: Bench, capsys: pytest.CaptureFixture[str]) -> None:
     write_settings(bench.home, ACCOUNTS)
     assert run(["--home", str(bench.home), "limits", "--id", "codex-a", "--id", "codex-a", "--json"]) == 0
-    first, second = json.loads(capsys.readouterr().out)
+    first, second = json.loads(capsys.readouterr().out)["data"]
     assert first == second
     assert len(bench.calls("codex")) == 1
+
+
+def test_cli_limits_json_wraps_account_snapshots(bench: Bench, capsys: pytest.CaptureFixture[str]) -> None:
+    report = AccountLimits(account="codex-a", tool="codex", running=2, state="unknown", rows=[LimitRow()], reason="not signed in")
+    bench.monkeypatch.setattr(limit_service, "limits", lambda *_args, **_kwargs: [report])
+
+    assert run(["--home", str(bench.home), "limits", "--id", "codex-a", "--json"]) == 0
+    output = capsys.readouterr()
+    assert json.loads(output.out) == {"ok": True, "data": [report.model_dump(mode="json")], "warnings": [], "error": None}
+    assert output.err == ""
 
 
 def test_cli_limits_help_describes_metadata_read(capsys: pytest.CaptureFixture[str]) -> None:
@@ -534,7 +544,7 @@ def copilot_replies(quotas: list[dict[str, object]], **snapshots: object) -> dic
 def explicit_limits(bench: Bench, capsys: pytest.CaptureFixture[str], account: str) -> dict[str, Any]:
     assert run(["--home", str(bench.home), "limits", "--id", account, "--json"]) == 0
     output = capsys.readouterr()
-    [result] = json.loads(output.out)
+    [result] = json.loads(output.out)["data"]
     assert "member@example.test" not in output.out + output.err
     assert "sample-user" not in output.out + output.err
     assert "private diagnostic" not in output.out + output.err
@@ -682,7 +692,7 @@ def test_successful_limits_rows_keep_private_diagnostics_out_of_output(bench: Be
     json_output = capsys.readouterr()
     for diagnostic in private:
         assert diagnostic not in text_output.out + text_output.err + json_output.out + json_output.err
-    [result] = json.loads(json_output.out)
+    [result] = json.loads(json_output.out)["data"]
     assert result["state"] == "current"
     assert [row["left"] for row in result["rows"]] == ["80%"] * (4 if tool == "codex" else 1) + ["unknown"]
 
@@ -995,7 +1005,7 @@ def test_failed_limits_check_is_unknown_without_private_diagnostics(bench: Bench
     assert run([*args, "--json"]) == 0
     output = capsys.readouterr().out
     assert "private diagnostic" not in output
-    [result] = json.loads(output)
+    [result] = json.loads(output)["data"]
     assert result["reason"] == "unreadable reply"
     assert (result["state"], result["observed_at"], result["rows"][0]["left"]) == ("unknown", None, "unknown")
     assert not (bench.home / ".legion/temp/limits").exists()
@@ -1088,9 +1098,9 @@ def test_limits_counts_members_on_one_account_under_two_awake_guardians(tmp_path
                 marker = repo / "member-ready"
                 ready.append(marker)
                 member = f"from pathlib import Path\nimport time\nPath({str(marker)!r}).touch()\nwhile not Path({str(release)!r}).exists(): time.sleep(0.05)"
-                member_command = [sys.executable, "-m", "legion.cli", "--home", str(home), "run", "--account", "copilot-a", "--", "-c", member]
+                member_command = [sys.executable, "-c", ACCOUNT_RUNNER, str(home), "copilot-a", "-c", member]
                 tool = f"import os, subprocess, sys; sys.exit(subprocess.call({member_command!r}, env=os.environ | {{'LEGION_ROLE': 'member'}}))"
-                launch = _overseer.Launch(account="copilot-a", home=str(home), arguments=["-c", tool], guardian=guardian, assign=True)
+                launch = _overseer.Launch(account="copilot-a", home=str(home), arguments=["-c", tool], guardian=guardian, selection="explicit")
                 payload = base64.urlsafe_b64encode(launch.model_dump_json().encode()).decode()
                 wrapper = children.enter_context(
                     subprocess.Popen(
@@ -1113,7 +1123,7 @@ def test_limits_counts_members_on_one_account_under_two_awake_guardians(tmp_path
             assert run(["--home", str(home), "limits"]) == 0
             assert next(line for line in capsys.readouterr().out.splitlines() if line.startswith("⚫ a ")).endswith("▶2")
             assert run(["--home", str(home), "limits", "--id", "copilot-a", "--json"]) == 0
-            assert json.loads(capsys.readouterr().out)[0]["running"] == 2
+            assert json.loads(capsys.readouterr().out)["data"][0]["running"] == 2
         finally:
             release.touch()
             for wrapper in wrappers:
@@ -1140,7 +1150,7 @@ def test_account_rename_keeps_no_reading_to_move(bench: Bench, capsys: pytest.Ca
 def member_run(bench: Bench, tool: str, *arguments: str) -> subprocess.CompletedProcess[str]:
     bench.monkeypatch.setenv("LEGION_ROLE", "member")
     return subprocess.run(
-        [sys.executable, "-m", "legion.cli", "--home", str(bench.home), "run", "--account", f"{tool}-a", "--", *arguments],
+        [sys.executable, "-c", ACCOUNT_RUNNER, str(bench.home), f"{tool}-a", *arguments],
         cwd=bench.home,
         input="work\n",
         capture_output=True,
@@ -1295,7 +1305,7 @@ def test_codex_pool_json_and_text(bench: Bench, capsys: pytest.CaptureFixture[st
     codex_pool_reply(bench)
     command = ["--home", str(bench.home), "limits"]
     assert run([*command, "--id", "codex-mate", "--id", "codex-a", "--json"]) == 0
-    reports = json.loads(capsys.readouterr().out)
+    reports = json.loads(capsys.readouterr().out)["data"]
     assert [row["account"] for row in reports] == ["codex-mate", "codex-a"]
     assert [row["pool"] for row in reports] == [["codex-a", "codex-mate"]] * 2
     assert [row["plan"] for row in reports] == ["plus", "plus"]

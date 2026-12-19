@@ -7,7 +7,6 @@ import time
 from collections.abc import Iterable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
-from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Annotated, Literal, TYPE_CHECKING
 
@@ -29,7 +28,7 @@ from legion.core._strategy_models import (
     TAG_REGEX,
     Tag,
 )
-from legion.services.repository import _guard, _lease, _repository
+from legion.services.repository import _guard, _repository
 from legion.services.repository._repository import (
     RepositoryError,
     code_root,
@@ -63,10 +62,6 @@ def _encode_tag(number: int) -> str:
         number, digit = divmod(number, 36)
         digits = DIGITS[digit] + digits
     return digits.zfill(10)
-
-
-def tag_time(tag: str) -> datetime:
-    return (datetime(1970, 1, 1, tzinfo=UTC) + timedelta(microseconds=int(tag, 36))).astimezone()
 
 
 class Pending(ActivityEntry):
@@ -172,6 +167,15 @@ def _busy_error(error: OSError) -> OSError | StrategyError:
 
 def _save(path: Path, value: BaseModel) -> None:
     retry_busy(lambda: atomic_write_bytes(path, value.model_dump_json().encode()), _busy_error)
+
+
+def newest_tag(repo: Path) -> str | None:
+    # A read-only look at the head record: it creates no folder and takes no guard.
+    try:
+        head = _read_head(_head_path(_guard.guard_path(repo)))
+    except ValidationError:
+        raise StrategyError(LOST) from None
+    return head.last if head is not None and head.pending is None and head.last else None
 
 
 def clear_dismissed_pending(guard: Path) -> None:
@@ -340,7 +344,7 @@ class UntrackedError(StrategyError):
     pass
 
 
-MEMBER_REFUSAL = {"write": "write strategy items", "repair": "repair", "activity": "read the activity log"}
+MEMBER_REFUSAL = {"write": "write strategy items", "repair": "repair", "read": "read strategy items", "activity": "read the activity log"}
 LINKED_REFUSAL = {
     "write": "roadmap writes run only in the main checkout",
     "repair": "repair runs only in the main checkout",
@@ -350,7 +354,7 @@ LINKED_REFUSAL = {
 
 def _open(
     repo: Path,
-    home: Path,
+    home: Path | None,
     guard: Path,
     operation: Literal["write", "repair", "read", "activity", "note"],
 ) -> StrategySession:
@@ -360,7 +364,7 @@ def _open(
     if repository_mode(repo) == "none":  # Dismiss can remove the scaffold while a caller waits for the guard.
         error = UntrackedError if operation in ("read", "note") else StrategyError
         raise error("this repository is not orchestrated")
-    author = _lease.require_guardian(repo, home).guardian if operation in ("write", "repair") else ""
+    author = _repository.require_guardian(repo, legion_home(home)).guardian if operation in ("write", "repair") else ""
     current = _load_session(state, guard, temp, repair=operation == "repair")
     current.author = author
     if operation != "repair" and not current.interrupted:
@@ -383,7 +387,7 @@ def note(repo: Path, home: Path, guard: Path, what: str, by: str) -> str | None:
         current.append(ActivityEntry(tag=tag, by=by, what=what, files=[]), {})
     except UntrackedError:
         return None
-    except (StrategyError, OSError, RepositoryError, _lease.LeaseError) as error:
+    except (StrategyError, OSError, RepositoryError) as error:
         return f"activity log not updated: {error}"
     return None
 
@@ -391,19 +395,19 @@ def note(repo: Path, home: Path, guard: Path, what: str, by: str) -> str | None:
 @contextmanager
 def session(
     repo: Path,
-    home: Path,
+    home: Path | None,
     *,
     operation: Literal["write", "repair", "read", "activity"],
     resolved: bool = False,
 ) -> Iterator[StrategySession]:
+    if is_member(os.environ):
+        raise StrategyError(f"Legion members cannot {MEMBER_REFUSAL[operation]}")
+
     # `resolved`: the caller already holds the checkout's code root.
     quiet = operation == "read"
 
     def refuse(message: str) -> StrategyError:
         return UntrackedError(message) if quiet else StrategyError(message)
-
-    if is_member(os.environ):
-        raise refuse(f"Legion members cannot {MEMBER_REFUSAL.get(operation, '')}")
 
     try:
         repo = repo if resolved else code_root(resolve_directory(repo))
@@ -421,7 +425,7 @@ def session(
         raise StrategyError("strategy is busy; try again") from None
     except UntrackedError:
         raise
-    except (OSError, RepositoryError, _lease.LeaseError) as error:
+    except (OSError, RepositoryError) as error:
         raise StrategyError(str(error)) from None
 
 
@@ -469,9 +473,9 @@ def repair(repo: Path, home: Path) -> str:
 # exactly what the caller got.
 @contextmanager
 def _read_session(repo: Path, *, resolved: bool = False) -> Iterator[StrategySession | None]:
-    # None: members, linked worktrees and unorchestrated folders read as before, with no guard and no tags.
+    # Linked worktrees and unorchestrated folders read without a guard or tags.
     try:
-        with session(repo, legion_home(None), operation="read", resolved=resolved) as current:
+        with session(repo, None, operation="read", resolved=resolved) as current:
             yield current
     except UntrackedError:
         yield None
@@ -563,5 +567,5 @@ def strategy_brief(root: Path) -> tuple[StrategySummary, dict[str, str], str | N
 
 
 def activity(repo: Path, since: str) -> ActivityLog:
-    with session(repo, legion_home(None), operation="activity") as current:
+    with session(repo, None, operation="activity") as current:
         return ActivityLog(entries=current.entries_from(since), interrupted=current.interrupted or None)

@@ -22,11 +22,11 @@ from click.testing import CliRunner
 from dispatch_fakes import MEMBER_INBOX_RECORD, external_dispatch
 from fake_cli import write_shim
 from foundry_fakes import ACCESS_CALL, TOKEN_ANSWER, foundry
-from lease_fakes import authorize
+from launch_fakes import authorize
 from launcher_fakes import only_on_path, write_executable
 from mcp_protocol_fake import Connection
 from ssh_fake import Workers
-from strategy_fixtures import write_json, write_scaffold
+from strategy_fixtures import write_orchestrated_scaffold
 
 from legion.cli import main
 from legion.core import (
@@ -157,7 +157,7 @@ class DispatchBench:
     def start(self, id: str, **options: Any) -> dict[str, Any]:
         result = self.call(id, **options)
         assert not result["isError"], result["content"]
-        return result["structuredContent"]
+        return result["structuredContent"]["result"]
 
     def admit(self, id: str, **options: Any) -> Receipt:
         return start(self.home, Request(**self.arguments(id, **options)))
@@ -229,7 +229,8 @@ def dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.Fi
     checkout = getattr(request, "param", None)
     git(repo, "init", "--quiet", *(["--object-format=sha256"] if checkout == "sha256" else []))
     (repo / ".gitignore").write_text("/.legion/temp/\n", encoding="utf-8")
-    git(repo, "add", ".gitignore")
+    write_orchestrated_scaffold(repo)
+    git(repo, "add", ".gitignore", ".legion")
     git(repo, "config", "user.name", "Fixture")
     git(repo, "config", "user.email", "fixture@example.invalid")
     git(repo, "commit", "-qm", "initial")
@@ -268,7 +269,7 @@ def dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.Fi
         f"{MEMBER_INBOX_RECORD}"
         'if (temp / "history").exists():\n'
         '    record["history"] = subprocess.run(["git", "rev-list", "--count", "HEAD"], capture_output=True, text=True).stdout.strip()\n'
-        '    record["legion_folder"] = Path(".legion").exists()\n'
+        '    record["legion_folder"] = Path(".legion/temp").exists()\n'
         'if (temp / "read-launch").exists():\n'
         '    record["launch_plan"] = json.loads((Path.cwd().parent / "launch.json").read_text(encoding="utf-8"))\n'
         'with (temp / "starts").open("a", encoding="utf-8") as starts:\n'
@@ -356,11 +357,7 @@ def dispatch(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.Fi
 
 @pytest.fixture
 def orchestrated_repo(dispatch: DispatchBench) -> DispatchBench:
-    write_scaffold(dispatch.repo)
-    write_json(dispatch.repo / ".legion/configuration/project.json", {"schemaVersion": 1})
     (dispatch.repo / ".legion/state").mkdir()
-    git(dispatch.repo, "add", ".legion")
-    git(dispatch.repo, "commit", "-qm", "Track orchestration scaffold")
     goals_list(dispatch.repo)
     return dispatch
 
@@ -423,25 +420,26 @@ def test_detached_runner_collects_after_guardian_exits(orchestrated_repo: Dispat
         assert (entry["what"], entry["by"], entry["files"]) == ("dispatch: collected run-1 done", "", [])
 
 
-def test_activity_cli_shows_dispatch_start_collect_and_close(orchestrated_repo: DispatchBench, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_activity_bridge_shows_dispatch_start_collect_and_close(orchestrated_repo: DispatchBench, monkeypatch: pytest.MonkeyPatch) -> None:
     bench = orchestrated_repo
     initial = json.loads((bench.repo / ".legion/temp/activity.json").read_bytes())["entries"][-1]["tag"]
     assert not bench.admit("run-1").skip
     assert bench.wait("run-1").returncode == 0
     monkeypatch.chdir(bench.repo)
     cli = CliRunner()
-    assert cli.invoke(main, ["--home", str(bench.home), "dispatch-close", "run-1"]).exit_code == 0
-    result = cli.invoke(main, ["--home", str(bench.home), "activity", initial])
+    assert cli.invoke(main, ["--home", str(bench.home), "mcp", "dispatch", "-p", "action", "close", "-p", "id", "run-1"]).exit_code == 0
+    result = cli.invoke(main, ["--home", str(bench.home), "mcp", "activity", "-p", "since", initial])
     assert result.exit_code == 0, result.output
-    assert [line.split(" ", 3)[3] for line in result.stdout.splitlines() if " dispatch: " in line] == [
-        "guardian-a dispatch: started run-1",
-        "outside dispatch: collected run-1 done",
-        "guardian-a dispatch: closed run-1",
+    entries = json.loads(result.stdout)["data"]["entries"]
+    assert [(entry["by"], entry["what"]) for entry in entries if entry["what"].startswith("dispatch:")] == [
+        ("guardian-a", "dispatch: started run-1"),
+        ("", "dispatch: collected run-1 done"),
+        ("guardian-a", "dispatch: closed run-1"),
     ]
 
 
 def send_dispatch(connection: Connection, arguments: dict[str, Any], request: int) -> None:
-    connection.send("tools/call", {"name": "dispatch", "arguments": {"request": arguments}}, request)
+    connection.send("tools/call", {"name": "dispatch", "arguments": {"action": "start", "request": arguments}}, request)
 
 
 @pytest.mark.parametrize(
@@ -475,7 +473,7 @@ def test_local_copilot_missing_stock_cli_keeps_install_hint(dispatch: DispatchBe
 
 
 def close_dispatch(connection: Connection, id: str, request: int) -> dict[str, Any]:
-    connection.send("tools/call", {"name": "dispatch_close", "arguments": {"id": id}}, request)
+    connection.send("tools/call", {"name": "dispatch", "arguments": {"action": "close", "id": id}}, request)
     return connection.receive(request)["result"]
 
 
@@ -702,7 +700,7 @@ def test_mcp_cancelled_admission_can_be_retried_with_the_same_id(dispatch: Dispa
         send_dispatch(connection, arguments, 4)
         receipt = connection.receive(4)["result"]
         assert not receipt["isError"], receipt["content"]
-        assert receipt["structuredContent"]["skip"]
+        assert receipt["structuredContent"]["result"]["skip"]
     assert len((dispatch.temp / "starts").read_text(encoding="utf-8").splitlines()) == 1
 
 
@@ -745,6 +743,12 @@ def test_dispatch_runs_each_tool_and_persists_evidence(dispatch: DispatchBench, 
         == {
             "claude": ["-p", "--model", "fixture-model", "--permission-mode", "bypassPermissions", "--strict-mcp-config", "--output-format", "stream-json", "--verbose"],
             "codex": [
+                "-c",
+                'mcp_servers.legion.command="legion"',
+                "-c",
+                'mcp_servers.legion.args=["mcp"]',
+                "-c",
+                "mcp_servers.legion.enabled=false",
                 "exec",
                 "-m",
                 "fixture-model",
@@ -765,6 +769,8 @@ def test_dispatch_runs_each_tool_and_persists_evidence(dispatch: DispatchBench, 
                 "--allow-all-tools",
                 "--deny-tool=shell(git push)",
                 f"--add-dir={dispatch.private}",
+                "--disable-mcp-server",
+                "legion",
             ],
         }[tool]
     )
@@ -1325,7 +1331,7 @@ def test_dispatch_limits_probe_records_subscription_pool(dispatch: DispatchBench
     fixture.unlink()
     result = CliRunner().invoke(main, ["--home", str(dispatch.home), "limits", "--id", "codex-a", "--json"])
     assert result.exit_code == 0
-    [report] = json.loads(result.stdout)
+    [report] = json.loads(result.stdout)["data"]
     assert (report["pool"], report["plan"], report["state"], report["rows"][0]["left"]) == (["codex-a"], "plus", "unknown", "unknown")
 
 
@@ -1393,7 +1399,8 @@ def test_spawn_identity_write_failure_keeps_the_started_and_repeat_receipts(disp
 def test_admission_refuses_in_order_without_creating_a_journal(dispatch: DispatchBench, monkeypatch: pytest.MonkeyPatch) -> None:
     with monkeypatch.context() as changed:
         changed.setenv("LEGION_ROLE", "member")
-        dispatch.refuse("member", "member")
+        with pytest.raises(DispatchError, match="a member cannot dispatch another member"):
+            dispatch.admit("member")
     marker = stop_path(dispatch.home)
     invalid_repo = dispatch.repo / "missing"
     log = dispatch.temp / "existing.md.log"
@@ -1728,6 +1735,25 @@ def test_fresh_review_refuses_invalid_snapshot_without_leaving_a_checkout(dispat
     assert not git(repo, "status", "--porcelain")
 
 
+def test_queued_review_is_refused_after_the_repository_was_dismissed(dispatch: DispatchBench) -> None:
+    repo = dispatch.repo
+    commit = git(repo, "rev-parse", "HEAD")
+    temp = repo / ".legion/temp"
+    temp.mkdir(parents=True, exist_ok=True)
+    brief = temp / "review.md"
+    brief.write_text(BRIEF_TEXT, encoding="utf-8")
+    inputs = dispatch.arguments("automatic", mode="review", commit=commit, brief=str(brief), report=str(temp / "result.md"))
+    del inputs["worktree"]
+    request = Request.model_validate(inputs)
+    before = git(repo, "worktree", "list", "--porcelain")
+    shutil.rmtree(repo / ".legion")  # What dismiss leaves behind; the caller's home receipt stays valid.
+    with pytest.raises(DispatchError, match="not orchestrated"):
+        start(dispatch.home, request)
+    assert git(repo, "worktree", "list", "--porcelain") == before
+    assert _journal.get(dispatch.home, "automatic") is None
+    assert not (repo / ".legion").exists()
+
+
 def test_review_reports_an_attached_checkout_as_changed(dispatch: DispatchBench) -> None:
     commit = git(dispatch.worktree, "rev-parse", "HEAD")
     git(dispatch.worktree, "checkout", "--quiet", "--detach", commit)
@@ -1747,12 +1773,11 @@ def test_review_reports_an_attached_checkout_as_changed(dispatch: DispatchBench)
 def collect_when_sealed(dispatch: DispatchBench, id: str) -> str:
     # The supervisor outlives the runner and seals the result when the member ends.
     def collect() -> str:
-        try:
-            return collect_run(dispatch.home, id)
-        except _exchange.CollectError as error:
-            if error.exit_code != 5:
-                raise
+        result = collect_run(dispatch.home, id)
+        if result.state == "active":
             return ""
+        assert result.state == "settled", result.message
+        return result.message
 
     return eventually(collect, f"dispatch {id} to seal its result")
 
@@ -1778,7 +1803,7 @@ def test_running_dispatch_stops_or_holds_its_worktree_for_collection(dispatch: D
         (dispatch.temp / "hold").unlink()
         result = dispatch.wait("first")
         assert result.returncode == 4
-        assert "legion collect first" in result.stdout
+        assert "legion mcp dispatch -p action collect -p id first" in result.stdout
         # The target and the inputs stay reserved until the result is settled.
         assert dispatch.close_dispatch("first")["isError"]
         dispatch.refuse("busy", "unsettled dispatch first")

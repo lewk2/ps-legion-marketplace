@@ -21,7 +21,7 @@ from legion.services.accounts._accounts import AccountError, get_tool
 from legion.services.accounts._account_command import account_command
 from legion.services.accounts._launchers import LauncherError
 from legion.services.foundry._az import AzAccessToken, check_token
-from legion.services.repository import _lease
+from legion.services.repository._repository import RepositoryError, requesting_launch_id
 from legion.core import _settings_io
 from legion.core._home import check_guardian_id, inbox_root
 from legion.core._launch_record import read_guardian_launch, read_registered_guardian_launch, read_thread
@@ -98,9 +98,9 @@ def read(guardian: str, home: Path) -> None:
 
 
 def read_caller(home: Path) -> None:
-    launch = read_guardian_launch(home, _lease.requesting_launch_id())
+    launch = read_guardian_launch(home, requesting_launch_id())
     if launch is None:
-        raise _lease.LeaseError("inbox read needs a Guardian session. Run it from the overseer session, or name the repository with --repo <root>.")
+        raise RepositoryError("inbox read needs a Guardian session. Run it from the overseer session, or name the repository with --repo <root>.")
     read(launch.guardian, home)
 
 
@@ -109,13 +109,12 @@ def _nudge(recipient: str, sender: str, home: Path) -> None:
     if target is None:
         return
     key, launch_id = target
-    receipt = read_registered_guardian_launch(home, launch_id, recipient, key)
-    if receipt is None:
+    launch = read_registered_guardian_launch(home, launch_id, recipient, key)
+    if launch is None:
         return
     session = read_thread(home, launch_id)
     if not session:
         return
-    launch = receipt.lease
     try:
         template = get_tool(launch.tool).inbox_queue_args
         if not template or _queue_pointer(launch.account, session, sender, home, template):

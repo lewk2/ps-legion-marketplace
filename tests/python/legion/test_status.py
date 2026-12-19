@@ -10,14 +10,14 @@ from pathlib import Path
 import pytest
 from cli_runner import run
 from dispatch_fakes import JOURNAL_INTENT, reserve
-from lease_fakes import register_launch
+from launch_fakes import register_launch
 from strategy_fixtures import GOAL, seed
 from legion.core._stop_event import registered
 from legion.core._run import RunResult
 from legion.core._home import dispatch_journal, repo_key
 from legion.services.dispatch import _journal
 
-from legion.services.repository import _lease, _repository
+from legion.services.repository import _guard, _repository
 from legion.services.lifecycle import _targets
 from legion.services.status import _status
 from legion.core import _validate
@@ -43,7 +43,7 @@ def test_status_shows_no_saved_quota_even_when_a_reading_file_exists(parity_home
     assert "limits" not in output
     assert "left" not in output
     assert run([*args, "--json"]) == 0
-    [account] = [row for row in json.loads(capsys.readouterr().out)["accounts"] if row["id"] == "codex-a"]
+    [account] = [row for row in json.loads(capsys.readouterr().out)["data"]["accounts"] if row["id"] == "codex-a"]
     assert "limits" not in account
     assert path.read_bytes() == before
 
@@ -53,7 +53,7 @@ def test_status_omits_dispatches_text_when_the_journal_is_missing(parity_home: t
     _, home = parity_home
     args = ["--home", str(home), "status"]
     assert run([*args, "--json"]) == 0
-    report = json.loads(capsys.readouterr().out)
+    report = json.loads(capsys.readouterr().out)["data"]
     assert report["dispatches"] == report["recent_dispatches"] == []
     assert run(args) == 0
     assert "dispatches" not in capsys.readouterr().out.splitlines()
@@ -69,7 +69,7 @@ def test_status_reports_a_malformed_dispatch_without_losing_the_report(parity_ho
     with closing(sqlite3.connect(path)) as db, db:
         db.execute("UPDATE dispatches SET request = ?", (request_json,))
     assert run(["--home", str(home), "status", "--json"]) == 0
-    report = json.loads(capsys.readouterr().out)
+    report = json.loads(capsys.readouterr().out)["data"]
     assert report["dispatches"] == []
     assert report["warnings"] == [f"{path} is not a readable journal; move it aside"]
 
@@ -86,7 +86,7 @@ def test_status_reports_busy_when_sqlite_needs_write_access_to_recover(parity_ho
 
     monkeypatch.setattr(sqlite3, "connect", recovery_required)
     assert run(["--home", str(home), "status", "--json"]) == 0
-    report = json.loads(capsys.readouterr().out)
+    report = json.loads(capsys.readouterr().out)["data"]
     assert report["dispatches"] == []
     assert report["warnings"] == ["dispatch journal is busy; try again"]
 
@@ -100,7 +100,9 @@ def test_status_shows_remote_accounts_with_their_worker(parity_home: tuple[Path,
     path.write_text(json.dumps(saved), encoding="utf-8")
     args = ["--home", str(home), "status"]
     assert run([*args, "--json"]) == 0
-    rows = {row["id"]: row for row in json.loads(capsys.readouterr().out)["accounts"]}
+    answer = json.loads(capsys.readouterr().out)
+    rows = {row["id"]: row for row in answer.pop("data")["accounts"]}
+    assert answer == {"ok": True, "warnings": [], "error": None}
     assert sorted(rows) == ["claude-a", "claude-remote", "codex-a", "copilot-box"]
     remote = rows["claude-remote"]
     assert (remote["tool"], remote["worker"], remote.get("config_dir"), remote.get("legion_version")) == ("claude", "build-box", None, None)
@@ -175,7 +177,7 @@ def test_status_reads_active_and_unclosed_dispatches_for_this_repository(parity_
         )
     before = snapshot(home)
     assert run([*args, "--json"]) == 0
-    report = json.loads(capsys.readouterr().out)
+    report = json.loads(capsys.readouterr().out)["data"]
     [recent] = report["recent_dispatches"]
     assert recent["id"] == "closed"
     assert recent["intent"] == JOURNAL_INTENT
@@ -261,7 +263,7 @@ def test_status_lists_channel_to_guardian_in_text_and_json(parity_home: tuple[Pa
     assert run(["--home", str(home), "status"]) == 0
     assert "channels main (telegram) -> keeper  supports: claude, codex" in capsys.readouterr().out.splitlines()
     assert run(["--home", str(home), "status", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["channels"] == [{"id": "main", "kind": "telegram", "guardian": "keeper", "tools": ["claude", "codex"]}]
+    assert json.loads(capsys.readouterr().out)["data"]["channels"] == [{"id": "main", "kind": "telegram", "guardian": "keeper", "tools": ["claude", "codex"]}]
 
 
 @pytest.mark.integration
@@ -276,7 +278,7 @@ def test_awake_guardian_shows_its_admitted_channel_in_text_and_json(parity_home:
     location = str(repo.resolve())
     with registered(home, account=("codex", "codex-a"), launch_id=launch_id, guardian="keeper", repo=repo_key(repo)):
         assert run(["--home", str(home), "status", "--json"]) == 0
-        assert json.loads(capsys.readouterr().out)["guardians"] == [{"id": "keeper", "awake_in": location, "channel": channel}]
+        assert json.loads(capsys.readouterr().out)["data"]["guardians"] == [{"id": "keeper", "awake_in": location, "channel": channel}]
         assert run(["--home", str(home), "status"]) == 0
         choice = f"channel {channel}" if channel else "console only"
         assert f"  keeper  awake in {location}  {choice}" in capsys.readouterr().out.splitlines()
@@ -287,7 +289,7 @@ def test_old_rows_show_the_line_on_stdout_and_outdated_in_valid_json(parity_home
     _, home = parity_home
     args = ["--home", str(home), "status"]
     assert run([*args, "--json"]) == 0
-    keys = json.loads(capsys.readouterr().out).keys()
+    keys = json.loads(capsys.readouterr().out)["data"].keys()
     path = home / ".legion/configuration/personalisation.json"
     data = json.loads(path.read_text(encoding="utf-8"))
     data["channels"] = [{"id": "main", "kind": "telegram", "target": "1", "accounts": ["claude-a"]}]
@@ -301,7 +303,7 @@ def test_old_rows_show_the_line_on_stdout_and_outdated_in_valid_json(parity_home
     assert "repo Shared" in output.out
     assert "guardians: none" in output.out
     assert run([*args, "--json"]) == 0
-    report = json.loads(capsys.readouterr().out)
+    report = json.loads(capsys.readouterr().out)["data"]
     assert report.keys() == keys
     assert report["settings"]["state"] == "outdated"
     assert path.read_bytes() == before
@@ -322,12 +324,12 @@ def test_status_report_matches_status_lines(parity_home: tuple[Path, Path]) -> N
         "channels main (telegram) -> keeper  supports: claude, codex",
         "guardians: none",
         "knowledge: off (not asked)",
-        "repo Shared   lease: free   handoff: no",
+        "repo Shared   newest tag: none   handoff: no",
         "assigned Guardian: none",
         "strategy: no current work | backlog: 0",
     ]
     assert report.repository.mode == "Shared"
-    assert report.repository.lease == "free"
+    assert report.repository.newest_tag is None
 
 
 @pytest.mark.integration
@@ -354,7 +356,7 @@ def test_status_lists_valid_guardians_and_current_assignment(parity_home: tuple[
     with registration:
         before = snapshot(home), snapshot(repo)
         assert run(["--home", str(home), "status", "--json"]) == 0
-        report = json.loads(capsys.readouterr().out)
+        report = json.loads(capsys.readouterr().out)["data"]
         assert report["guardians"] == ([] if case == "none" else [{"id": "keeper", "awake_in": awake_in, "channel": "" if awake_in else None}])
         assert report["repository"]["guardian"] == assigned
         assert (snapshot(home), snapshot(repo)) == before
@@ -379,7 +381,7 @@ def test_status_handoff_reports_assigned_guardian_file(parity_home: tuple[Path, 
     write(repo / ".legion/state/handoff/keeper.md", "mine")
     report = status(repo, home)
     assert report.repository.handoff is True
-    assert "repo Shared   lease: free   handoff: yes" in _status.status_lines(report)
+    assert "repo Shared   newest tag: none   handoff: yes" in _status.status_lines(report)
 
 
 @pytest.mark.integration
@@ -426,7 +428,7 @@ def scaffold(repo: Path) -> Path:
     return legion
 
 
-# Status output, settings, PATH, ownership, tracking, leases and read-only behavior.
+# Status output, settings, PATH, ownership, tracking and read-only behavior.
 def test_status_without_settings_is_native_and_exits_zero(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.chdir(tmp_path)
     monkeypatch.setenv("PATH", str(tmp_path / "empty"))
@@ -487,7 +489,7 @@ def test_status_warns_about_removed_project_security_level(tmp_path: Path, monke
     write(tmp_path / _repository.PROJECT_FILE, json.dumps({"schemaVersion": 1, "securityLevel": value}))
 
     assert run(["--home", str(home), "status", "--json"]) == 0
-    assert json.loads(capsys.readouterr().out)["warnings"] == ["Remove securityLevel from project.json. Choose where a member runs with its account's worker."]
+    assert json.loads(capsys.readouterr().out)["data"]["warnings"] == ["Remove securityLevel from project.json. Choose where a member runs with its account's worker."]
 
 
 def snapshot(home: Path) -> dict[Path, tuple[bytes, int]]:
@@ -538,14 +540,14 @@ def test_status_defaults_to_fenced_home(tmp_path: Path, monkeypatch: pytest.Monk
 
 
 @pytest.mark.integration
-def test_repository_requires_complete_tracked_scaffold_and_inner_private_history(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_repository_requires_complete_tracked_scaffold_and_inner_private_history(tmp_path: Path) -> None:
     write(tmp_path / ".legion/temp/scratch", "fixture")
     assert _status.repository_line(status_service.repository_status(tmp_path)) == "repo none"
     legion = scaffold(tmp_path)
     assert _status.repository_line(status_service.repository_status(tmp_path)) == "repo none"
     git(tmp_path, "init", "--quiet")
     git(tmp_path, "add", "--", *[f".legion/{file}" for file in REQUIRED])
-    assert _status.repository_line(status_service.repository_status(tmp_path)) == "repo Shared   lease: free   handoff: no"
+    assert _status.repository_line(status_service.repository_status(tmp_path)) == "repo Shared   newest tag: none   handoff: no"
     git(tmp_path, "rm", "--cached", "--quiet", "--", ".legion/scripts/index.md")
     assert _status.repository_line(status_service.repository_status(tmp_path)) == "repo none"
     git(tmp_path, "add", "--", ".legion/scripts/index.md")
@@ -557,13 +559,88 @@ def test_repository_requires_complete_tracked_scaffold_and_inner_private_history
     git(legion, "init", "--quiet")
     assert _status.repository_line(status_service.repository_status(tmp_path)) == "repo none"
     git(legion, "add", "--", *REQUIRED)
-    assert _status.repository_line(status_service.repository_status(tmp_path)) == "repo Private   lease: free   handoff: no"
-    monkeypatch.setenv("LEGION_LAUNCH_ID", register_launch(tmp_path))
-    assert _lease.take(tmp_path, tmp_path).splitlines()[0] == "lease taken"
+    assert _status.repository_line(status_service.repository_status(tmp_path)) == "repo Private   newest tag: none   handoff: no"
     before = snapshot(legion)
-    assert _status.repository_line(status_service.repository_status(tmp_path)) == "repo Private   lease: yours   handoff: no"
+    assert _status.repository_line(status_service.repository_status(tmp_path)) == "repo Private   newest tag: none   handoff: no"
     assert snapshot(legion) == before
-    assert _lease.release(tmp_path) == "lease released"
+
+
+def head_file(repo: Path) -> Path:
+    return _guard.guard_path(repo).parent / "legion/head.json"
+
+
+def test_status_shows_the_newest_tag_and_writes_nothing(parity_home: tuple[Path, Path]) -> None:
+    repo, home = parity_home
+    assert not head_file(repo).parent.exists()
+    before = snapshot(home), snapshot(repo), sorted(head_file(repo).parent.parent.iterdir())
+    assert status(repo, home).repository.newest_tag is None
+    assert (snapshot(home), snapshot(repo), sorted(head_file(repo).parent.parent.iterdir())) == before
+    write(head_file(repo), '{"last":"0abcdefghi","pending":null}')
+    before = snapshot(home), snapshot(repo), head_file(repo).read_bytes()
+    report = status(repo, home)
+    assert report.repository.newest_tag == "0abcdefghi"
+    assert "repo Shared   newest tag: 0abcdefghi   handoff: no" in _status.status_lines(report)
+    assert (snapshot(home), snapshot(repo), head_file(repo).read_bytes()) == before
+
+
+@pytest.mark.parametrize(
+    ("head", "warned"),
+    [
+        ('{"last":"","pending":null}', False),
+        ('{"last":"0abcdefghi","pending":{"tag":"0abcdefghj","by":"","what":"edit","files":[]}}', False),
+        ("{broken", True),
+    ],
+)
+def test_status_has_no_newest_tag_when_the_head_is_empty_interrupted_or_damaged(parity_home: tuple[Path, Path], head: str, warned: bool) -> None:
+    repo, home = parity_home
+    write(head_file(repo), head)
+    report = status(repo, home)
+    assert report.repository.newest_tag is None
+    assert any("tag record" in warning for warning in report.warnings) is warned
+
+
+def tracked_repo(path: Path) -> None:
+    scaffold(path)
+    git(path, "init", "--quiet")
+    git(path, "add", "--", *[f".legion/{file}" for file in REQUIRED])
+
+
+def test_status_warns_and_has_no_tag_when_the_git_marker_is_not_text(tmp_path: Path) -> None:
+    legion = scaffold(tmp_path)
+    git(legion, "init", "--quiet")
+    git(legion, "add", "--", *REQUIRED)
+    (tmp_path / ".git").write_bytes(b"\xff\xfe")
+    report = status(tmp_path, tmp_path / "home")
+    assert report.repository.mode == "Private"
+    assert report.repository.newest_tag is None
+    assert any("not readable text" in warning for warning in report.warnings)
+
+
+def test_status_warns_and_has_no_tag_when_the_head_is_a_link(tmp_path: Path) -> None:
+    tracked_repo(tmp_path)
+    target = write(tmp_path / "elsewhere.json", '{"last":"0abcdefghi","pending":null}')
+    head = head_file(tmp_path)
+    head.parent.mkdir(parents=True)
+    try:
+        head.symlink_to(target)
+    except OSError:
+        pytest.skip("links are unavailable")
+    report = status(tmp_path, tmp_path / "home")
+    assert report.repository.newest_tag is None
+    assert "links are not followed" in report.warnings
+
+
+def test_a_linked_checkout_shows_no_tag_while_the_main_head_has_one(tmp_path: Path) -> None:
+    main, linked = tmp_path / "main", tmp_path / "linked"
+    main.mkdir()
+    tracked_repo(main)
+    git(main, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "--quiet", "-m", "scaffold")
+    git(main, "worktree", "add", "--quiet", str(linked))
+    write(head_file(main), '{"last":"0abcdefghi","pending":null}')
+    assert status(main, tmp_path / "home").repository.newest_tag == "0abcdefghi"
+    report = status(linked, tmp_path / "home")
+    assert report.repository.mode == "Shared"
+    assert report.repository.newest_tag is None
 
 
 def test_repository_git_probe_is_read_only(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -578,7 +655,7 @@ def test_repository_git_probe_is_read_only(tmp_path: Path, monkeypatch: pytest.M
         return RunResult(exit_code=0, output="", error="", timed_out=False)
 
     monkeypatch.setattr(_repository, "run_command", probe)
-    assert _status.repository_line(status_service.repository_status(tmp_path)) == "repo Shared   lease: free   handoff: no"
+    assert _status.repository_line(status_service.repository_status(tmp_path)) == "repo Shared   newest tag: none   handoff: no"
 
 
 def test_repository_without_git_is_none(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

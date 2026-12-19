@@ -39,6 +39,7 @@ WIKI_COMMIT = "35d37c5591c7585643196333edd83922e7bbc757"
 ENDPOINT = "https://example-resource.cognitiveservices.azure.com"
 WINDOWS = sys.platform == "win32"
 CODEX_PROBE_SECONDS = 120
+CODEX_MEMBER_PROBE_SECONDS = 20
 INSTALLATION_NO_CHANGES = "Nothing to do. Legion is already installed for the available targets."
 UPDATE_NO_CHANGES = "Legion is already up to date."
 
@@ -60,6 +61,19 @@ class Case:
 def codex_legion_server(servers: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Return the connected legion server that lists the status tool, from a Codex mcpServerStatus/list reply."""
     return next((server for server in servers if server.get("name") == "legion" and server.get("runtimeStatus") == "connected" and "status" in server.get("tools", {})), None)
+
+
+def codex_member_legion_problem(servers: list[dict[str, Any]]) -> str | None:
+    """Explain why a member's Codex listing is not proof of a launch without the legion server; None when legion is absent or disabled."""
+    entry = next((server for server in servers if server.get("name") == "legion"), None)
+    status = entry.get("runtimeStatus") if entry else None
+    if entry is None or status == "disabled" or entry.get("enabled") is False:
+        return None
+    if status == "connected":
+        return "Codex started the legion MCP server in a member launch"
+    if status in (None, "notStarted", "starting"):
+        return "Codex was still starting the legion MCP server in a member launch when the time limit ended"
+    return f"Codex tried to start the legion MCP server in a member launch and it failed ({status})"
 
 
 def stop_process_tree(process: "subprocess.Popen[str]") -> None:
@@ -508,6 +522,12 @@ class Runner:
     def active(self) -> list[str]:
         return [tool for tool in TOOLS if tool not in self.not_tested]
 
+    def target_failure(self, tool: str, message: str, output: str) -> str:
+        version = self.versions.get(tool, ("unknown", ""))[0]
+        notice = next((line for line in output.splitlines() if line.startswith(f"skip: {tool} (")), "")
+        failure = f"{tool} {message} (CLI {version})"
+        return f"{failure}. Legion reported {notice}" if notice else failure
+
     def home_snapshot(self, update: bool = False) -> dict[str, str]:
         runtime = {"claude": [], "codex": ["tmp", r"tmp/arg0-(windows|linux|macos)(/codex-arg0[^/]+(/.*)?)?"], "copilot": ["logs", r"logs/\.?process-[0-9]+-[0-9]+\.log(\.lock)?"]}
         folders = [(tool, self.folder(tool)) for tool in TOOLS]
@@ -634,9 +654,12 @@ class Runner:
         expected = json.loads((self.checkout / "plugins/legion/plugin.json").read_text(encoding="utf-8"))["version"]
         self.check_tool(expected)
         for tool in self.active():
-            if not self.listing(tool, self.folder(tool)):
-                shown = "\n".join(self.listing_output(tool, self.folder(tool)).splitlines()[:20])
-                raise AssertionError(f"{tool} does not list enabled legion; the listing was:\n{shown}")
+            listing = self.listing_output(tool, self.folder(tool))
+            if not listed(self.catalog[tool], listing):
+                detail = "no enabled Legion entry" if listing.strip() else "empty output"
+                message = self.target_failure(tool, f"plugin list exited 0 with {detail}", output)
+                shown = "\n".join(listing.splitlines()[:20])
+                raise AssertionError(f"{message}\n{shown}".rstrip())
             control = self.work / f"control-{tool}"
             control.mkdir(exist_ok=True)
             require(not self.listing(tool, control, include_disabled=True), f"{tool} lists legion in empty control folder")
@@ -657,10 +680,17 @@ class Runner:
         env = {**self.env, self.catalog["codex"]["configEnv"]: str(probe_home)}
         try:
             servers = probe_codex_mcp([self.command("codex"), "app-server"], env, self.work, CODEX_PROBE_SECONDS)
+            self.log.append(json.dumps(servers))
+            require(codex_legion_server(servers) is not None, "Codex does not list a connected legion MCP server with the status tool")
+            # A member launch carries the pairs the skill plans before its subcommand, and the same probe finds no legion server.
+            request = json.dumps({"brief": "b", "report": "r", "worktree": "w", "run": "d", "model": None, "resume": None})
+            member = json.loads(self.run([sys.executable, "-I", str(self.checkout / "plugins/legion/skills/legion-codex/plan.py")], answers=request))["args"]
+            servers = probe_codex_mcp([self.command("codex"), *member[: member.index("exec")], "app-server"], env, self.work, CODEX_MEMBER_PROBE_SECONDS)
+            self.log.append(json.dumps(servers))
+            problem = codex_member_legion_problem(servers)
+            require(problem is None, problem or "")
         finally:
             shutil.rmtree(probe_home, ignore_errors=True)
-        self.log.append(json.dumps(servers))
-        require(codex_legion_server(servers) is not None, "Codex does not list a connected legion MCP server with the status tool")
 
     def install_repeat(self) -> str:
         output = self.install_targets(repeat=True)
@@ -801,11 +831,12 @@ class Runner:
         else:
             require(output.splitlines()[-1:] == ["Legion updated."], output)
         for tool in TOOLS:
-            require(upgrade.version(tool, upgrade.folder(tool)) == version, f"{tool} did not update to {version}")
+            found = upgrade.version(tool, upgrade.folder(tool))
+            require(found == version, self.target_failure(tool, f"did not update to {version}, found {found or 'no plugin version'}", output))
         upgrade.wait_tool_version(version, handover=WINDOWS)
         upgrade.check_tool(version)
         require(upgrade.installed_click() == updated_pin, f"legion {version} did not install Click {updated_pin}")
-        status = json.loads(upgrade.legion("status", "--json", owner=True))
+        status = json.loads(upgrade.legion("status", "--json", owner=True))["data"]
         require(Path(status["settings"]["path"]).resolve() == (upgrade.home / ".legion/configuration/personalisation.json").resolve(), "status used the wrong home")
 
         # Run the MCP client in the original checkout's project environment.
@@ -824,10 +855,10 @@ async def main():
     server = StdioServerParameters(command=sys.argv[1], args=["mcp"], env=env)
     async with asyncio.timeout(60), stdio_client(server) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
-        result = await session.call_tool("status")
-        if result.isError:
+        result = await session.call_tool("status", {"max_tokens": 0})
+        if result.isError or result.structuredContent is None:
             raise RuntimeError(str(result))
-        print(json.dumps(result.structuredContent))
+        print(json.dumps(result.structuredContent["result"]))
 
 asyncio.run(main())
 """
@@ -1295,7 +1326,7 @@ asyncio.run(main())
         self.check_wiki(WIKI_TAG)
         require(json.loads(pointer.read_text(encoding="utf-8"))["hub_path"] == "~/.legion/knowledge", "wrong wiki hub pointer")
         require((hub / "topics").is_dir() and all((hub / name).is_file() for name in ("wikis.json", "_index.md", "log.md")), "wiki hub files missing")
-        status = json.loads(self.legion("status", "--json"))["knowledge"]
+        status = json.loads(self.legion("status", "--json"))["data"]["knowledge"]
         require(status == {"state": "on", "hub": "ready", "hub_repository": True, "missing_accounts": []}, f"unexpected wiki status: {status}")
         return output
 
@@ -1328,7 +1359,7 @@ asyncio.run(main())
         require(hub.is_dir(), "disabling knowledge removed the wiki hub")
         require(pointer.read_bytes() == pointer_before, "disabling knowledge changed the wiki pointer")
         self.check_wiki_removed()
-        status = json.loads(self.legion("status", "--json"))["knowledge"]
+        status = json.loads(self.legion("status", "--json"))["data"]["knowledge"]
         require(status["state"] == "declined", f"wiki choice was not declined: {status}")
         return output
 
@@ -1349,7 +1380,7 @@ asyncio.run(main())
             self.restore_wiki_accounts()
             self.legion("setup", "--no-knowledge", "--yes")
             self.manual_wiki()
-        status = json.loads(self.legion("status", "--json"))["knowledge"]
+        status = json.loads(self.legion("status", "--json"))["data"]["knowledge"]
         require(status["state"] == "declined", f"wiki choice was not declined: {status}")
         output = self.legion("uninstall", "--yes")
         for tool, folder in self.wiki_accounts():

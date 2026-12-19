@@ -252,6 +252,21 @@ def test_member_report_starts_with_factual_summary() -> None:
     assert {p.name for p in prompts.glob("*.md") if "## Summary" in p.read_text(encoding="utf-8")} == {"judge.md"}
 
 
+def test_member_skills_use_attached_host_facts() -> None:
+    member = read("legion-member/SKILL.md")
+    assert "Never use Legion's MCP tools or run Legion commands" in member
+    assert "exception is a task-required" not in member
+    task = read("legion-member/references/task.md")
+    for required in ("whole JSON dumps", "inbox basename", "what the overseer must supply"):
+        assert required in task
+    assert "legion mcp" not in task
+    assert "evidence fallback" not in read("legion-claude/SKILL.md")
+    overseer = "legion-overseer/references"
+    assert "Member strategy reads" not in read(f"{overseer}/read-tools.md")
+    assert "attached JSON dumps for the goal, milestone and backlog candidates" in read(f"{overseer}/prompts/plan-skeleton.md")
+    assert "attached JSON dumps for the full open backlog and the goal with its milestones" in read(f"{overseer}/prompts/backlog-sweep.md")
+
+
 def test_judge_summary_and_body_require_matching_verdict() -> None:
     judge = read("legion-overseer/references/prompts/judge.md")
     assert "write exactly `Decision: accepted` or `Decision: not accepted` on line one" in judge
@@ -815,7 +830,7 @@ def test_owner_messages_follow_the_guardians_profile() -> None:
         assert rule in personalisation, rule
     assert "Follow the context pack for owner notes, routing lines, the Guardian's profile" in read("legion-overseer/SKILL.md")
     overseer = read("legion-overseer/SKILL.md")
-    assert "When the owner tells you a file changed, run `legion context refresh` and read the new pack in full." in overseer
+    assert "When the owner tells you a file changed, read your launch context again in full." in overseer
     assert "legion-overseer/SKILL.md#follow-pack" in personalisation
     assert "legion-overseer/SKILL.md#follow-pack" in read("legion-personalisation/references/fields.md")
     for stale in ("Read it again at each dispatch", "again at each dispatch, member resume"):

@@ -9,7 +9,7 @@ import anyio
 import pytest
 from cli_runner import run
 from dispatch_fakes import reserve
-from lease_fakes import register_launch, write_lease
+from launch_fakes import register_launch
 from mcp.shared.memory import create_connected_server_and_client_session
 from mcp.types import TextContent
 
@@ -43,7 +43,6 @@ def overseer(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> tuple[Path, Pat
         encoding="utf-8",
     )
     launch = register_launch(home, "codex", "codex-a", repo=repo)
-    write_lease(repo, account="codex-a", launchId=launch, session="holder-thread")
     monkeypatch.setenv("LEGION_LAUNCH_ID", launch)
     monkeypatch.setenv("CODEX_THREAD_ID", "holder-thread")
     monkeypatch.setenv("LEGION_HOME", str(home))
@@ -66,9 +65,13 @@ def test_takeover_limits_refresh_at_five_minutes(overseer: tuple[Path, Path], mo
 
     monkeypatch.setattr(time, "time", lambda: now)
     monkeypatch.setattr(limits, "probe", probe)
-    command = ["takeover-brief", "--json", "--repo", str(repo)]
+    command = ["mcp", "status", "-p", "view", "takeover", "-p", "repo", str(repo)]
     assert run(command) == 0
-    first = json.loads(capsys.readouterr().out)["limits"]
+    output = capsys.readouterr()
+    assert sorted(output.err.splitlines()) == ["Checking limits for claude-a...", "Checking limits for codex-a..."]
+    answer = json.loads(output.out)
+    first = answer.pop("data")["limits"]
+    assert answer == {"ok": True, "warnings": [], "error": None}
     assert len(first) == 2
     assert first[0].startswith("codex-a: weekly 85% left")
     assert first[1].startswith("claude-a: weekly 85% left")
@@ -76,12 +79,12 @@ def test_takeover_limits_refresh_at_five_minutes(overseer: tuple[Path, Path], mo
 
     now = observed + 299.999
     assert run(command) == 0
-    assert json.loads(capsys.readouterr().out)["limits"] == first
+    assert json.loads(capsys.readouterr().out)["data"]["limits"] == first
     assert sorted(probes) == ["claude", "codex"]
 
     now = observed + 300
     assert run(command) == 0
-    refreshed = json.loads(capsys.readouterr().out)["limits"]
+    refreshed = json.loads(capsys.readouterr().out)["data"]["limits"]
     assert refreshed[0].startswith("codex-a: weekly 15% left")
     assert refreshed[1].startswith("claude-a: weekly 15% left")
     assert sorted(probes) == ["claude", "claude", "codex", "codex"]
@@ -100,15 +103,20 @@ def test_signin_refreshes_only_that_accounts_reading(overseer: tuple[Path, Path]
     monkeypatch.setattr(time, "time", lambda: now)
     monkeypatch.setattr(limits, "probe", probe)
     monkeypatch.setattr("legion.services.accounts._launch.run_account_result", lambda *_: LaunchResult(code=0, session_id=None, stop_reason=None))
-    brief = ["takeover-brief", "--json", "--repo", str(repo)]
+    brief = ["mcp", "status", "-p", "view", "takeover", "-p", "repo", str(repo)]
     assert run(brief) == 0
-    assert json.loads(capsys.readouterr().out)["limits"] == ["codex-a: weekly 85% left", "claude-a: weekly 85% left"]
+    output = capsys.readouterr()
+    assert sorted(output.err.splitlines()) == ["Checking limits for claude-a...", "Checking limits for codex-a..."]
+    assert json.loads(output.out)["data"]["limits"] == ["codex-a: weekly 85% left", "claude-a: weekly 85% left"]
     probes.clear()
 
     used = "75%"
     assert run(["--home", str(home), "account", "signin", "claude-a"]) == 0
+    capsys.readouterr()
     assert run(brief) == 0
-    assert json.loads(capsys.readouterr().out)["limits"] == ["codex-a: weekly 85% left", "claude-a: weekly 25% left (low)"]
+    output = capsys.readouterr()
+    assert output.err == "Checking limits for claude-a...\n"
+    assert json.loads(output.out)["data"]["limits"] == ["codex-a: weekly 85% left", "claude-a: weekly 25% left (low)"]
     assert probes == ["claude"]
 
 
@@ -140,8 +148,10 @@ def test_close_limits_are_shared_with_the_takeover_brief(overseer: tuple[Path, P
 
     monkeypatch.setattr(time, "time", now.timestamp)
     monkeypatch.setattr(limits, "probe", probe)
-    assert run(["dispatch-close", "finished"]) == 0
-    closed, row = capsys.readouterr().out.splitlines()
+    assert run(["mcp", "dispatch", "-p", "action", "close", "-p", "id", "finished"]) == 0
+    output = capsys.readouterr()
+    assert output.err == "Checking limits for claude-a...\n"
+    closed, row = json.loads(output.out)["data"].splitlines()
     assert closed == "closed: dispatch finished"
     assert "low-window 29% left (resets 2026-12-12 01:00:00+00:00, low)" in row
     assert "at-low-threshold 30% left |" in row
@@ -152,13 +162,13 @@ def test_close_limits_are_shared_with_the_takeover_brief(overseer: tuple[Path, P
     async def check() -> None:
         async with create_connected_server_and_client_session(build(home)) as session:
             meta = {"threadId": "holder-thread"}
-            result = await session.call_tool("dispatch_close", {"id": "finished"}, meta=meta)
+            result = await session.call_tool("dispatch", {"action": "close", "id": "finished"}, meta=meta)
             assert not result.isError
             assert result.content == [TextContent(type="text", text=f"skip: dispatch finished (already closed)\n{row}")]
-            brief = await session.call_tool("takeover_brief", {"repo": str(repo)}, meta=meta)
+            brief = await session.call_tool("status", {"view": "takeover", "repo": str(repo)}, meta=meta)
             assert not brief.isError
             assert brief.structuredContent is not None
-            assert brief.structuredContent["limits"] == ["codex-a: unlimited", row]
+            assert brief.structuredContent["result"]["limits"] == ["codex-a: unlimited", row]
 
     anyio.run(check)
     assert probes == ["claude", "codex"]
@@ -172,12 +182,12 @@ def test_close_survives_a_probe_exception(overseer: tuple[Path, Path], monkeypat
         raise RuntimeError("private diagnostic")
 
     monkeypatch.setattr(limits, "probe", broken_probe)
-    assert run(["dispatch-close", "finished"]) == 0
+    assert run(["mcp", "dispatch", "-p", "action", "close", "-p", "id", "finished"]) == 0
     first = capsys.readouterr()
-    assert first.out.splitlines() == ["closed: dispatch finished", "claude-a: unknown (could not read limit status)"]
+    assert json.loads(first.out)["data"].splitlines() == ["closed: dispatch finished", "claude-a: unknown (could not read limit status)"]
     assert "private diagnostic" not in first.err
-    assert run(["dispatch-close", "finished"]) == 0
-    assert capsys.readouterr().out.splitlines() == ["skip: dispatch finished (already closed)", "claude-a: unknown (could not read limit status)"]
+    assert run(["mcp", "dispatch", "-p", "action", "close", "-p", "id", "finished"]) == 0
+    assert json.loads(capsys.readouterr().out)["data"].splitlines() == ["skip: dispatch finished (already closed)", "claude-a: unknown (could not read limit status)"]
 
 
 def test_close_survives_an_unreachable_ssh_worker(overseer: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -195,9 +205,9 @@ def test_close_survives_an_unreachable_ssh_worker(overseer: tuple[Path, Path], m
         raise workers.WorkerError("private diagnostic")
 
     monkeypatch.setattr(workers, "connect", offline)
-    assert run(["dispatch-close", "finished"]) == 0
+    assert run(["mcp", "dispatch", "-p", "action", "close", "-p", "id", "finished"]) == 0
     result = capsys.readouterr()
-    assert result.out.splitlines() == ["closed: dispatch finished", "claude-remote: unknown (worker unreachable)"]
+    assert json.loads(result.out)["data"].splitlines() == ["closed: dispatch finished", "claude-remote: unknown (worker unreachable)"]
     assert "private diagnostic" not in result.err
     assert calls == [("build-box", "probe")]
 
@@ -210,8 +220,8 @@ def test_close_reports_unavailable_contained_quota(overseer: tuple[Path, Path], 
         pytest.fail("close must not start a guest probe")
 
     monkeypatch.setattr(limits, "probe", unexpected_probe)
-    assert run(["dispatch-close", "finished"]) == 0
-    assert capsys.readouterr().out.splitlines() == ["closed: dispatch finished", "claude-guest: unknown (container check unavailable)"]
+    assert run(["mcp", "dispatch", "-p", "action", "close", "-p", "id", "finished"]) == 0
+    assert json.loads(capsys.readouterr().out)["data"].splitlines() == ["closed: dispatch finished", "claude-guest: unknown (container check unavailable)"]
 
 
 @pytest.mark.parametrize("account_change", ["removed", "rebound"])
@@ -231,5 +241,5 @@ def test_close_survives_an_unavailable_account(overseer: tuple[Path, Path], acco
         pytest.fail("closing a run with a removed or rebound account must not probe")
 
     monkeypatch.setattr(limits, "probe", unexpected_probe)
-    assert run(["dispatch-close", "finished"]) == 0
-    assert capsys.readouterr().out.splitlines() == ["closed: dispatch finished", "claude-a: unknown (account unavailable)"]
+    assert run(["mcp", "dispatch", "-p", "action", "close", "-p", "id", "finished"]) == 0
+    assert json.loads(capsys.readouterr().out)["data"].splitlines() == ["closed: dispatch finished", "claude-a: unknown (account unavailable)"]

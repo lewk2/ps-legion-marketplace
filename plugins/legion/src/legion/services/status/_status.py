@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 def repository_line(repository: RepositoryStatus) -> str:
     if repository.mode == "none":
         return "repo none"
-    return f"repo {repository.mode}   lease: {repository.lease}   handoff: {'yes' if repository.handoff else 'no'}"
+    return f"repo {repository.mode}   newest tag: {repository.newest_tag or 'none'}   handoff: {'yes' if repository.handoff else 'no'}"
 
 
 def strategy_line(strategy: StrategySummary) -> str:

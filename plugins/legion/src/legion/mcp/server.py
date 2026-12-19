@@ -1,6 +1,5 @@
 import _thread
 import contextlib
-import json
 import os
 import shutil
 import subprocess
@@ -8,6 +7,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Annotated, Literal, Optional
@@ -19,28 +19,53 @@ from anyio.abc import (
     Process,
 )
 from mcp.server.fastmcp import Context, FastMCP
-from mcp.types import ToolAnnotations
-from pydantic import Field, TypeAdapter
+from mcp.shared.memory import create_connected_server_and_client_session
+from mcp.types import (
+    CallToolRequest,
+    CallToolResult,
+    ServerResult,
+    TextContent,
+    ToolAnnotations,
+)
+from pydantic import (
+    Field,
+    JsonValue,
+    TypeAdapter,
+    ValidationError,
+)
 
 from legion.cli import _resolve_home
+from legion.cli._answer import Answer, failure
 from legion.core import _process, _stop_event
-from legion.core._home import legion_home
+from legion.core._context import ContextFiles, ContextState, overseer_pack
+from legion.core._home import legion_home, resolve_directory
 from legion.core._run import hidden_creation_flags, is_member
 from legion.core._strategy_models import TITLE_LIMIT, ActivityLog
+from legion.mcp._bridge import MEMBER_BRIDGE_REFUSAL, JsonObject
+from legion.mcp._paging import (
+    Page,
+    PageBudget,
+    PageNumber,
+    paged,
+)
 from legion.services.dispatch import (
+    CollectResult,
     Receipt,
     Request,
     close_dispatch,
+    collect,
     progress as dispatch_progress,
     start,
 )
 from legion.services.dispatch._admit import DispatchId
 from legion.services.limits import AccountLimits
 from legion.services.limits.limit_probes import PROBE_SECONDS
+from legion.services.repository._repository import requesting_launch_id, require_guardian
 from legion.services.status import StatusReport
-from legion.services.status._remember import MemoryReceipt, MemoryScope
-from legion.services.status._takeover import TakeoverBrief, takeover_brief as read_takeover_brief
+from legion.services.status._remember import MemoryReceipt, MemoryScope, remember
+from legion.services.status._takeover import TakeoverBrief, overseer_repository, takeover_brief as read_takeover_brief
 from legion.services.strategy import StrategyError, Target
+from legion.services.strategy import activity as read_activity
 from legion.services.strategy import write as write_strategy
 from legion.services.strategy._write import BacklogAction, GoalAction
 
@@ -48,18 +73,13 @@ from legion.services.strategy._write import BacklogAction, GoalAction
 CALL_BUDGET = 25.0
 # How long the server gets to end on its own after the stop event, before the process is ended.
 STOP_GRACE_SECONDS = 2.0
+_call_warnings: ContextVar[list[str]] = ContextVar("call_warnings")
 
 
 @dataclass(frozen=True)
 class _StartedProcess:
     process: Process
     identity: psutil.Process | None
-
-
-# Members may read goals and the backlog.
-def _refuse_member(message: str = "Legion members do not use MCP tools") -> None:
-    if is_member(os.environ):
-        raise ValueError(message)
 
 
 # Tools backed by the CLI run it as a child process, so cancelling a call means ending that process tree.
@@ -70,17 +90,28 @@ async def _run_cli(
     cwd: Optional[Path] = None,
     *,
     budget: float = CALL_BUDGET,
-) -> bytes:
+) -> JsonValue:
     deadline = anyio.current_time() + budget
     temp = Path(tempfile.mkdtemp(prefix="legion-mcp-"))
     try:
         environment = {**os.environ, "TEMP": str(temp), "TMP": str(temp), "TMPDIR": str(temp)}
-        return await _run_child(arguments, home, cwd, environment, deadline)
+        returncode, output, errors = await _run_child(arguments, home, cwd, environment, deadline)
     finally:
         shutil.rmtree(temp, ignore_errors=True)
+    try:
+        answer = Answer.model_validate_json(output)
+    except ValidationError:
+        if returncode == 0:
+            raise
+    else:
+        if answer.error is not None:
+            raise ValueError(answer.error["message"])
+        if returncode == 0:
+            return answer.data
+    raise ValueError(errors.decode("utf-8", errors="replace").strip() or f"legion exited with {returncode}")
 
 
-async def _run_child(arguments: list[str], home: Optional[Path], cwd: Optional[Path], environment: dict[str, str], deadline: float) -> bytes:
+async def _run_child(arguments: list[str], home: Optional[Path], cwd: Optional[Path], environment: dict[str, str], deadline: float) -> tuple[int, bytearray, bytearray]:
     # -I keeps a repository-local module in the working folder from shadowing the installed package.
     command = [sys.executable, "-I", "-m", "legion.cli", *(["--home", str(home)] if home is not None else []), *arguments]
     output = bytearray()
@@ -99,7 +130,7 @@ async def _run_child(arguments: list[str], home: Optional[Path], cwd: Optional[P
                 assert process.stderr is not None
                 group.start_soon(collect, process.stdout, output)
                 group.start_soon(collect, process.stderr, errors)
-            await process.wait()
+            returncode = await process.wait()
     except TimeoutError:
         raise ValueError("MCP call deadline exceeded") from None
     finally:
@@ -110,9 +141,7 @@ async def _run_child(arguments: list[str], home: Optional[Path], cwd: Optional[P
                     await anyio.to_thread.run_sync(_process.end_tree, child.identity)
             finally:
                 await process.aclose()
-    if process.returncode != 0:
-        raise ValueError(errors.decode("utf-8", errors="replace").strip() or f"legion exited with {process.returncode}")
-    return bytes(output)
+    return returncode, output, errors
 
 
 # Starting is short; shielding it means a started child is always known to the cleanup of its caller.
@@ -135,121 +164,271 @@ async def _finish_in_thread[T](operation: Callable[[], T]) -> T:
         await anyio.lowlevel.checkpoint_if_cancelled()
 
 
-def _add_takeover_tools(server: FastMCP, home: Path | None) -> None:
+def _progress_sender(ctx: Context, *, limit_check: bool = False) -> Callable[[str], None] | None:
+    meta = ctx.request_context.meta
+    if meta is None or meta.progressToken is None:
+        return None
+    # Takeover probes use their own thread pool.
+    token = anyio.lowlevel.current_token()
+    updates = 0
+
+    async def notify(message: str) -> None:
+        nonlocal updates
+        updates += 1
+        with anyio.move_on_after(1, shield=True), contextlib.suppress(anyio.BrokenResourceError, anyio.ClosedResourceError):
+            await ctx.report_progress(updates, message=f"Checking limits for {message}..." if limit_check else message)
+
+    def send(message: str) -> None:
+        anyio.from_thread.run(notify, message, token=token)
+
+    return send
+
+
+def _add_context_tools(server: FastMCP, home: Path | None) -> None:
     @server.tool(
-        description="Read takeover context and account limits once per takeover and after context compaction, after `legion context refresh` and a full read of its pack. Requires a Guardian launch.",
-        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True),
+        description="Read this Guardian launch's context. Follow next until empty and join the page text.",
+        annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
     )
-    async def takeover_brief(repo: str | None = None) -> TakeoverBrief:
-        _refuse_member("Legion members cannot read a takeover brief.")
-        folder = Path(repo) if repo is not None else Path.cwd()
-        return await _finish_in_thread(lambda: read_takeover_brief(folder, _resolve_home(home)))
+    async def context(page: PageNumber = 1, tag: str | None = None, max_tokens: PageBudget = None) -> str | Page:
+        context_home = resolve_directory(legion_home(_resolve_home(home)))
+        launch = await anyio.to_thread.run_sync(lambda: require_guardian(overseer_repository(Path.cwd(), "read context"), context_home))
+
+        files = ContextFiles(context_home, launch)
+
+        async def produce() -> str:
+            return await anyio.to_thread.run_sync(lambda: overseer_pack(context_home, launch).text)
+
+        async def complete(read_tag: str) -> None:
+            await _finish_in_thread(lambda: files.write_state(ContextState(read_tag, time.time())))
+
+        return await paged("context", produce, home=context_home, scope=[launch.launch_id], page=page, tag=tag, max_tokens=max_tokens, complete=complete)
 
     @server.tool(
         description="Save one durable owner choice or lesson for later sessions. Requires a Guardian launch for the repository.",
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False),
     )
-    async def remember(text: str, scope: MemoryScope = "repo", repo: str | None = None, override: bool = False) -> MemoryReceipt:
-        repo_args = ["--repo", repo] if repo is not None else []
-        override_args = ["--override"] if override else []
-        arguments = ["remember", "--scope", scope, "--json", *repo_args, *override_args, "--", text]
-        report = await _run_cli(arguments, home)
-        return MemoryReceipt.model_validate_json(report)
+    async def context_write(action: Literal["add"], text: str, repo: str | None = None, scope: MemoryScope = "repo", override: bool = False) -> Annotated[CallToolResult, MemoryReceipt]:
+        del action  # The schema accepts only add.
+        folder = Path(repo) if repo is not None else Path.cwd()
+        selected_home = _resolve_home(home)
+        warnings: list[str] = []
+        receipt = await _finish_in_thread(lambda: remember(folder, selected_home, text, scope, override=override, warn=warnings.append))
+        return CallToolResult(
+            content=[TextContent(type="text", text=receipt.model_dump_json())],
+            structuredContent=receipt.model_dump(mode="json"),
+            _meta={"warnings": warnings} if warnings else None,
+        )
+
+    for name in ("context", "context_write"):
+        registered = server._tool_manager.get_tool(name)
+        assert registered is not None
+        registered.parameters["additionalProperties"] = False
 
 
-def _add_dispatch_tools(server: FastMCP, home: Path | None) -> None:
+def _add_dispatch_tool(server: FastMCP, home: Path | None) -> None:
     @server.tool(
-        description="Start a detached member and return its receipt. Repeat an interrupted call with the same ID and inputs.",
+        description=(
+            "Start a detached member with request and return its receipt. Repeat an interrupted start with the same inputs. "
+            "Use progress with id for the latest output, including skipped bytes. "
+            "Use collect with id to recover a result. Set abandon only with the owner's approval. "
+            "Use close with id to record closure and show account limits. Start, collect and close require a Guardian launch."
+        ),
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True),
     )
-    async def dispatch(request: Request, ctx: Context) -> Receipt:
+    async def dispatch(
+        ctx: Context, action: Literal["start", "progress", "collect", "close"], request: Request | None = None, id: DispatchId | None = None, abandon: bool = False
+    ) -> Receipt | CollectResult | str:
         dispatch_home = legion_home(_resolve_home(home))
-        updates = 0
+        if action == "progress":
+            assert id is not None  # Required by action validation.
+            return await anyio.to_thread.run_sync(dispatch_progress, dispatch_home, id)
 
-        async def notify(progress: int, message: str) -> None:
-            # A cancelled or stalled connection must not stop admission.
-            with anyio.move_on_after(1, shield=True), contextlib.suppress(anyio.BrokenResourceError, anyio.ClosedResourceError):
-                await ctx.report_progress(progress, message=message)
+        progress = _progress_sender(ctx, limit_check=action == "close")
+        if action == "start":
+            assert request is not None
+            return await _finish_in_thread(lambda: start(dispatch_home, request, copy_progress=progress))
 
-        def copy_progress(message: str) -> None:
-            nonlocal updates
-            updates += 1
-            anyio.from_thread.run(notify, updates, message)
+        assert id is not None
+        if action == "collect":
 
-        meta = ctx.request_context.meta
-        progress = copy_progress if meta is not None and meta.progressToken is not None else None
-        # Keep admission running if the caller cancels after the worker starts.
-        return await _finish_in_thread(lambda: start(dispatch_home, request, copy_progress=progress))
+            def settle() -> CollectResult:
+                if progress is not None:
+                    progress(f"Collecting dispatch {id}...")
+                return collect(dispatch_home, id, abandon=abandon, warn=_call_warnings.get().append)
 
+            return await _finish_in_thread(settle)
+        return await _finish_in_thread(lambda: close_dispatch(dispatch_home, id, progress=progress, warn=_call_warnings.get().append))
+
+
+def _folder_key(folder: Path) -> str:
+    return os.path.normcase(str(resolve_directory(folder)))
+
+
+async def _read_strategy(
+    home: Path | None, group: str, action: str, identifier: str | None, all_items: bool, repo: str | None, page: int, tag: str | None, max_tokens: int | None
+) -> dict[str, object] | Page:
+    if (action == "show") != (identifier is not None):
+        raise ValueError("id is required for show and not allowed for list")
+    folder = Path(repo) if repo is not None else Path.cwd()
+
+    async def produce() -> dict[str, object]:
+        arguments = [group, action, *([identifier] if identifier is not None else []), "--json", *(["--all"] if all_items else [])]
+        return TypeAdapter(dict[str, object]).validate_python(await _run_cli(arguments, home, folder))
+
+    return await paged(group, produce, home=legion_home(_resolve_home(home)), scope=[action, identifier, all_items, _folder_key(folder)], page=page, tag=tag, max_tokens=max_tokens)
+
+
+def _add_status_tool(server: FastMCP, home: Path | None) -> None:
     @server.tool(
-        description="Close a finished dispatch and show its account limits. Requires a Guardian launch for the run's repository. The journal keeps the closed run.",
-        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=True),
-    )
-    async def dispatch_close(id: DispatchId) -> str:
-        return await _finish_in_thread(lambda: close_dispatch(legion_home(_resolve_home(home)), id))
-
-    @server.tool(
-        description="Read the latest output from a remote member, with a count of skipped bytes.",
+        description=(
+            "Read Legion status for a repository. The overview includes local version and process checks. "
+            "Read the takeover view for context and account limits once per takeover and after context compaction, "
+            "after reading all of `context`. The takeover view requires a Guardian launch. "
+            "For a paged report, follow next until empty and join the page text."
+        ),
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=True),
     )
-    async def progress(id: DispatchId) -> str:
-        _refuse_member("a member cannot read dispatch progress")
-        return await anyio.to_thread.run_sync(lambda: dispatch_progress(legion_home(_resolve_home(home)), id))
+    async def status(
+        ctx: Context,
+        view: Literal["overview", "takeover"] = "overview",
+        repo: str | None = None,
+        page: PageNumber = 1,
+        tag: str | None = None,
+        max_tokens: PageBudget = None,
+    ) -> StatusReport | TakeoverBrief | Page:
+        folder = Path(repo) if repo is not None else Path.cwd()
+        selected_home = _resolve_home(home)
+        paging_home = resolve_directory(legion_home(selected_home))
+        launch_id = requesting_launch_id() if view == "takeover" else None
+        if view == "takeover" and tag is not None:
+            receipt = await anyio.to_thread.run_sync(lambda: require_guardian(overseer_repository(folder, "read a takeover brief"), paging_home))
+            launch_id = receipt.launch_id
+        folder_key = _folder_key(folder)
+
+        progress = _progress_sender(ctx, limit_check=True)
+
+        async def produce() -> StatusReport | TakeoverBrief:
+            if view == "overview":
+                return StatusReport.model_validate(await _run_cli(["status", "--json"], home, folder))
+            return await _finish_in_thread(lambda: read_takeover_brief(folder, selected_home, progress=progress))
+
+        return await paged("status", produce, home=paging_home, scope=[view, folder_key, launch_id], page=page, tag=tag, max_tokens=max_tokens)
+
+
+_DISPATCH_ARGUMENTS: dict[str, tuple[set[str], set[str]]] = {  # Required and optional keys by action.
+    "start": ({"request"}, set()),
+    "progress": ({"id"}, set()),
+    "collect": ({"id"}, {"abandon"}),
+    "close": ({"id"}, set()),
+}
+
+
+def _tool_call_error(request: CallToolRequest) -> str | None:
+    if is_member(os.environ):
+        return "Legion members do not use MCP tools"
+    if request.params.name != "dispatch":
+        return None
+    arguments = request.params.arguments or {}
+    action = arguments.get("action")
+    if isinstance(action, str) and action in _DISPATCH_ARGUMENTS:
+        # Check supplied keys before FastMCP fills defaults. The generated schema checks types and the action enum.
+        required, optional = _DISPATCH_ARGUMENTS[action]
+        if missing := sorted(key for key in required if arguments.get(key) is None):
+            return f"Input validation error: dispatch {action} requires {', '.join(missing)}"
+        if unexpected := sorted(arguments.keys() - required - optional - {"action"}):
+            return f"Input validation error: dispatch {action} does not accept {', '.join(unexpected)}"
+    return None
+
+
+def _check_tool_calls(server: FastMCP) -> None:
+    # FastMCP permits coercion (including JSON strings into arrays) without input validation.
+    protocol = server._mcp_server
+    protocol.call_tool(validate_input=True)(server.call_tool)
+    validated_call = protocol.request_handlers[CallToolRequest]
+
+    async def checked_call(request: CallToolRequest) -> ServerResult:
+        if error := _tool_call_error(request):
+            return ServerResult(CallToolResult(isError=True, content=[TextContent(type="text", text=error)]))
+        warnings: list[str] = []
+        token = _call_warnings.set(warnings)
+        try:
+            result = await validated_call(request)
+        finally:
+            _call_warnings.reset(token)
+        if warnings and isinstance(result.root, CallToolResult) and not result.root.isError:
+            result.root.meta = {**(result.root.meta or {}), "warnings": warnings}
+        return result
+
+    protocol.request_handlers[CallToolRequest] = checked_call
 
 
 def build(home: Optional[Path] = None) -> FastMCP:
     server = FastMCP("legion", log_level="ERROR")
-    # FastMCP permits coercion (including JSON strings into arrays) by default.
-    server._mcp_server.call_tool(validate_input=True)(server.call_tool)
+    _check_tool_calls(server)
 
-    @server.tool(description="Read Legion status for a repository, with local version and process checks.", annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False))
-    async def status(repo: Optional[str] = None) -> StatusReport:
-        _refuse_member()
-        report = await _run_cli(["status", "--json"], home, Path(repo) if repo is not None else None)
-        return StatusReport.model_validate_json(report)
-
-    _add_takeover_tools(server, home)
+    _add_status_tool(server, home)
+    _add_context_tools(server, home)
 
     @server.tool(
         description="Check quota live for named accounts and show running member counts. Each call returns that call's reading, or unknown with the reason.",
         annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, openWorldHint=True),
     )
     async def limits(accounts: list[str]) -> list[AccountLimits]:
-        _refuse_member()
         arguments = ["limits", "--json"]
         for account in accounts:
             arguments += ["--id", account]
-        return TypeAdapter(list[AccountLimits]).validate_json(await _run_cli(arguments, home, budget=CALL_BUDGET + 2 * PROBE_SECONDS * len(accounts)))
+        return TypeAdapter(list[AccountLimits]).validate_python(await _run_cli(arguments, home, budget=CALL_BUDGET + 2 * PROBE_SECONDS * len(accounts)))
 
-    _add_dispatch_tools(server, home)
-
-    async def read_strategy(group: str, action: str, identifier: Optional[str], all_items: bool, repo: Optional[str]) -> dict[str, object]:
-        if (action == "show") != (identifier is not None):
-            raise ValueError("id is required for show and not allowed for list")
-        arguments = [group, action, *([identifier] if identifier is not None else []), "--json", *(["--all"] if all_items else [])]
-        return json.loads(await _run_cli(arguments, home, Path(repo) if repo is not None else None))
+    _add_dispatch_tool(server, home)
 
     @server.tool(
-        description="List goals, or show one by id or unique title part, in the same JSON as legion goals, with the tag of each file read. all=true adds closed items from history.",
+        description="List goals, or show one by id or unique title part, with the tag of each file read. all=true adds closed items from history.",
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
     )
-    async def goals(action: Literal["list", "show"], id: Optional[str] = None, all: bool = False, repo: Optional[str] = None) -> dict[str, object]:
-        return await read_strategy("goals", action, id, all, repo)
+    async def goals(
+        action: Literal["list", "show"],
+        id: str | None = None,
+        all: bool = False,
+        repo: str | None = None,
+        page: PageNumber = 1,
+        tag: str | None = None,
+        max_tokens: PageBudget = None,
+    ) -> dict[str, object] | Page:
+        return await _read_strategy(home, "goals", action, id, all, repo, page, tag, max_tokens)
 
     @server.tool(
-        description="List the backlog, or show one item by id, in the same JSON as legion backlog, with the tag of each file read. all=true adds closed items from history.",
+        description="List the backlog, or show one item by id, with the tag of each file read. all=true adds closed items from history.",
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
     )
-    async def backlog(action: Literal["list", "show"], id: Optional[str] = None, all: bool = False, repo: Optional[str] = None) -> dict[str, object]:
-        return await read_strategy("backlog", action, id, all, repo)
+    async def backlog(
+        action: Literal["list", "show"],
+        id: str | None = None,
+        all: bool = False,
+        repo: str | None = None,
+        page: PageNumber = 1,
+        tag: str | None = None,
+        max_tokens: PageBudget = None,
+    ) -> dict[str, object] | Page:
+        return await _read_strategy(home, "backlog", action, id, all, repo, page, tag, max_tokens)
 
     @server.tool(
         description="Read the roadmap changes made since a tag, oldest first, from the activity log. A tag older than the log, or none, answers read fresh.",
         annotations=ToolAnnotations(readOnlyHint=True, openWorldHint=False),
     )
-    async def activity(since: str, repo: Optional[str] = None) -> ActivityLog:
-        _refuse_member("Legion members cannot read the activity log")
-        return ActivityLog.model_validate_json(await _run_cli(["activity", since, "--json"], home, Path(repo) if repo is not None else None))
+    async def activity(
+        since: str,
+        repo: str | None = None,
+        page: PageNumber = 1,
+        tag: str | None = None,
+        max_tokens: PageBudget = None,
+    ) -> ActivityLog | Page:
+        folder = Path(repo) if repo is not None else Path.cwd()
+        owner_home = legion_home(_resolve_home(home))
+
+        async def produce() -> ActivityLog:
+            return await anyio.to_thread.run_sync(read_activity, folder, since)
+
+        return await paged("activity", produce, home=owner_home, scope=[since, _folder_key(folder)], page=page, tag=tag, max_tokens=max_tokens)
 
     # Writes run in this process, one short call each; the lock and Git calls have their own limits inside the 25 s budget.
     async def change_strategy(
@@ -312,6 +491,44 @@ def build(home: Optional[Path] = None) -> FastMCP:
         return await change_strategy("backlog", action, item, why, target, repo, intent, tags)
 
     return server
+
+
+# The shell bridge: one call through an in-memory session with the same server, so validation, request context and time limits are MCP's.
+# `arguments` builds the argument object from the tool's input schema; a ValueError from it is a usage problem.
+async def call(home: Optional[Path], tool: str, arguments: Callable[[JsonObject], JsonObject], report: Optional[Callable[[str], None]] = None) -> Answer:
+    if is_member(os.environ):
+        return failure("refused", MEMBER_BRIDGE_REFUSAL)
+    server = build(home)
+
+    async def on_progress(progress: float, total: float | None, message: str | None) -> None:
+        # The SDK fixes this signature; only the message is shown.
+        del progress, total
+        if report is not None and message is not None:
+            report(message)
+
+    async with create_connected_server_and_client_session(server) as session:
+        listed = {item.name: item for item in (await session.list_tools()).tools}
+        if tool not in listed:
+            return failure("usage", f"unknown tool {tool!r}; run legion mcp --help")
+        schema = listed[tool].inputSchema
+        try:
+            argument_object = arguments(schema)
+        except ValueError as error:
+            return failure("usage", str(error))
+        if "max_tokens" in schema.get("properties", {}):
+            argument_object.setdefault("max_tokens", 0)
+        result = await session.call_tool(tool, argument_object, progress_callback=on_progress)
+    text = "\n".join(part.text for part in result.content if isinstance(part, TextContent))
+    if result.isError:
+        text = text.removeprefix(f"Error executing tool {tool}: ")
+        return failure("usage" if text.startswith("Input validation error") else "failed", text)
+    data: JsonValue = result.structuredContent if result.structuredContent is not None else text
+    # The SDK wraps unions, lists and strings as {"result": value}.
+    registered = server._tool_manager.get_tool(tool)
+    if result.structuredContent is not None and registered is not None and registered.fn_metadata.wrap_output:
+        data = result.structuredContent["result"]
+    warnings = (result.meta or {}).get("warnings", [])
+    return Answer(ok=True, data=data, warnings=warnings)
 
 
 # The stop event interrupts the server. A blocked read of stdin cannot be cancelled, so the process ends after a short grace.

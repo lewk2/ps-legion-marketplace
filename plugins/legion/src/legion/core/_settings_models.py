@@ -480,10 +480,8 @@ class Hooks(ToolModel):
     hint: str
     rules_file: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*\.md$")] | None = None
     import_prefix: Text | None = None
-    thread_env: EnvironmentName | None = None
-    thread_meta: Text | None = None
     thread_evidence: Annotated[list[Text], Field(min_length=3, max_length=3, description="Launch thread for resume and inbox nudges (event field, matching value, and ID field).")] | None = None
-    turn_end: Annotated[list[Text], Field(min_length=2, max_length=3, description="Event field, matching value, and optional conversation field.")] | None = None
+    turn_end: Annotated[list[Text], Field(min_length=2, max_length=2, description="Event field and matching value.")] | None = None
 
 
 class Platform(ToolModel):

@@ -13,6 +13,7 @@ import psutil
 from fake_log import append_json_line
 
 CONFIG = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "copilot": "COPILOT_HOME"}
+BANNERS = {"claude": "2.1.0 (Claude Code)", "codex": "codex-cli 0.172.0", "copilot": "GitHub Copilot CLI 1.0.125."}
 MARKETPLACE = "ps-legion-marketplace"
 PLUGIN = f"legion@{MARKETPLACE}"
 
@@ -93,6 +94,13 @@ def sample_listing(args: list[str]) -> int:
 
 
 def main(tool: str, args: list[str]) -> int:
+    if args == (["--no-auto-update", "--version"] if tool == "copilot" else ["--version"]):
+        print(BANNERS[tool])
+        return 0
+    return plugin_command(tool, args)
+
+
+def plugin_command(tool: str, args: list[str]) -> int:
     folder = Path(os.environ[CONFIG[tool]])
     folder.mkdir(parents=True, exist_ok=True)
     log_call(folder / "fake-cli.log", args)

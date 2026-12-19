@@ -12,7 +12,7 @@ import pytest
 from click.testing import CliRunner, Result
 from cli_runner import run
 from filelock import FileLock
-from lease_fakes import authorize, register_launch
+from launch_fakes import authorize, register_launch
 import test_repository
 
 from legion.cli import main
@@ -311,7 +311,7 @@ def test_dismiss_refuses_non_guardian_markers(repo: Path, marker: str, monkeypat
         monkeypatch.setenv("LEGION_TASK", "fixture-task")
     result = legion("dismiss", "--yes")
     assert result.exit_code == 1, result.output
-    assert ("member session" if marker in ("member", "task") else "no Guardian launch") in result.output
+    assert ("Legion members cannot run" if marker in ("member", "task") else "no Guardian launch") in result.output
     assert (repo / ".legion").exists()
 
 

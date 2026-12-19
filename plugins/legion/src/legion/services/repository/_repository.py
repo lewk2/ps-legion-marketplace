@@ -13,9 +13,12 @@ from legion.core._home import (
     check_guardian_id,
     guardian_profile,
     owner_path_safe,
+    resolve_directory,
+    same_path,
 )
+from legion.core._launch_record import LAUNCH_ID, GuardianLaunch, read_guardian_launch
 from legion.core._plugin import PLUGIN_ROOT
-from legion.core._run import run_command
+from legion.core._run import is_member, run_command
 from legion.core._settings_models import ToolDescriptor
 from legion.core._text import (
     OVERRIDES_HEADING,
@@ -200,6 +203,18 @@ def read_guardian(repo: Path, home: Path) -> str | None:
         return guardian if guardian and guardian_profile(home, guardian).is_file() else None
     except ValueError as error:
         raise RepositoryError(f"{GUARDIAN_FILE}: {error}") from None
+
+
+def requesting_launch_id() -> str:
+    return "" if is_member(os.environ) else os.environ.get(LAUNCH_ID, "")
+
+
+def require_guardian(repo: Path, home: Path) -> GuardianLaunch:
+    # The launch receipt proves the caller is a Guardian launched for this repository.
+    launch = read_guardian_launch(home, requesting_launch_id())
+    if launch is None or not same_path(launch.repo, resolve_directory(repo)):
+        raise RepositoryError(f"open this repository through Legion: no Guardian launch for {repo}")
+    return launch
 
 
 def write_guardian(repo: Path, guardian: str) -> list[str]:

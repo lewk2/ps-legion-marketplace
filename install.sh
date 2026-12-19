@@ -161,7 +161,17 @@ install_uv() {
     mv -f "$target/uv.new" "$target/uv"
 }
 
+run_legion() {
+    set -- "$uv" run --project "$project" --frozen --quiet legion --home "$HOME" "$@"
+    if [ "$worker$cleanup" = 00 ]; then
+        LEGION_BOOTSTRAP_PATH=$original_path "$@"
+    else
+        "$@"
+    fi
+}
+
 main() {
+    unset LEGION_BOOTSTRAP_PATH original_path
     yes=0; dry_run=0; cleanup=0; update=0; purge=0; ref=stable; source=
     worker=0; identity=; intent=; tools=; temporary=; worker_step=
     while [ "$#" -gt 0 ]; do
@@ -248,7 +258,8 @@ main() {
         [ "$cleanup" = 1 ] || find_uv || fail 'uv was installed but could not be found; open a new terminal and run the bootstrap again.'
         [ "$worker" = 0 ] || step uv installed
     fi
-    PATH=$(dirname "$uv"):$PATH
+    original_path=${PATH-}
+    PATH=$(dirname "$uv")${PATH:+:$PATH}
     export PATH
 
     # Previews never let uv download Python; an ordinary run asks first.
@@ -289,12 +300,12 @@ main() {
     # The one-line command consumes stdin; the installer's questions come from the terminal.
     status=0
     if [ "$worker" = 1 ]; then
-        "$uv" run --project "$project" --frozen --quiet legion --home "$HOME" "$@" </dev/null
+        run_legion "$@" </dev/null
         step legion installed
         printf 'legion-deploy done\n'
     elif ( : </dev/tty ) 2>/dev/null; then
-        "$uv" run --project "$project" --frozen --quiet legion --home "$HOME" "$@" </dev/tty || status=$?
-    else "$uv" run --project "$project" --frozen --quiet legion --home "$HOME" "$@" || status=$?; fi
+        run_legion "$@" </dev/tty || status=$?
+    else run_legion "$@" || status=$?; fi
     return "$status"
 }
 

@@ -72,7 +72,7 @@ from legion.services.dispatch._remote_run import probe_worker_account
 from legion.services.dispatch._security import SecurityError
 from legion.services.dispatch._tool_version import require_local_member_version, require_member_version
 from legion.services.limits._summary import limit_summary
-from legion.services.repository import _guard, _lease
+from legion.services.repository import _guard, _repository
 from legion.services.runs._entry import RunLayout, RunRefusalError, run_layout
 from legion.services.strategy import _activity
 from legion.services.workers._setup import DIFFERENT_MACHINE, read_hello, refusal
@@ -661,7 +661,7 @@ def _reserve_and_spawn(
             model=request.model,
             mode=request.mode,
             caller=guardian.guardian,
-            launch_id=guardian.lease.launch_id,
+            launch_id=guardian.launch_id,
             expected_minutes=request.expected_minutes,
             launch=launch,
         )
@@ -694,6 +694,11 @@ def _require_repository(repo: Path) -> None:
         raise _RefusalError(f"{repo} is not a Git repository")
 
 
+def _require_orchestrated(repo: Path) -> None:
+    if _repository.repository_mode(repo) == "none":  # Dismiss can remove the scaffold while a caller waits for the guard.
+        raise _RefusalError("this repository is not orchestrated")
+
+
 def close_dispatch(
     home: Path,
     id: str,
@@ -710,7 +715,7 @@ def close_dispatch(
     launch = json.loads(row["launch"])
     repo = _home.resolve_directory(Path(request["repo"]))
     with _guard.guard(repo) as guard:
-        caller = _lease.require_guardian(repo, home)
+        caller = _repository.require_guardian(repo, home)
         result = _journal.close_dispatch(home, id)
         if result.startswith("closed:"):
             if git_dir := launch.get("review_git_dir"):
@@ -826,7 +831,7 @@ def _admit(home: Path, request: Request, *, copy_progress: Callable[[str], None]
         if is_member(os.environ):
             raise _RefusalError("a member cannot dispatch another member")
         request = _normalize(request)
-        _lease.require_guardian(request.repo, home)
+        _repository.require_guardian(request.repo, home)
         preflight_error: Exception | None = None
         plan = agent = previous = None
         bound_account = worker = None
@@ -904,7 +909,8 @@ def _admit(home: Path, request: Request, *, copy_progress: Callable[[str], None]
                 assert layout is not None
                 _require_repository(request.repo)
                 with _guard.guard(request.repo) as guard, ExitStack() as preparing:
-                    guardian = _lease.require_guardian(request.repo, home)
+                    _require_orchestrated(request.repo)
+                    guardian = _repository.require_guardian(request.repo, home)
                     _require_no_update(home)
                     if worker.kind == "local":
                         target(agent, get_tool(agent.tool), home, worker=worker)
@@ -931,8 +937,8 @@ def _admit(home: Path, request: Request, *, copy_progress: Callable[[str], None]
     except (
         _RefusalError,
         _attachments.AttachmentError,
+        _repository.RepositoryError,
         SecurityError,
-        _lease.LeaseError,
         _settings_io.SettingsError,
         AccountError,
         LauncherError,

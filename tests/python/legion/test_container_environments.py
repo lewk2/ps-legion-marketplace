@@ -160,7 +160,7 @@ def test_lock_refuses_programfiles_grants_before_contacting_docker(owner_lock: O
 @pytest.mark.parametrize(
     ("restriction", "message"),
     [
-        ("member", "A member cannot lock a container environment."),
+        ("member", "Error: Legion members cannot run legion commands"),
         ("pipe", "Run legion container lock analysis in an interactive owner terminal."),
         ("outside", "Run legion container lock analysis from the host repository."),
         ("windows", "Docker is running Windows containers; switch Docker Desktop to Linux containers."),

@@ -36,6 +36,7 @@ from legion.services.dispatch import (
     record_update_stop,
 )
 from legion.services.dispatch._journal import (
+    COLLECT_COMMAND,
     FORGET_CONTAINER_HINT,
     Dispatch,
 )
@@ -117,7 +118,7 @@ def path_missing(uv: str) -> bool:
 def _saved_path() -> str:
     if sys.platform == "win32":
         return os.pathsep.join(_user_path.persistent_folders())
-    return os.environ.get("PATH", "")
+    return os.environ.get("LEGION_BOOTSTRAP_PATH", os.environ.get("PATH", ""))
 
 
 # The lock file's exact versions, written into a folder of its own, which the caller removes.
@@ -149,7 +150,8 @@ def dispatch_stop_warnings(home: Path) -> list[str]:
         reconcile(home)
         return [
             f"Warning: dispatch {row.id} ({row.account}, started {row.started or 'pending'}) will be stopped and force-ended "
-            f"if it is still running after {_stop_event.WAIT_SECONDS:g} seconds. Settle any outstanding result with legion collect {row.id} before reusing its worktree."
+            f"if it is still running after {_stop_event.WAIT_SECONDS:g} seconds. "
+            f"In the Guardian session for the dispatch's repository, run {COLLECT_COMMAND} {row.id} before reusing its worktree."
             for row in read_dispatches(home, include_update_stopped=True)
             if row.state != "stopped" or _dispatch_runner(row) is not None
         ]
@@ -278,18 +280,25 @@ def handover_failure(home: Path) -> str | None:
     return None
 
 
-def _reachable() -> bool:
+def _has_bootstrap_path() -> bool:
+    return sys.platform != "win32" and "LEGION_BOOTSTRAP_PATH" in os.environ
+
+
+def reachable() -> bool:
+    if _has_bootstrap_path():
+        return shutil.which(TOOL, path=_saved_path()) is not None
     return shutil.which(TOOL, path=launch_environment().get("PATH", "")) is not None or (sys.platform == "win32" and shutil.which(TOOL, path=_saved_path()) is not None)
 
 
 def path_repair_needed(uv: str) -> bool:
-    return not _reachable() and path_missing(uv)
+    return not reachable() and path_missing(uv)
 
 
 def _path_result(uv: str, *, update_shell: bool) -> str | None:
     if update_shell and path_missing(uv):
-        run_command(uv, ["tool", "update-shell"])
-    if _reachable():
+        env = launch_environment() | {"PATH": _saved_path()} if _has_bootstrap_path() else None
+        run_command(uv, ["tool", "update-shell"], env=env)
+    if reachable():
         return None
     folder = bin_directory(uv)
     return f"Open a new terminal. If legion is still unavailable, add {folder or "uv's tool folder"} to your PATH."

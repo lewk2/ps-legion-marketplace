@@ -22,8 +22,9 @@ from fake_cli import (
     PLUGIN,
     plugin_root,
 )
-from lease_fakes import authorize
+from launch_fakes import authorize
 from mcp_protocol_fake import Connection
+from strategy_fixtures import write_orchestrated_scaffold
 from ssh_fake import (
     SYSTEM,
     Workers,
@@ -36,6 +37,7 @@ from legion.cli import main
 from legion.core import _home, _plugin, _stop_event
 from legion.core._pack import build_member_pack
 from legion.services.dispatch import (
+    CollectResult,
     DispatchError,
     Request,
     _attachments,
@@ -249,8 +251,11 @@ class Bench:
             )
             snapshot.reserved = True
 
-    def collect(self) -> str:
+    def collect(self) -> CollectResult:
         return collect(self.home, ID)
+
+    def collect_cli(self, *options: str) -> Result:
+        return self.cli("mcp", "dispatch", "-p", "action", "collect", "-p", "id", ID, *options)
 
     def cli(self, *words: str) -> Result:
         return CliRunner().invoke(main, ["--home", str(self.home), *words])
@@ -278,7 +283,8 @@ def bench(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPa
     subprocess.run([*repo_git, "config", "user.name", "Target Author"], check=True)
     subprocess.run([*repo_git, "config", "user.email", "target@example.invalid"], check=True)
     (repo / ".gitignore").write_text(".legion/temp/\n", encoding="ascii")
-    subprocess.run([*repo_git, "add", ".gitignore"], check=True)
+    write_orchestrated_scaffold(repo)
+    subprocess.run([*repo_git, "add", ".gitignore", ".legion"], check=True)
     subprocess.run([*repo_git, "commit", "-qm", "before admission"], check=True)
     subprocess.run([*repo_git, "commit", "--allow-empty", "-qm", "admitted commit"], check=True)
     subprocess.run([*repo_git, "worktree", "add", "-qb", "lane", str(home / "wt")], check=True)
@@ -344,7 +350,7 @@ def bench(tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPa
 def test_cli_and_mcp_limits_probe_the_worker_and_keep_no_saved_evidence(bench: Bench) -> None:
     result = bench.cli("limits", "--json", "--id", ACCOUNT, "--id", ACCOUNT)
     assert result.exit_code == 0, result.output
-    first, repeat = json.loads(result.stdout)
+    first, repeat = json.loads(result.stdout)["data"]
     assert first == repeat
     assert first["rows"][0]["left"] == "60%"
     assert "worker-fixture" not in result.output
@@ -363,7 +369,7 @@ def test_cli_and_mcp_limits_probe_the_worker_and_keep_no_saved_evidence(bench: B
     bench.workers.mark(f"down-{WORKER}")
     result = bench.cli("limits", "--json", "--id", ACCOUNT)
     assert result.exit_code == 0, result.output
-    (offline,) = json.loads(result.stdout)
+    (offline,) = json.loads(result.stdout)["data"]
     assert offline["reason"] == "worker unreachable"
     assert (offline["state"], offline["observed_at"], offline["rows"][0]["left"]) == ("unknown", None, "unknown")
     assert bench.verbs() == ["probe", "probe", "probe"]
@@ -388,7 +394,7 @@ def test_claude_guest_auth_status_groups_pools_and_failure_keeps_pool_and_readin
 
     result = bench.cli("limits", "--json", "--id", ACCOUNT, "--id", mate)
     assert result.exit_code == 0, result.output
-    reports = json.loads(result.stdout)
+    reports = json.loads(result.stdout)["data"]
     assert [report["pool"] for report in reports] == [[ACCOUNT, mate]] * 2
     assert [report["plan"] for report in reports] == ["max", "pro"]
     assert "member@example.test" not in result.output
@@ -406,7 +412,7 @@ def test_claude_guest_auth_status_groups_pools_and_failure_keeps_pool_and_readin
     (accounts / mate / "auth-status.json").unlink()
     result = bench.cli("limits", "--json", "--id", mate)
     assert result.exit_code == 0, result.output
-    [report] = json.loads(result.stdout)
+    [report] = json.loads(result.stdout)["data"]
     assert (report["pool"], report["plan"], report["state"], report["rows"][0]["left"]) == ([ACCOUNT, mate], "pro", "current", "60%")
     assert "private auth diagnostic" not in result.output
 
@@ -418,7 +424,7 @@ def test_worker_renews_expired_claude_login_before_reading_limits(bench: Bench) 
     (account / "renew-login").touch()
     result = bench.cli("limits", "--json", "--id", ACCOUNT)
     assert result.exit_code == 0, result.output
-    (reading,) = json.loads(result.stdout)
+    (reading,) = json.loads(result.stdout)["data"]
     assert (reading["state"], reading["rows"][0]["left"]) == ("current", "60%")
     assert "private diagnostic" not in result.output
     assert bench.verbs() == ["probe"]
@@ -431,7 +437,13 @@ def test_cli_limits_refuses_an_old_worker_record_without_ssh(bench: Bench) -> No
     path.write_text(json.dumps(settings), encoding="utf-8")
     result = bench.cli("limits", "--json", "--id", ACCOUNT)
     assert result.exit_code == 1
-    assert result.stderr.strip() == f"worker {WORKER} was set up before deploy; run legion remote deploy {WORKER} once."
+    assert result.stderr == ""
+    assert json.loads(result.stdout) == {
+        "ok": False,
+        "data": None,
+        "warnings": [],
+        "error": {"code": "failed", "message": f"worker {WORKER} was set up before deploy; run legion remote deploy {WORKER} once."},
+    }
     assert bench.workers.calls() == []
 
 
@@ -449,7 +461,7 @@ def test_worker_reports_current_claude_failure_or_empty_windows(bench: Bench, si
         (account / signal).touch()
     result = bench.cli("limits", "--json", "--id", ACCOUNT)
     assert result.exit_code == 0, result.output
-    (reading,) = json.loads(result.stdout)
+    (reading,) = json.loads(result.stdout)["data"]
     assert (reading["state"], reading["reason"]) == ("unknown", reason)
     assert [(row["window"], row["left"]) for row in reading["rows"]] == [("-", "unknown")]
     assert "worker-fixture" not in result.output
@@ -466,7 +478,7 @@ def test_worker_reports_current_claude_failure_or_empty_windows(bench: Bench, si
     calls = bench.workers.calls()
     result = bench.cli("limits", "--json", "--id", "local")
     assert result.exit_code == 0, result.output
-    (local,) = json.loads(result.stdout)
+    (local,) = json.loads(result.stdout)["data"]
     assert local["reason"] == "not signed in"
     assert local["rows"][0]["left"] == "unknown"
     assert bench.workers.calls() == calls
@@ -492,7 +504,7 @@ def test_limits_of_a_replaced_worker_is_unknown(bench: Bench, blocked: bool) -> 
             hold.unlink()
         result = limits.result(timeout=15)
     assert result.exit_code == 0, result.output
-    (reading,) = json.loads(result.stdout)
+    (reading,) = json.loads(result.stdout)["data"]
     assert reading["state"] == "unknown"
     assert reading["rows"][0]["left"] == "unknown"
     assert not list((bench.home / ".legion/temp/limits").glob("*.json"))
@@ -542,19 +554,21 @@ def test_remote_dispatch_wait_collect_and_close(bench: Bench, monkeypatch: pytes
     assert git is not None
     author = subprocess.check_output([git, "-C", str(worktree), "log", "-1", "--format=%an <%ae>"], text=True).strip()
     assert author == "Target Author <target@example.invalid>"
-    bench.wait_for(Path(receipt.log), "to finish cleanup.")
-    refused = bench.cli("collect", ID)
-    assert refused.exit_code == 4, refused.output
-    assert "cannot be reached" in refused.stderr, refused.output
+    bench.wait_for(Path(receipt.log), f"legion mcp dispatch -p action collect -p id {ID} to finish cleanup.")
+    unreachable = bench.collect_cli()
+    assert unreachable.exit_code == 0, unreachable.output
+    data = json.loads(unreachable.stdout)["data"]
+    assert data["state"] == "unreachable"
+    assert "cannot be reached" in data["message"]
     (bench.workers.state / "drop-reply-discard").unlink()
-    collected = bench.cli("collect", ID)
+    collected = bench.collect_cli()
     assert collected.exit_code == 0, collected.output
-    assert f"skip: dispatch {ID}" in collected.stdout, collected.output
+    assert json.loads(collected.stdout)["data"] == {"state": "settled", "message": f"skip: dispatch {ID} (already collected)"}
 
     connection = Connection(bench.home)
     try:
         connection.ready()
-        connection.send("tools/call", {"name": "dispatch_close", "arguments": {"id": ID}, "_meta": {"threadId": SESSION}}, request=3)
+        connection.send("tools/call", {"name": "dispatch", "arguments": {"action": "close", "id": ID}, "_meta": {"threadId": SESSION}}, request=3)
         payload = connection.receive(3)["result"]
         assert not payload.get("isError"), payload
         result, limits = payload["content"][0]["text"].splitlines()
@@ -748,7 +762,7 @@ def test_failed_stage_keeps_cleanup_without_starting(bench: Bench) -> None:
     assert bench.row()["state"] == "failed"
     assert bench.row()["reason"] == f"Could not send inputs to worker {WORKER}: cannot connect."
     assert json.loads(bench.row()["launch"])["remote"] == "cleanup"
-    assert bench.collect() == f"skip: dispatch {ID} (failed)"
+    assert bench.collect().message == f"skip: dispatch {ID} (failed)"
     assert bench.verbs() == ["probe", "stage", "discard"]
     assert _journal.unsettled(bench.home) == []
     assert not bench.run.exists()
@@ -762,14 +776,19 @@ def test_lost_start_request_is_not_retried(bench: Bench) -> None:
     assert run_dispatch(bench.home, ID, monotonic=lambda: next(clock)) == 0
     assert bench.verbs() == ["probe", "stage", "start"]
     assert bench.remote.state() == "staged"
-    assert wait(bench.home, ID, 0).lines[0].startswith(f"lost: {ID}: no heartbeat from worker build-box since ")
+    waited = wait(bench.home, ID, 0).lines[0]
+    retry = f"legion mcp dispatch -p action collect -p id {ID}"
+    assert waited.startswith(f"lost: {ID}: no heartbeat from worker build-box since ")
+    assert f"{retry} later, or {retry} -p abandon true" in waited
     assert json.loads(bench.row()["launch"])["remote"] == "pending"
-    result = bench.cli("collect", ID)
+    result = bench.collect_cli()
     assert result.exit_code == 1, result.output
-    assert "--abandon" in result.stderr, result.output
-    abandoned = bench.cli("collect", ID, "--abandon")
+    error = json.loads(result.stdout)["error"]
+    assert error["code"] == "failed"
+    assert f"{retry} -p abandon true" in error["message"]
+    abandoned = bench.collect_cli("-p", "abandon", "true")
     assert abandoned.exit_code == 0, abandoned.output
-    assert "remote cleanup done" in abandoned.stdout, abandoned.output
+    assert json.loads(abandoned.stdout)["data"] == {"state": "abandoned", "message": f"abandoned: dispatch {ID}; remote cleanup done"}
     assert not bench.run.exists()
 
 
@@ -828,9 +847,11 @@ def test_silent_run_can_be_collected_later(bench: Bench) -> None:
     heartbeat = bench.run / "heartbeat"
     reply = bench.remote.state()
     assert reply.startswith("running ")
-    running = bench.cli("collect", ID)
-    assert running.exit_code == 5, running.output
-    assert "still running" in running.stderr, running.output
+    running = bench.collect_cli()
+    assert running.exit_code == 0, running.output
+    data = json.loads(running.stdout)["data"]
+    assert data["state"] == "active"
+    assert "still running" in data["message"]
     # A jump in the worker's wall clock leaves the counter used by the host unchanged.
     wall_time = time.time()
     for stamp in (wall_time + 3600, wall_time - 3600):
@@ -838,7 +859,7 @@ def test_silent_run_can_be_collected_later(bench: Bench) -> None:
         assert bench.remote.state() == reply
     (bench.run / "release").touch()
     bench.wait_for(bench.run / "result/result.json")
-    assert bench.collect() == f"collected: dispatch {ID}"
+    assert bench.collect().message == f"collected: dispatch {ID}"
     assert bench.row()["state"] == "done"
     assert bench.row()["session_id"] is None
     assert "collected later" in bench.row()["reason"]
@@ -890,13 +911,13 @@ def test_stop_collects_only_when_the_worker_confirms_the_seal(bench: Bench, seal
                 bench.wait_for(bench.run / "progress.log", "member output")
                 expected = "skipped 0 bytes\nmember output" + os.linesep
                 assert progress(bench.home, ID) == expected
-                output = bench.cli("progress", ID)
+                output = bench.cli("mcp", "dispatch", "-p", "action", "progress", "-p", "id", ID)
                 assert output.exit_code == 0, output.output
-                assert output.stdout == expected, output.output
+                assert json.loads(output.stdout) == {"ok": True, "data": expected, "warnings": [], "error": None}
                 connection = Connection(bench.home)
                 try:
                     connection.ready()
-                    connection.send("tools/call", {"name": "progress", "arguments": {"id": ID}}, request=3)
+                    connection.send("tools/call", {"name": "dispatch", "arguments": {"action": "progress", "id": ID}}, request=3)
                     payload = connection.receive(3)["result"]
                     assert payload["content"][0]["text"] == expected
                 finally:
@@ -913,7 +934,7 @@ def test_stop_collects_only_when_the_worker_confirms_the_seal(bench: Bench, seal
     assert ("result" in bench.verbs()) == sealed
     assert json.loads(row["launch"]).get("remote") == (None if sealed else "pending")
     if not sealed:
-        assert row["reason"].endswith("The member may still run on worker build-box; legion collect task-1 settles it.")
+        assert row["reason"].endswith(f"The member may still run on worker build-box; legion mcp dispatch -p action collect -p id {ID} settles it.")
 
 
 @pytest.mark.integration
@@ -951,7 +972,7 @@ def test_stop_wins_over_a_successful_build_seal(bench: Bench, monkeypatch: pytes
 
     if timing == "late-collection":
         (bench.workers.state / "drop-request-state").unlink()
-        assert bench.collect() == f"collected: dispatch {ID}"
+        assert bench.collect().message == f"collected: dispatch {ID}"
     outcome = wait(bench.home, ID, 0)
     assert outcome.code == 3
     assert bench.row()["exit_code"] == 0

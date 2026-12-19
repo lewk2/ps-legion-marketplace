@@ -75,7 +75,7 @@ sequenceDiagram
     participant L as Legion
     participant P as plan.py
     participant M as Unattended run (Quill)
-    C->>L: Dispatch request (MCP, conversation key in threadMeta)
+    C->>L: Dispatch request (MCP)
     L->>L: Check quota and admission
     L->>P: stdin {brief, report, worktree, run, model, resume}
     P-->>L: {args, stdin, fallback, session}
@@ -128,8 +128,8 @@ Start with a failing `tests/python/legion/test_<id>.py` and get it passing capab
   *Test:* `test_modes` with a `shipped_tool` account and `run_account_result`.
 - [ ] **Launch plan.** `plan.py` reads the stdin request (`brief`, `report`, `worktree`, `run`, `model`, `resume`; the last two may be `null`) and prints `args` without the executable, `stdin` (`"brief"` or `"none"`) and `fallback` (the report fallback path). It runs isolated: no sibling imports, no `PYTHONPATH`. See the [Codex plan](../plugins/legion/skills/legion-codex/plan.py) for brief input and the [Copilot plan](../plugins/legion/skills/legion-copilot/plan.py) for file input.
   *Test:* `test_fixture_prepares_local_member`, plus the process test `test_dispatch_plans.py`.
-- [ ] **Conversation identity.** Configure `hooks.threadEnv`, `hooks.threadMeta` and `hooks.turnEnd` for the client's conversation ID.
-  *Test:* `test_conversation`, `test_lease_uses_the_skill_environment`.
+- [ ] **Turn end.** Configure `hooks.turnEnd` with the event field and the value the client sends when a turn ends.
+  *Test:* `test_conversation`.
 - [ ] **Launch thread evidence.** If the client reports its thread on session start, declare `hooks.threadEvidence` and verify a second event leaves the first ID intact. Use `inboxQueueArgs` if the tool can notify that thread.
 - [ ] **Resume.** For resume, `plan.py` echoes the ID in `session` and passes it to the client. Supply a fresh `session` only for a client with caller-supplied UUIDs and set `memberResume`. A local interactive ID can be opaque. Set `overseerNameArgs` if supported.
   *Test:* `test_resume`, `test_member_resume_requires_a_settled_uuid_in_the_same_checkout`.
@@ -192,7 +192,7 @@ Use the [descriptor schema](../plugins/legion/schemas/tool.schema.json) and the 
 | `plugin.installedRoot`, `plugin.manifestPath`, `plugin.rootEnv` | Versioned or nested cache | `installedRoot` is the cache path relative to the profile, for example `plugins/cache/marketplace/legion`. Each copy, including a version subfolder such as `1.2.3`, holds the manifest at `manifestPath` relative to that copy (`plugin.json` by default). `rootEnv` is the root variable the hook uses. |
 | `plugin.marketplaceListing.collectionField`, `plugin.marketplaceListing.rootField`, `plugin.listing.collectionField`, `plugin.listing.marketplaceField` | Nested or split listings | Paths to nested arrays, such as `workspace.extensions`; the source root where reported; the marketplace column when plugin ID and marketplace come back separately. |
 | `hooks.rulesFile`, `hooks.importPrefix` | Client reads a rules file | The rules filename and literal import prefix, including the trailing space. |
-| `hooks.threadEnv`, `hooks.threadMeta`, `hooks.turnEnd` | Turn-end reminders | `threadEnv` and `threadMeta` name the shell variable and optional MCP metadata key for the conversation ID. `turnEnd` holds the event key, required value and conversation key. For example, `"threadEnv": "QUILL_THREAD_ID"` and `"turnEnd": ["hook_event_name", "Stop", "session_id"]` match `{"hook_event_name": "Stop", "session_id": "room-17", "stop_hook_active": false}` when the recorded conversation ID is `room-17`. |
+| `hooks.turnEnd` | Turn-end reminders | `turnEnd` holds the event key and the required value. For example, `"turnEnd": ["hook_event_name", "Stop"]` matches `{"hook_event_name": "Stop", "stop_hook_active": false}`. |
 | `hooks.threadEvidence` | Session-start hook supplies the thread ID | Give the event field, its required value and the field containing the thread ID, in that order. Legion records the first matching nonempty ID per Guardian launch for resume and live inbox nudges. Omit this when the launch plan supplies the ID up front. |
 | `install.container`, `install.sshSystems` | Placement beyond local | Enable containers only after real guest checks pass. List only SSH systems with evidence. |
 
@@ -286,7 +286,7 @@ Start with local runs. For container or SSH support, follow the [placement rules
 | --- | --- |
 | [docs/reference.md](reference.md) | Add install, account and plugin links under [Prerequisites and CLI guides](reference.md#prerequisites-and-cli-guides), and a row in the [Skills](reference.md#skills) table. Update the sentences with `can take over later`, `lists the supported coding CLIs` and `Outstanding waits or results`. Review Telegram and placement where they apply. |
 | [AI.md](../AI.md) | Add the client to the `Register accounts for` bullet in Capabilities and add its event to the turn-end hook list alongside `agentStop`. |
-| [DESIGN.md](../DESIGN.md) | Update `Legion turns several agent CLIs` and `Claude and Codex receive UTF-8 text`. Add the event to “Claude Code and Codex `Stop` and Copilot `agentStop` run the hidden `legion _turn-end` command”. In `The event must match the tool holding the lease`, describe the event key, value and conversation key using the descriptor table's example as a model. Review placement and skill references where they apply. |
+| [DESIGN.md](../DESIGN.md) | Update `Legion turns several agent CLIs` and `Claude and Codex receive UTF-8 text`. Add the event to “Claude Code and Codex `Stop` and Copilot `agentStop` run the hidden `legion _turn-end` command”. In `The event must match the launch's tool`, describe the event key, value and conversation key using the descriptor table's example as a model. Review placement and skill references where they apply. |
 | [README.md](../README.md) | Update if the quick start or what Legion offers changes. |
 
 ## Build and verify
