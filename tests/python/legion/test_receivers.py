@@ -8,16 +8,6 @@ from types import SimpleNamespace
 import psutil
 import pytest
 
-<<<<<<< HEAD
-from legion.services.channels import _bridge
-from legion.services.channels._receivers import (
-    supervise_bridge,
-    watch_receiver,
-)
-||||||| 5bcfea52
-from legion.services.channels import _bridge
-from legion.services.channels._receivers import supervise_bridge, watch_receiver
-=======
 from legion.core._settings_models import Channel
 from legion.services.channels import _receivers, _telegram
 from legion.services.channels._receivers import supervise_listener, watch_receiver
@@ -25,7 +15,6 @@ from legion.services.channels._receivers import supervise_listener, watch_receiv
 
 def not_warned(_reason: str) -> None:
     pytest.fail("the listener warning must not run")
->>>>>>> upstream/main
 
 
 class Clock:
@@ -47,14 +36,8 @@ def test_crashed_listener_restarts_after_five_seconds_up_to_five_times_in_ten_mi
         starts.append(clock.time())
         return 1
 
-<<<<<<< HEAD
-    supervise_bridge(start, lambda: True, Event().is_set, kind="telegram", wait=clock.wait, clock=clock.time)
-||||||| 5bcfea52
-    supervise_bridge(start, lambda: True, Event().is_set, wait=clock.wait, clock=clock.time)
-=======
     warned = []
     supervise_listener(start, lambda: True, Event().is_set, wait=clock.wait, clock=clock.time, on_warning=warned.append)
->>>>>>> upstream/main
     assert starts == [0, 5, 10, 15, 20, 25]
     assert warned == ["the listener stopped 6 times in 10 minutes"]
 
@@ -69,13 +52,7 @@ def test_the_oldest_restart_expires_from_the_window() -> None:
             clock.now = 605
         return _receivers.STOPPED if len(starts) == 7 else 1
 
-<<<<<<< HEAD
-    supervise_bridge(start, lambda: True, Event().is_set, kind="telegram", wait=clock.wait, clock=clock.time)
-||||||| 5bcfea52
-    supervise_bridge(start, lambda: True, Event().is_set, wait=clock.wait, clock=clock.time)
-=======
     supervise_listener(start, lambda: True, Event().is_set, wait=clock.wait, clock=clock.time, on_warning=not_warned)
->>>>>>> upstream/main
     assert starts == [0, 5, 10, 15, 20, 25, 610]
 
 
@@ -91,15 +68,9 @@ def test_no_restart_after_normal_end_conflict_unauthorized_or_lost_registration(
     def registered() -> bool:
         return exit_code != 1 or clock.time() < 5
 
-<<<<<<< HEAD
-    supervise_bridge(start, registered, Event().is_set, kind="teams", wait=clock.wait, clock=clock.time)
-||||||| 5bcfea52
-    supervise_bridge(start, registered, Event().is_set, wait=clock.wait, clock=clock.time)
-=======
     warned = []
     supervise_listener(start, registered, Event().is_set, wait=clock.wait, clock=clock.time, on_warning=lambda _reason: warned.append(1))
     assert warned == ([1] if exit_code in {_receivers.CONFLICT, _receivers.UNAUTHORIZED} else [])
->>>>>>> upstream/main
     assert starts == [0]
     assert clock.time() == (5 if exit_code == 1 else 0)
 
@@ -165,41 +136,18 @@ def test_stop_during_the_delay_or_before_spawn_ends_without_restart(interrupts_w
         stop.set()
         return interrupts_wait
 
-<<<<<<< HEAD
-    supervise_bridge(start, lambda: True, stop.is_set, kind="telegram", wait=wait, clock=clock.time)
-||||||| 5bcfea52
-    supervise_bridge(start, lambda: True, stop.is_set, wait=wait, clock=clock.time)
-=======
     supervise_listener(start, lambda: True, stop.is_set, wait=wait, clock=clock.time, on_warning=not_warned)
->>>>>>> upstream/main
     assert starts == [0]
     assert clock.time() == 5
 
 
-<<<<<<< HEAD
-@pytest.mark.parametrize("kind", ["telegram", "teams"])
-def test_restart_exhaustion_warns_once(capsys: pytest.CaptureFixture[str], kind: str) -> None:
-    clock = Clock()
-    supervise_bridge(lambda: 1, lambda: True, Event().is_set, kind=kind, wait=clock.wait, clock=clock.time)
-    assert capsys.readouterr().err == f"{kind}: the bridge stopped 6 times in 10 minutes; close and reopen this session\n"
-
-
-||||||| 5bcfea52
-def test_restart_exhaustion_warns_once(capsys: pytest.CaptureFixture[str]) -> None:
-    clock = Clock()
-    supervise_bridge(lambda: 1, lambda: True, Event().is_set, wait=clock.wait, clock=clock.time)
-    assert capsys.readouterr().err == "telegram: the bridge stopped 6 times in 10 minutes; close and reopen this session\n"
-
-
-=======
->>>>>>> upstream/main
 @pytest.mark.parametrize("contents", [None, "invalid", "4294967295", "-1"])
 def test_claude_receiver_missing_after_60_seconds_warns_once(tmp_path: Path, contents: str | None) -> None:
     pid_file = tmp_path / "bot.pid"
     if contents is not None:
         pid_file.write_text(contents, encoding="utf-8")
     clock = Clock()
-    assert watch_receiver(pid_file, Event().is_set, wait=clock.wait, clock=clock.time, home=tmp_path) == "missing"
+    assert watch_receiver(pid_file, Event().is_set, wait=clock.wait, clock=clock.time, home=tmp_path)
     assert clock.time() == 60
 
 
@@ -214,8 +162,9 @@ def receiver() -> Iterator[subprocess.Popen[bytes]]:
             child.wait(timeout=5)
 
 
+@pytest.mark.parametrize("track_claim", [False, True])
 @pytest.mark.parametrize("reused", [False, True])
-def test_claude_receiver_end_or_pid_reuse_warns_once_and_sends_nothing(tmp_path: Path, receiver: subprocess.Popen[bytes], monkeypatch: pytest.MonkeyPatch, reused: bool) -> None:
+def test_claude_receiver_end_or_pid_reuse_warns_once_and_sends_nothing(tmp_path: Path, receiver: subprocess.Popen[bytes], monkeypatch: pytest.MonkeyPatch, reused: bool, track_claim: bool) -> None:
     pid_file = tmp_path / "bot.pid"
     pid_file.write_text(str(receiver.pid), encoding="utf-8")
     clock = Clock()
@@ -232,7 +181,7 @@ def test_claude_receiver_end_or_pid_reuse_warns_once_and_sends_nothing(tmp_path:
                 receiver.wait(timeout=5)
         return clock.wait(seconds)
 
-    assert watch_receiver(pid_file, Event().is_set, wait=wait, clock=clock.time, home=tmp_path) == "stopped"
+    assert watch_receiver(pid_file, Event().is_set, wait=wait, clock=clock.time, home=tmp_path, track_claim=track_claim)
     assert clock.time() == pytest.approx(3.2)
 
 
@@ -253,5 +202,5 @@ def test_file_gone_while_the_receiver_lives_does_not_warn(tmp_path: Path, receiv
             stop.set()
         return clock.wait(seconds)
 
-    assert watch_receiver(pid_file, stop.is_set, wait=wait, clock=clock.time, home=tmp_path) is None
+    assert not watch_receiver(pid_file, stop.is_set, wait=wait, clock=clock.time, home=tmp_path)
     assert receiver.poll() is None

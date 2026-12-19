@@ -1,3 +1,4 @@
+import logging
 from collections.abc import Callable
 from pathlib import Path
 from typing import Literal
@@ -28,6 +29,14 @@ class ChannelBatch(BaseModel):
     receiver: Literal["running", "stopped"]
     messages: list[ChannelMessage]
     more: bool
+
+
+def store(queue: Path, name: str, message: ChannelMessage) -> bool:
+    return _inbox.store(queue, name, message.model_dump_json().encode("utf-8"))
+
+
+def nudge(home: Path, guardian: str, channel: str) -> None:
+    _inbox.nudge(guardian, f"New owner message on channel {channel}; read it with the channel tool.", home, logging.warning)
 
 
 def has_pending(home: Path, guardian: str, channel: str) -> bool:

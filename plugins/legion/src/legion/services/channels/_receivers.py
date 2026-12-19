@@ -7,28 +7,16 @@ from collections import deque
 from collections.abc import Callable
 from contextlib import ExitStack, suppress
 from pathlib import Path
-<<<<<<< HEAD
-from typing import Literal
-||||||| 5bcfea52
-=======
 from typing import TYPE_CHECKING
->>>>>>> upstream/main
 
-<<<<<<< HEAD
-import click
-import psutil
-||||||| 5bcfea52
-import psutil
-=======
 import click
 from filelock import FileLock
->>>>>>> upstream/main
 
-from legion.core import _home, _stop_event
+from legion.core import _home, _settings_io, _stop_event
 from legion.core._atomic_write import atomic_write_bytes
 from legion.core._launch_record import LAUNCH_ID
 from legion.core._settings_models import Channel, PersonalisationSettings
-from legion.services.channels import _channel, _telegram
+from legion.services.channels import _channel, _teams, _telegram
 
 if TYPE_CHECKING:
     from legion.services.channels._overseer import Launch
@@ -56,7 +44,6 @@ def supervise_listener(
     registration_live: Callable[[], bool],
     stop: Callable[[], bool],
     *,
-    kind: str,
     wait: Callable[[float], bool],
     clock: Callable[[], float],
     on_warning: Callable[[str], None],
@@ -77,69 +64,12 @@ def supervise_listener(
         if not registration_live() or stop():
             return
         if len(restarts) == MAX_RESTARTS:
-<<<<<<< HEAD
-            print(f"{kind}: the bridge stopped {len(restarts) + 1} times in 10 minutes; close and reopen this session", file=sys.stderr)
-||||||| 5bcfea52
-            print(f"telegram: the bridge stopped {len(restarts) + 1} times in 10 minutes; close and reopen this session", file=sys.stderr)
-=======
             on_warning(f"the listener stopped {len(restarts) + 1} times in 10 minutes")
->>>>>>> upstream/main
             return
         restarts.append(now)
 
 
-<<<<<<< HEAD
-def _receiver_identity(pid: int) -> tuple[int, float] | None:
-    if pid <= 0:
-        return None
-    try:
-        process = psutil.Process(pid)
-        if _stop_event.still_running(process):
-            return pid, process.create_time()
-    except (psutil.NoSuchProcess, psutil.AccessDenied, OverflowError):
-        pass
-    return None
-
-
-def _read_receiver(pid_file: Path, home: Path) -> tuple[int, float] | None:
-    if not _home.owner_path_safe(pid_file, home):
-        return None
-    try:
-        pid = int(pid_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return _receiver_identity(pid)
-
-
-# Teams needs the same claim and process identity on every poll.
-# Telegram watches the original process even when its PID file disappears.
-||||||| 5bcfea52
-def _receiver_identity(pid: int) -> tuple[int, float] | None:
-    if pid <= 0:
-        return None
-    try:
-        process = psutil.Process(pid)
-        if _stop_event.still_running(process):
-            return pid, process.create_time()
-    except (psutil.NoSuchProcess, psutil.AccessDenied, OverflowError):
-        pass
-    return None
-
-
-def _read_receiver(pid_file: Path, home: Path) -> tuple[int, float] | None:
-    if not _home.owner_path_safe(pid_file, home):
-        return None
-    try:
-        pid = int(pid_file.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    return _receiver_identity(pid)
-
-
 # The caller supplies the channel name and prints its warning if the receiver fails.
-=======
-# The caller supplies the channel name and prints its warning if the receiver fails.
->>>>>>> upstream/main
 def watch_receiver(
     pid_file: Path,
     stop: Callable[[], bool],
@@ -148,61 +78,27 @@ def watch_receiver(
     clock: Callable[[], float],
     home: Path,
     track_claim: bool = False,
-) -> Literal["missing", "stopped"] | None:
+) -> bool:
     deadline = clock() + RECEIVER_START_TIMEOUT
     while not stop():
         if identity := _channel.read_receiver(pid_file, home):
             break
         remaining = deadline - clock()
         if remaining <= 0:
-            return None if stop() else "missing"
+            return not stop()
         if wait(min(POLL_INTERVAL, remaining)):
-            return None
+            return False
     else:
-        return None
+        return False
 
-    current = identity if track_claim else _receiver_identity(identity[0])
     while not stop():
-<<<<<<< HEAD
-        if current != identity:
-            return None if wait(RECEIVER_EXIT_GRACE) or stop() else "stopped"
-||||||| 5bcfea52
-        if _receiver_identity(identity[0]) != identity:
-            return not wait(RECEIVER_EXIT_GRACE) and not stop()
-=======
-        current = _channel.receiver_identity(identity[0])
-        if current is None or (identity[1] is not None and current[1] is not None and current != identity):
+        current = _channel.read_receiver(pid_file, home) if track_claim else _channel.receiver_identity(identity[0])
+        if current is None or current[0] != identity[0] or (identity[1] is not None and current[1] is not None and current != identity):
             return not wait(RECEIVER_EXIT_GRACE) and not stop()
         if current[1] is not None:
             identity = current
->>>>>>> upstream/main
         if wait(POLL_INTERVAL):
             break
-<<<<<<< HEAD
-        current = _read_receiver(pid_file, home) if track_claim else _receiver_identity(identity[0])
-    return None
-
-
-def watch_teams_receiver(
-    pid_file: Path,
-    channel: str,
-    account: str,
-    stop: Callable[[], bool],
-    *,
-    wait: Callable[[float], bool],
-    clock: Callable[[], float],
-    home: Path,
-) -> None:
-    failure = watch_receiver(pid_file, stop, wait=wait, clock=clock, home=home, track_claim=True)
-    if failure is None or stop():
-        return
-    if failure == "stopped":
-        click.echo(f"Teams receiver for channel {channel} stopped; close and reopen this session", err=True)
-    else:
-        click.echo(f"Teams channel {channel} did not start. Check Claude's MCP log for the Legion Teams server and run legion channel check --kind teams --account {account}", err=True)
-||||||| 5bcfea52
-    return False
-=======
     return False
 
 
@@ -211,12 +107,16 @@ def check_receiver(path: Path, home: Path) -> None:
         raise _channel.ChannelError(f"{path} names live process {identity[0]}. Close that receiver, or delete the file if none runs.")
 
 
-def claim_pid_file(pid_file: Path, paths: list[Path], home: Path, require_owner: Callable[[], object]) -> bool:
-    lock = pid_file.with_suffix(".lock")
-    if not _home.owner_path_safe(lock, home):
-        raise _channel.ChannelError(_home.link_refusal(lock))
-    with FileLock(lock):
-        require_owner()
+def claim_pid_file(pid_file: Path, paths: list[Path], home: Path, require_owner: Callable[[], object] | None = None) -> bool:
+    # A push worker, listener and pairing operation must exclude one another.
+    with ExitStack() as locks:
+        for path in sorted(set(paths)):
+            lock = path.with_suffix(".lock")
+            if not _home.owner_path_safe(lock, home):
+                raise _channel.ChannelError(_home.link_refusal(lock))
+            locks.enter_context(FileLock(lock))
+        if require_owner is not None:
+            require_owner()
         receivers = [_channel.read_receiver(path, home, strict=True) for path in paths]
         if any(receivers):
             return False
@@ -224,21 +124,23 @@ def claim_pid_file(pid_file: Path, paths: list[Path], home: Path, require_owner:
         return True
 
 
-def release_pid_file(path: Path, pid: int, home: Path) -> None:
+def release_pid_file(path: Path, pid: int, home: Path, *, teams_launch: str | None = None) -> None:
     lock = path.with_suffix(".lock")
     if not _home.owner_path_safe(lock, home) or not _home.owner_path_safe(path, home) or not path.is_file():
         return
     with suppress(OSError, UnicodeError), FileLock(lock):
         if _home.owner_path_safe(path, home) and path.read_text(encoding="utf-8").strip() == str(pid):
+            if teams_launch:
+                _teams.remove_health(path.parent, pid, home, teams_launch)
             path.unlink()
 
 
 def start_listener(launch: "Launch", repo: Path, home: Path, folders: dict[str, Path], environment: dict[str, str]) -> subprocess.Popen[bytes] | None:
-    folder = folders.get("telegram")
-    ref = _channel._descriptor("telegram").tools.get(launch.tool)
+    kind, channel = next(iter(launch.channels.items()))
+    folder = folders.get(kind)
+    ref = _channel._descriptor(kind).tools.get(launch.tool)
     if folder is None or not ref or not ref.listener:
         return None
-    channel = launch.channels["telegram"]
     python = sys.executable
     child_env = environment | {LAUNCH_ID: launch.launch_id}
     if sys.platform == "win32" and sys.prefix != sys.base_prefix:
@@ -257,33 +159,33 @@ def start_listener(launch: "Launch", repo: Path, home: Path, folders: dict[str, 
         return subprocess.Popen(command, cwd=repo, env=child_env, stdin=subprocess.DEVNULL, stdout=output, stderr=error)
 
 
-def stop_listener(process: subprocess.Popen[bytes], pid_file: Path, home: Path) -> None:
+def stop_listener(process: subprocess.Popen[bytes], pid_file: Path, home: Path, *, teams_launch: str | None = None) -> None:
     # The direct interpreter owns the PID claim. Kill only the process this launch started.
     try:
         process.kill()
         process.wait(timeout=5)
     except (OSError, subprocess.TimeoutExpired):
-        pass
-    release_pid_file(pid_file, process.pid, home)
+        if process.poll() is None:
+            return
+    release_pid_file(pid_file, process.pid, home, teams_launch=teams_launch)
 
 
 # The bound chat of this launch is the only place the warning goes. One short attempt; a failed send is one console line.
-def warn_stopped(binding: Channel, home: Path, reason: str) -> None:
+def warn_stopped(binding: Channel, home: Path, reason: str, *, launch_id: str | None = None) -> None:
     click.echo(f"{binding.kind}: {reason}; close and reopen this session", err=True)
-    if binding.kind != "telegram":
-        return
+    text = f"{binding.kind.capitalize()} stopped listening for this session: {reason}. Close and reopen it to hear you again."
+    deadline = time.monotonic() + WARNING_SECONDS
     try:
-        _telegram.send(
-            binding.id,
-            binding.target,
-            f"Telegram stopped listening for this session: {reason}. Close and reopen it to hear you again.",
-            "text",
-            None,
-            [],
-            home=home,
-            deadline=time.monotonic() + WARNING_SECONDS,
-        )
-    except _telegram.TelegramError as error:
+        if binding.kind == "teams":
+            _, current = _channel.owned_channel(home, "channel_write", launch_id=launch_id)
+            if current != binding:
+                raise _channel.ChannelError("Teams channel changed before the warning could be sent")
+            _teams.write(home, binding, deadline, text=text, message=None, launch_id=launch_id)
+        elif binding.kind == "telegram":
+            _telegram.send(binding.id, binding.target, text, "text", None, [], home=home, deadline=deadline)
+    except _settings_io.SettingsError:
+        click.echo("cannot read valid Legion settings", err=True)
+    except (_telegram.TelegramError, _teams.TeamsError, _channel.ChannelError) as error:
         click.echo(" ".join(str(error).split()), err=True)
 
 
@@ -306,11 +208,13 @@ def _listener_worker(
     pending = start_listener(launch, repo, home, folders, environment)
     if pending is None:
         return None
-    pid_file = folders["telegram"] / filename
+    kind = next(iter(launch.channels))
+    pid_file = folders[kind] / filename
+    teams_launch = launch.launch_id if kind == "teams" else None
 
     def clean_pending() -> None:
         if pending is not None:
-            stop_listener(pending, pid_file, home)
+            stop_listener(pending, pid_file, home, teams_launch=teams_launch)
 
     def run_listener() -> int:
         nonlocal pending
@@ -319,7 +223,7 @@ def _listener_worker(
             try:
                 process = start_listener(launch, repo, home, folders, environment)
             except (OSError, _channel.ChannelError) as error:
-                click.echo(f"telegram: {' '.join(str(error).split())}", err=True)
+                click.echo(f"{kind}: {' '.join(str(error).split())}", err=True)
                 return REFUSED
             if process is None:
                 return REFUSED
@@ -330,7 +234,7 @@ def _listener_worker(
                 stop.wait(POLL_INTERVAL)
             return STOPPED
         finally:
-            stop_listener(process, pid_file, home)
+            stop_listener(process, pid_file, home, teams_launch=teams_launch)
 
     def registration_live() -> bool:
         return _stop_event.guardian_registration(home, launch.launch_id) == registration
@@ -351,6 +255,8 @@ def start_receivers(launch: "Launch", repo: Path, home: Path, settings: Personal
     if folder is None or not ref.receiver_pid_file:
         return
     binding = next(row for row in settings.channels if row.id == channel)
+    if kind == "teams" and launch.tool == "claude":
+        click.echo("Teams on Claude: look for 'Channel notifications registered' in Claude's MCP log for the Legion Teams server before sending a DM", err=True)
     stop = threading.Event()
     pid_file = folder / ref.receiver_pid_file
 
@@ -358,10 +264,10 @@ def start_receivers(launch: "Launch", repo: Path, home: Path, settings: Personal
         return stop.is_set() or _stop_event.stop_raised(home, pid=os.getpid())
 
     def warn(reason: str) -> None:
-        warn_stopped(binding, home, reason)
+        warn_stopped(binding, home, reason, launch_id=launch.launch_id)
 
     def watch() -> None:
-        if watch_receiver(pid_file, stopping, wait=stop.wait, clock=time.monotonic, home=home) and not stopping():
+        if watch_receiver(pid_file, stopping, wait=stop.wait, clock=time.monotonic, home=home, track_claim=kind == "teams") and not stopping():
             warn(f"receiver for channel {binding.id} stopped")
 
     worker = _listener_worker(launch, repo, home, folders, environment, stop, cleanup, ref.receiver_pid_file, stopping, warn) if ref.listener else watch
@@ -370,4 +276,3 @@ def start_receivers(launch: "Launch", repo: Path, home: Path, settings: Personal
         thread.start()
         cleanup.callback(thread.join)
         cleanup.callback(stop.set)
->>>>>>> upstream/main

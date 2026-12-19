@@ -67,12 +67,13 @@ flowchart LR
 ```
 
 - **Claude Code** receives through its own channel plugin. The plugin pushes
-  approved messages into the live turn and downloads attachments and voice
-  on request. Legion only watches that the plugin's receiver stays alive.
+  approved messages into the live turn. The Telegram plugin also downloads
+  attachments and voice on request. Legion only watches that the plugin's receiver stays alive.
 - **Codex** receives through the Legion listener, which the launcher starts
   and supervises for the launch. The listener writes each approved message
-  to `<home>/.legion/messages/<guardian>/<channel>/`. Each
-  record uses the Telegram update ID as its filename. The listener saves
+  to `<home>/.legion/messages/<guardian>/<channel>/`. Teams records
+  use the activity ID to detect duplicates. Telegram records use the
+  update ID as the filename. For Telegram, the listener saves
   attachments before publishing the record. It names them with the record
   stem, an index and a checked suffix. The offset advances after saving
   the batch. A wake pointer prompts the Codex Guardian to read with `channel`.
@@ -83,15 +84,7 @@ flowchart LR
   explicit `--channel` request fails before launch.
 - **Guardian messages** go to the recipient's inbox. The recipient can be asleep when the
   message is saved. Codex gets a wake pointer for a live thread. Every
-<<<<<<< HEAD
-  Guardian checks its inbox at takeover and after each task. The Telegram and Teams
-  bridges deliver owner text to this queue with `from: telegram` or `from: teams`.
-||||||| 5bcfea52
-  Guardian checks its inbox at takeover and after each task. The Telegram
-  bridge delivers owner text to this queue with `from: telegram`.
-=======
   Guardian checks its inbox at takeover and after each task.
->>>>>>> upstream/main
 
 ## How a reply goes out
 
@@ -112,10 +105,10 @@ sequenceDiagram
 All sending goes through `channel_write`, Claude included.
 Claude's Telegram plugin also offers its own reply tools; the Claude channel
 reference tells the session to leave them unused. The launcher's warnings
-about a stopped Telegram receiver use the same sender.
+about a stopped receiver use the same sender.
 
 Teams accepts text and Markdown. It refuses files before sending. The
-Claude push and Codex inbox include a numeric Teams activity ID when
+Claude push and Codex queue include a numeric Teams activity ID when
 available. Pass it as `reply_to` to quote that DM or as `message` to react.
 
 ## Rules and what they protect
@@ -124,13 +117,7 @@ available. Pass it as `reply_to` to quote that DM or as `message` to react.
 | --- | --- |
 | The server resolves the channel from the launch receipt; no tool takes a channel or chat. | A message reaches only the chat the owner bound, whatever text the session reads. |
 | A call needs a live Guardian launch that owns and admitted the channel. A shell without that launch is refused. | Another terminal or another Guardian cannot speak with this Guardian's bot. |
-<<<<<<< HEAD
-| Owner messages arrive only through the channel (or the Claude push); Guardian messages only through the inbox. **Not built:** until the channel queue is built, the Telegram and Teams bridges save owner text in the inbox as `telegram` or `teams`. | A peer's message can never pass as the owner's approval. |
-||||||| 5bcfea52
-| Owner messages arrive only through the channel (or the Claude push); Guardian messages only through the inbox. **Not built:** until the channel queue is built, the Telegram bridge saves owner text in the inbox as `telegram`. | A peer's message can never pass as the owner's approval. |
-=======
 | Owner messages arrive only through the channel (or the Claude push); Guardian messages only through the inbox. | A peer's message can never pass as the owner's approval. |
->>>>>>> upstream/main
 | The server sets the sender of an inbox message from the launch. | A Guardian cannot sign as someone else. |
 | Message text is a field, never a header line. | Text cannot fake a sender or a second message. |
 | Reading marks a message read; nothing unread expires. | The owner's words are not lost while a session is busy. |
@@ -182,11 +169,11 @@ name for records without an `id`. Both inbox tools require a live Guardian launc
 
 | Case | What happens |
 | --- | --- |
-| The provider cannot be reached | The listener waits and retries with growing pauses. Messages wait at the provider. `channel_write` fails with a plain message, and the session tells the owner at the console. Legion does not resend later, so an answer never arrives late and out of place. |
+| The provider cannot be reached | Telegram polling retries with growing pauses. Teams DMs sent while disconnected may be lost. `channel_write` fails with a plain message, and the session tells the owner at the console. Legion does not resend later, so an answer never arrives late and out of place. |
 | The listener crashes | The launcher restarts it up to five times in ten minutes, then warns once on the console and tries once to warn the bound chat. If that send fails, the console shows the reason. A Claude receiver that stops gets the same warning without an automatic restart. Close and reopen the session. |
 | The listener refuses the channel, the bot token is rejected, or another program polls the bot | The listener stops without restarting. If the same launch is still registered and no stop was requested, the launcher says why on the console and tries once to warn the bound chat. If that send fails, the console still has the warning. A normal listener exit stays silent. |
 | A message stays unread | It stays in the queue. The takeover brief reports pending channel and inbox messages. |
-| A queue write or file save fails, the queue is busy or the access file cannot be read | The listener keeps its offset and retries with growing pauses. A redelivered update is saved once. |
+| A queue write or file save fails, the queue is busy or the access file cannot be read | Telegram keeps its offset and retries with growing pauses. Teams logs a failed save and accepts redelivery. A redelivered update is saved once. |
 | Settings cannot be read or are invalid | At startup the listener can refuse. During polling it waits and retries with growing pauses. It keeps its offset and saves nothing from the current poll until it can prove ownership. |
 | A wake pointer fails | The message is already saved; the session finds it at its next read. |
 | An incoming file is too large | The message still arrives, with the file marked `skipped`. The 20 MB limit applies to the bytes received even if Telegram reports a smaller size. The session asks the owner for a smaller file or another route. |
@@ -206,7 +193,8 @@ A session that closes after saving a batch and before Telegram confirms its offs
   console-only sessions and probes get an empty state folder for file-backed
   credentials. Teams keeps the bot secret in the OS vault and leaves its
   state variable unset.
-- **Allowed chats.** Incoming messages count only from a private chat that
+- **Allowed chats.** Teams checks the paired tenant, Entra sender and personal chat.
+  Telegram messages count only from a private chat that
   is the binding's target, with a sender still approved in the bot's allowlist
   and direct messages enabled.
   Telegram accepts string and integer IDs in the allowlist. Pairing needs
@@ -248,18 +236,9 @@ references against packaged tools.
   single approved chat before saving. Teams uses its Claude reference for
   the menu and pairs in the console.
 - `receiverPidFile` identifies a receiver in the binding folder. Legion
-<<<<<<< HEAD
-  checks all such files before launch. Telegram and Teams set `bridge` to
-  true for Codex. Claude uses the plugin's push delivery.
-||||||| 5bcfea52
-  checks all such files before launch. Only Telegram may set `bridge` to
+  checks all such files before launch. Telegram and Teams set `listener` to
   true to start the Legion receiver. Claude uses the plugin's push
   delivery.
-=======
-  checks all such files before launch. Only Telegram may set `listener` to
-  true to start the Legion receiver. Claude uses the plugin's push
-  delivery.
->>>>>>> upstream/main
 - The CLI skill's `tool.json` supplies optional `inboxQueueArgs` for the
   wake pointer. Legion substitutes whole arguments `{session}` and `{pointer}`
   using the thread from the live Guardian launch. Legion stores the

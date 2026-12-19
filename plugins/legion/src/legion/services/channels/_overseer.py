@@ -289,8 +289,8 @@ def _admit_channels(settings: PersonalisationSettings, agent: Agent, launch: Lau
                 _teams.read_binding(home, row)
             else:
                 _require_token(folder, state, home)
-            for filename in descriptor.receiver_pid_files.values():
-                _receivers.check_receiver(folder / filename, home)
+            for path in _channel.receiver_paths(folder, descriptor):
+                _receivers.check_receiver(path, home)
             folders[kind] = folder
     return folders
 
@@ -319,293 +319,6 @@ def _environment(launch: Launch) -> dict[str, str]:
     return environment | launch.environment
 
 
-<<<<<<< HEAD
-def start_bridge(launch: Launch, repo: Path, home: Path, folders: dict[str, Path], environment: dict[str, str]) -> Optional[subprocess.Popen[bytes]]:
-    if not launch.channels:
-        return None
-    kind, channel = next(iter(launch.channels.items()))
-    folder = folders.get(kind)
-    ref = _channel._descriptor(kind).tools.get(launch.tool)
-    if folder is None or not ref or not ref.bridge:
-        return None
-    python = sys.executable
-    child_env = environment | {LAUNCH_ID: launch.launch_id}
-    if sys.platform == "win32" and sys.prefix != sys.base_prefix:
-        # Use CPython's virtual-environment lookup without the Windows redirector process.
-        python = getattr(sys, "_base_executable", sys.executable)
-        child_env["__PYVENV_LAUNCHER__"] = sys.executable
-    command = [python, "-m", "legion.cli", "--home", str(home), kind, "bridge", "--channel", channel, "--repo", str(repo), "--launch", launch.launch_id]
-    output_path, error_path = folder / "bridge.log", folder / "bridge.err"
-    for path in (output_path, error_path):
-        if not _home.owner_path_safe(path, home):
-            raise OverseerError(_home.link_refusal(path))
-    with output_path.open("ab") as output, error_path.open("ab") as error:
-        # Inherit the tab's console so closing it also ends the bridge, even without parent cleanup.
-        if _stop_event.stop_raised(home, pid=os.getpid()):
-            return None
-        return subprocess.Popen(command, cwd=repo, env=child_env, stdin=subprocess.DEVNULL, stdout=output, stderr=error)
-
-
-def stop_bridge(process: subprocess.Popen[bytes], pid_file: Path, home: Path, *, kind: str, launch_id: str) -> None:
-    # The direct interpreter owns the PID claim. Kill only the process this launch started.
-    try:
-        process.kill()
-        process.wait(timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
-        if kind == "teams" and process.poll() is None:
-            return
-    if kind == "teams":
-        _teams.release_receiver(pid_file, process.pid, home, launch_id)
-    else:
-        _bridge.release_pid_file(pid_file, process.pid, home)
-
-
-def _wait_for_bridge(process: subprocess.Popen[bytes], launch: Launch, stopping: Callable[[], bool], wait: Callable[[float], bool]) -> int:
-    kind, channel = next(iter(launch.channels.items()))
-    while not stopping():
-        if (code := process.poll()) is not None:
-            if kind == "teams":
-                reason = "stopped after refusing this launch" if code == _bridge.REFUSED else "stopped"
-                details = "See bridge.err in the channel folder."
-                if code == _bridge.REFUSED:
-                    details += f" If Teams rejected the bot credentials, close the Guardian session and repair the channel with legion --pair {channel} --kind teams"
-                click.echo(f"Teams receiver for channel {channel}: process {reason}. {details}", err=True)
-            return code
-        wait(_receivers.POLL_INTERVAL)
-    return _bridge.STOPPED
-
-
-def _bridge_worker(
-    launch: Launch, repo: Path, home: Path, folders: dict[str, Path], environment: dict[str, str], stop: threading.Event, cleanup: ExitStack, filename: str
-) -> Callable[[], None] | None:
-    registration = _stop_event.guardian_registration(home, launch.launch_id)
-    if registration is None:
-        return None
-    # Start the first bridge in the launch thread so startup errors reach the existing launcher error path.
-    pending = start_bridge(launch, repo, home, folders, environment)
-    if pending is None:
-        return None
-    kind = next(iter(launch.channels))
-    pid_file = folders[kind] / filename
-
-    def clean_pending() -> None:
-        if pending is not None:
-            stop_bridge(pending, pid_file, home, kind=kind, launch_id=launch.launch_id)
-
-    def run_bridge() -> int:
-        nonlocal pending
-        process, pending = pending, None
-        if process is None:
-            try:
-                process = start_bridge(launch, repo, home, folders, environment)
-            except (OSError, OverseerError) as error:
-                click.echo(f"{kind}: {' '.join(str(error).split())}", err=True)
-                return _bridge.REFUSED
-            if process is None:
-                return _bridge.REFUSED
-        try:
-            return _wait_for_bridge(process, launch, stopping, stop.wait)
-        finally:
-            stop_bridge(process, pid_file, home, kind=kind, launch_id=launch.launch_id)
-
-    def registration_live() -> bool:
-        return _stop_event.guardian_registration(home, launch.launch_id) == registration
-
-    def stopping() -> bool:
-        return stop.is_set() or _stop_event.stop_raised(home, pid=os.getpid())
-
-    def supervise() -> None:
-        _receivers.supervise_bridge(run_bridge, registration_live, stopping, kind=kind, wait=stop.wait, clock=time.monotonic)
-
-    cleanup.callback(clean_pending)
-    return supervise
-
-
-def _start_receivers(launch: Launch, repo: Path, home: Path, settings: PersonalisationSettings, folders: dict[str, Path], environment: dict[str, str], cleanup: ExitStack) -> None:
-    if not launch.channels:
-        return
-    stop = threading.Event()
-    kind, channel = next(iter(launch.channels.items()))
-    ref = _channel._descriptor(kind).tools[launch.tool]
-    if ref.bridge and ref.receiver_pid_file:
-        worker = _bridge_worker(launch, repo, home, folders, environment, stop, cleanup, ref.receiver_pid_file)
-        if worker is None:
-            return
-        thread = threading.Thread(target=worker)
-    else:
-        folder = folders.get(kind)
-        filename = ref.receiver_pid_file
-        if folder is None or filename is None:
-            return
-        pid_file = folder / filename
-        binding = _owned_channel(settings, channel, launch.guardian)
-        if kind == "teams":
-            click.echo("Teams on Claude: look for 'Channel notifications registered' in Claude's MCP log for the Legion Teams server before sending a DM", err=True)
-
-        def stopping() -> bool:
-            return stop.is_set() or _stop_event.stop_raised(home, pid=os.getpid())
-
-        def watch() -> None:
-            if kind == "teams":
-                _receivers.watch_teams_receiver(pid_file, channel, launch.account, stopping, wait=stop.wait, clock=time.monotonic, home=home)
-                return
-            failed = _receivers.watch_receiver(pid_file, stopping, wait=stop.wait, clock=time.monotonic, home=home)
-            if failed and not stopping():
-                click.echo(f"{kind} receiver for channel {channel} stopped; close and reopen this session", err=True)
-                if kind == "telegram":
-                    try:
-                        _telegram.send(
-                            channel,
-                            binding.target,
-                            "Telegram stopped listening for this session; close and reopen it to hear you again.",
-                            "text",
-                            None,
-                            [],
-                            home=home,
-                            deadline=time.monotonic() + WARNING_SECONDS,
-                        )
-                    except _telegram.TelegramError as error:
-                        click.echo(" ".join(str(error).split()), err=True)
-
-        thread = threading.Thread(target=watch)
-    thread.start()
-    cleanup.callback(thread.join)
-    cleanup.callback(stop.set)
-
-
-||||||| 5bcfea52
-def start_bridge(launch: Launch, repo: Path, home: Path, folders: dict[str, Path], environment: dict[str, str]) -> Optional[subprocess.Popen[bytes]]:
-    folder = folders.get("telegram")
-    ref = _channel._descriptor("telegram").tools.get(launch.tool)
-    if folder is None or not ref or not ref.bridge:
-        return None
-    channel = launch.channels["telegram"]
-    python = sys.executable
-    child_env = environment | {LAUNCH_ID: launch.launch_id}
-    if sys.platform == "win32" and sys.prefix != sys.base_prefix:
-        # Use CPython's virtual-environment lookup without the Windows redirector process.
-        python = getattr(sys, "_base_executable", sys.executable)
-        child_env["__PYVENV_LAUNCHER__"] = sys.executable
-    command = [python, "-m", "legion.cli", "--home", str(home), "telegram", "bridge", "--channel", channel, "--repo", str(repo), "--launch", launch.launch_id]
-    output_path, error_path = folder / "bridge.log", folder / "bridge.err"
-    for path in (output_path, error_path):
-        if not _home.owner_path_safe(path, home):
-            raise OverseerError(_home.link_refusal(path))
-    with output_path.open("ab") as output, error_path.open("ab") as error:
-        # Inherit the tab's console so closing it also ends the bridge, even without parent cleanup.
-        if _stop_event.stop_raised(home, pid=os.getpid()):
-            return None
-        return subprocess.Popen(command, cwd=repo, env=child_env, stdin=subprocess.DEVNULL, stdout=output, stderr=error)
-
-
-def stop_bridge(process: subprocess.Popen[bytes], pid_file: Path, home: Path) -> None:
-    # The direct interpreter owns the PID claim. Kill only the process this launch started.
-    try:
-        process.kill()
-        process.wait(timeout=5)
-    except (OSError, subprocess.TimeoutExpired):
-        pass
-    _bridge.release_pid_file(pid_file, process.pid, home)
-
-
-def _bridge_worker(
-    launch: Launch, repo: Path, home: Path, folders: dict[str, Path], environment: dict[str, str], stop: threading.Event, cleanup: ExitStack, filename: str
-) -> Callable[[], None] | None:
-    registration = _stop_event.guardian_registration(home, launch.launch_id)
-    if registration is None:
-        return None
-    # Start the first bridge in the launch thread so startup errors reach the existing launcher error path.
-    pending = start_bridge(launch, repo, home, folders, environment)
-    if pending is None:
-        return None
-    pid_file = folders["telegram"] / filename
-
-    def clean_pending() -> None:
-        if pending is not None:
-            stop_bridge(pending, pid_file, home)
-
-    def run_bridge() -> int:
-        nonlocal pending
-        process, pending = pending, None
-        if process is None:
-            try:
-                process = start_bridge(launch, repo, home, folders, environment)
-            except (OSError, OverseerError) as error:
-                click.echo(f"telegram: {' '.join(str(error).split())}", err=True)
-                return _bridge.REFUSED
-            if process is None:
-                return _bridge.REFUSED
-        try:
-            while not stopping():
-                if (code := process.poll()) is not None:
-                    return code
-                stop.wait(_receivers.POLL_INTERVAL)
-            return _bridge.STOPPED
-        finally:
-            stop_bridge(process, pid_file, home)
-
-    def registration_live() -> bool:
-        return _stop_event.guardian_registration(home, launch.launch_id) == registration
-
-    def stopping() -> bool:
-        return stop.is_set() or _stop_event.stop_raised(home, pid=os.getpid())
-
-    def supervise() -> None:
-        _receivers.supervise_bridge(run_bridge, registration_live, stopping, wait=stop.wait, clock=time.monotonic)
-
-    cleanup.callback(clean_pending)
-    return supervise
-
-
-def _start_receivers(launch: Launch, repo: Path, home: Path, settings: PersonalisationSettings, folders: dict[str, Path], environment: dict[str, str], cleanup: ExitStack) -> None:
-    if not launch.channels:
-        return
-    stop = threading.Event()
-    kind, channel = next(iter(launch.channels.items()))
-    ref = _channel._descriptor(kind).tools[launch.tool]
-    if ref.bridge and ref.receiver_pid_file:
-        worker = _bridge_worker(launch, repo, home, folders, environment, stop, cleanup, ref.receiver_pid_file)
-        if worker is None:
-            return
-        thread = threading.Thread(target=worker)
-    else:
-        folder = folders.get(kind)
-        filename = ref.receiver_pid_file
-        if folder is None or filename is None:
-            return
-        pid_file = folder / filename
-        binding = _owned_channel(settings, channel, launch.guardian)
-
-        def stopping() -> bool:
-            return stop.is_set() or _stop_event.stop_raised(home, pid=os.getpid())
-
-        def watch() -> None:
-            failed = _receivers.watch_receiver(pid_file, stopping, wait=stop.wait, clock=time.monotonic, home=home)
-            if failed and not stopping():
-                click.echo(f"{kind} receiver for channel {channel} stopped; close and reopen this session", err=True)
-                if kind == "telegram":
-                    try:
-                        _telegram.send(
-                            channel,
-                            binding.target,
-                            "Telegram stopped listening for this session; close and reopen it to hear you again.",
-                            "text",
-                            None,
-                            [],
-                            home=home,
-                            deadline=time.monotonic() + WARNING_SECONDS,
-                        )
-                    except _telegram.TelegramError as error:
-                        click.echo(" ".join(str(error).split()), err=True)
-
-        thread = threading.Thread(target=watch)
-    thread.start()
-    cleanup.callback(thread.join)
-    cleanup.callback(stop.set)
-
-
-=======
->>>>>>> upstream/main
 def _missing_guardian(repo: Path) -> OverseerError:
     return OverseerError(f"no Guardian is assigned to {repo}; run legion in a terminal or pass --guardian <id>")
 
@@ -1026,11 +739,8 @@ def _pair_teams(repo: Path, home: Path, channel: str, guardian: str, *, selectio
                 _check_selection(repo, home, guardian, selection, profile)
                 existing = _check_pairing_rows(_settings_io.load_or_empty(home), channel, guardian, "teams")
                 _teams_pairing.claim_bot_identities(home, channel, claim)
-                pid_file = _teams.claim_receiver(home, channel)
-                if pid_file is None:
-                    raise OverseerError(f"Teams receiver for channel {channel} is still running; stop it first")
-                claim.callback(_bridge.release_pid_file, pid_file, os.getpid(), home)
-        except _bridge.ClaimError as error:
+                pid_file = _channel.reserve_teams(home, channel, claim)
+        except _channel.ChannelError as error:
             raise OverseerError(str(error)) from None
 
         def current() -> PersonalisationSettings:
@@ -1038,11 +748,9 @@ def _pair_teams(repo: Path, home: Path, channel: str, guardian: str, *, selectio
             settings = _settings_io.load_or_empty(home)
             if _check_pairing_rows(settings, channel, guardian, "teams") != existing:
                 raise OverseerError(f"channel {channel} changed during pairing; run legion again")
-            try:
-                if _bridge.live_pid_file(pid_file, home) == os.getpid():
-                    return settings
-            except _bridge.ClaimError:
-                pass
+            identity = _channel.read_receiver(pid_file, home)
+            if identity and identity[0] == os.getpid():
+                return settings
             raise OverseerError(f"Teams receiver claim for channel {channel} changed; run legion again")
 
         def verify() -> None:

@@ -506,7 +506,7 @@ Close the Guardian's session and run `legion --pair <id> --kind teams` from the 
 
 Run `legion channel check --kind teams --account <account>` for an active check or `legion status` for passive status. Open the channel with `legion --account <account> --channel <id>` using a local Claude or Codex subscription account. Legion reminds Claude users to check channel registration in the MCP log. A ready socket means the bot is connected. Claude delivery also requires registration under the organization's policy. [Teams diagnostics](../plugins/legion/skills/legion-teams/references/connect.md#check-and-open-the-channel)
 
-Claude receives Teams channel events and Codex reads verified Teams messages with `inbox`. Both Guardians reply or react through `channel_write` on the Teams launch. [Teams sending guide](../plugins/legion/skills/legion-teams/references/send.md)
+Claude receives Teams channel events and Codex reads verified Teams messages with `channel`. Both Guardians reply or react through `channel_write` on the Teams launch. [Teams sending guide](../plugins/legion/skills/legion-teams/references/send.md)
 
 ### Telegram command menu
 
@@ -518,19 +518,9 @@ Legion reads the bot token from the selected folder's `.env` in-process and keep
 
 Run `legion status` to find bot token files in tool-default channel folders. A second poller can take messages meant for the Guardian. Move the token into the Guardian's channel folder or delete the extra file.
 
-<<<<<<< HEAD
-- Launch refuses a bot folder missing its token or naming a live receiver for either tool. The refusal names the file and next action. Console-only sessions, members, direct account runs, probes and inbox nudges use `~/.legion/channels/telegram/.none`. Keep it empty.
-- Codex waits five seconds before retrying a crashed bridge, with up to five restarts in any rolling ten minutes. The terminal warns once when retries run out.
-- For Telegram on Claude, Legion warns once in the terminal and connected chat if the receiver fails to start within 60 seconds or the session stays open three seconds after the receiver exits. Close and reopen the session to reconnect.
-||||||| 5bcfea52
-- Launch refuses a bot folder missing its token or naming a live receiver for either tool. The refusal names the file and next action. Console-only sessions, members, direct account runs, probes and inbox nudges use `~/.legion/channels/telegram/.none`. Keep it empty.
-- Codex waits five seconds before retrying a crashed bridge, with up to five restarts in any rolling ten minutes. The terminal warns once when retries run out.
-- Claude warns once in the terminal and connected Telegram chat if the receiver fails to start within 60 seconds or the session stays open three seconds after the receiver exits. Close and reopen the session to reconnect.
-=======
 - Launch refuses a bot folder missing its token or naming a live receiver for either tool. The refusal names the file and next action. Console-only sessions, members, direct account runs, probes and message nudges use `~/.legion/channels/telegram/.none`. Keep it empty.
 - Codex waits five seconds before retrying a crashed listener, with up to five restarts in any rolling ten minutes. While the session is active, Legion warns in the terminal and tries once to warn the connected Telegram chat if retries run out, the listener refuses the channel, another program is polling, or the bot token is rejected. If the chat send fails, the terminal shows the reason.
 - Claude warns once in the terminal, tries once to send the warning to the connected Telegram chat, and shows the reason on the console if that fails, when the receiver fails to start within 60 seconds or the session stays open three seconds after the receiver exits. Close and reopen the session to reconnect.
->>>>>>> upstream/main
 
 Claude sessions can download incoming Telegram attachments through their plugin. The Codex listener queues approved messages for the Guardian and channel, with local file paths or the reason a file was skipped. The Guardian can read that queue with `channel` or `legion mcp channel`, including after reopening on Claude. A different Guardian has its own queue for the same channel. Both can send supported audio as a voice message with `channel_write` or send it as a document. [Claude audio](../plugins/legion/skills/legion-telegram/references/tools/claude.md#receive-and-reply) and [Codex audio](../plugins/legion/skills/legion-telegram/references/tools/codex.md)
 

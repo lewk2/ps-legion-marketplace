@@ -53,6 +53,7 @@ from legion.services.channels import (
     _channel,
     _inbox,
     _queue,
+    _teams,
     _telegram,
 )
 from legion.services.channels._telegram import OutgoingFile
@@ -309,6 +310,14 @@ def _add_channel_tools(server: FastMCP, home: Path | None) -> None:
 
         def write() -> Sent:
             _, row = _channel.owned_channel(channel_home, "channel_write")
+            if row.kind == "teams":
+                if files:
+                    raise _channel.ChannelError("Teams does not support sending files")
+                if action == "send" and (not text or not text.strip()):
+                    raise _channel.ChannelError("Teams requires message text")
+                return Sent(ids=_teams.write(channel_home, row, deadline, text=text, fmt=format, message=reply_to if action == "send" else message, emoji=emoji))
+            if row.kind != "telegram":
+                raise _channel.ChannelError(f"channel kind {row.kind} cannot send")
             if action == "send":
                 return Sent(ids=_telegram.send(row.id, row.target, text, format, reply_to, files or [], home=channel_home, deadline=deadline))
             assert message is not None  # Required by action validation.

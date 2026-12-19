@@ -1,4 +1,3 @@
-import asyncio
 import json
 import logging
 import os
@@ -32,7 +31,12 @@ from legion.core import (
 )
 from legion.core._launch_record import launch_path, publish_launch
 from legion.core._settings_models import Agent, Channel, PersonalisationSettings
-from legion.services.channels import _teams, _teams_pairing
+from legion.services.channels import (
+    _listener,
+    _queue,
+    _teams,
+    _teams_pairing,
+)
 from legion.services.repository import _repository
 
 CLIENT = "11111111-1111-4111-8111-111111111111"
@@ -200,7 +204,7 @@ def test_pair_teams_without_a_coding_account_or_settings(pairing: Pairing) -> No
     assert not (pairing.home / HISTORY).exists()
     assert not _home.inbox_root(pairing.home).exists()
     assert _teams.folder(pairing.home, row.id) == pairing.home / ".legion/channels/custom/chat"
-    assert not (_teams.folder(pairing.home, row.id) / "bridge.pid").exists()
+    assert not (_teams.folder(pairing.home, row.id) / "listener.pid").exists()
     if os.name != "nt":
         assert (_teams.folder(pairing.home, row.id) / "binding.json").stat().st_mode & 0o777 == 0o600
 
@@ -328,8 +332,9 @@ def test_pairing_refuses_conflicting_admission(pairing: Pairing, problem: str) -
             assert pairing.command() == 1
         assert "keeper is already awake" in pairing.output
     elif problem in ("codex", "claude"):
-        pid = _teams.claim_receiver(pairing.home, "chat", problem)
-        assert pid is not None
+        pid = _teams.folder(pairing.home, "chat") / ("bot.pid" if problem == "claude" else "listener.pid")
+        pid.parent.mkdir(parents=True, exist_ok=True)
+        pid.write_text(str(os.getpid()), encoding="ascii")
         assert pairing.command() == 1
         assert "Teams receiver for channel chat is still running" in pairing.output
         assert pid.exists()
@@ -526,11 +531,8 @@ def test_receiver_only_accepts_the_sender_verified_by_pairing(pairing: Pairing) 
         await pairing.message(app, text="verified")
 
     pairing.app.serve = serve
-    received = []
-
-    def deliver(text: str) -> None:
-        received.append(text)
-
+    pairing.monkeypatch.setenv("LEGION_LAUNCH_ID", launch)
     with _stop_event.registered(pairing.home, account=("codex", "codex-a"), launch_id=launch, guardian=row.guardian, repo=_home.repo_key(pairing.repo)):
-        assert asyncio.run(_teams.run(row.id, pairing.repo, launch, deliver, home=pairing.home)) == 0
-    assert received == ["verified"]
+        assert _listener.run(row.id, pairing.repo, launch, home=pairing.home) == 0
+        batch = _queue.read_batch(pairing.home, None, pytest.fail)
+    assert [message.text for message in batch.messages] == ["verified"]

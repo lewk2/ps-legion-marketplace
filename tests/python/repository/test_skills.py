@@ -214,7 +214,7 @@ def test_teams_skill_guides_private_setup_and_confirmed_replies() -> None:
         "after Teams confirms",
         "active Claude or Codex Guardian",
         "`action: react`",
-        "inbox",
+        "`channel`",
         "before the first DM",
     ):
         assert phrase in send

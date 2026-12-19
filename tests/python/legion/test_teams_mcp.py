@@ -32,7 +32,7 @@ from legion.core import (
     _stop_event,
 )
 from legion.core._launch_record import launch_path
-from legion.services.channels import _bridge, _inbox, _teams
+from legion.services.channels import _channel, _inbox, _teams
 
 sdk = teams_fakes.sdk
 
@@ -222,9 +222,8 @@ def test_competing_worker_initializes_empty_and_preserves_winner(winner: str, se
     row = bind_launch(home, repo, tool="claude")
     folder = _teams.folder(home, row.id)
     tool = "claude" if winner == "claude" else "codex"
-    claim = _teams.claim_receiver(home, "chat", tool)
-    assert claim is not None
-    assert claim == folder / ("bot.pid" if tool == "claude" else "bridge.pid")
+    claim = folder / ("bot.pid" if tool == "claude" else "listener.pid")
+    claim.write_text(str(os.getpid()), encoding="ascii")
     health = folder / "health.json"
     state = None
     if winner != "maintenance":
@@ -341,7 +340,9 @@ def test_claude_teams_stdio_round_trip(session: tuple[Path, Path], tmp_path: Pat
             assert not (fixture / "vault").exists()
             # Windows virtual environments can run the worker through a launcher with its own PID.
             worker_pid = int((fixture / "worker.pid").read_text(encoding="ascii"))
-            assert _bridge.live_pid_file(folder / "bot.pid", home) == worker_pid
+            identity = _channel.read_receiver(folder / "bot.pid", home)
+            assert identity is not None
+            assert identity[0] == worker_pid
             peer.initialized()
             assert peer.request("tools/list")["error"]["code"] == -32601
             eventually((fixture / "ready").is_file, "Teams fixture to signal readiness", timeout=TIMEOUT)

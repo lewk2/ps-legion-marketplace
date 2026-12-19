@@ -1,9 +1,9 @@
-import logging
+import asyncio
 import os
 import sys
 import time
 from collections.abc import Callable, Iterator
-from contextlib import suppress
+from contextlib import contextmanager, suppress
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Literal, Optional
@@ -11,6 +11,7 @@ from typing import Literal, Optional
 from filelock import Timeout
 from legion.core import _settings_io, _stop_event
 from legion.core._home import (
+    channel_folder,
     legion_home,
     link_refusal,
     message_folder,
@@ -22,8 +23,9 @@ from legion.core._launch_record import GuardianLaunch
 from legion.core._settings_models import Channel
 from legion.services.channels import (
     _channel,
-    _inbox,
+    _queue,
     _receivers,
+    _teams,
     _telegram,
 )
 from legion.services.channels._queue import ChannelFile, ChannelMessage
@@ -33,7 +35,6 @@ from legion.services.channels._telegram import (
     Post,
     TelegramError,
     Update,
-    bot_folder,
     parse_updates,
     read_token,
 )
@@ -133,19 +134,67 @@ def _poll(
                     except ValueError:
                         allowed = set()
                     for name, message in _owner_messages(updates, allowed, row.target, token, queue, root):
-                        stored |= _inbox.store(queue, name, message.model_dump_json().encode("utf-8"))
+                        stored |= _queue.store(queue, name, message)
                 except (OSError, Timeout):
                     pass
                 else:
                     if updates:
                         offset = max(item.update_id for item in updates) + 1
                     if stored:
-                        _inbox.nudge(launch.guardian, f"New owner message on channel {channel}; read it with the channel tool.", root, logging.warning)
+                        _queue.nudge(root, launch.guardian, channel)
                         stored = False
                     backoff = 1
                     continue
         sleep(backoff)
         backoff = min(backoff * 2, MAX_BACKOFF)
+
+
+class ReceiverConflictError(Exception):
+    pass
+
+
+@contextmanager
+def receiver(home: Path, channel: str, repo: Path, launch_id: str, *, claude_push: bool = False) -> Iterator[tuple[Channel, Path, Callable[[], tuple[GuardianLaunch, Channel]]]]:
+    refusal = f"launch {launch_id!r} does not own channel {channel!r} in this repository"
+    registration = _stop_event.guardian_registration(home, launch_id)
+
+    def require_owner() -> tuple[GuardianLaunch, Channel]:
+        try:
+            current = _channel.owned_channel(home, "channel listen", launch_id=launch_id)
+        except _channel.ChannelError:
+            raise _channel.ChannelError(refusal) from None
+        if _stop_event.guardian_registration(home, launch_id) != registration:
+            raise _channel.ChannelError(refusal)
+        return current
+
+    launch, row = require_owner()
+    descriptor = _channel._descriptor(row.kind)
+    ref = descriptor.tools.get(launch.tool)
+    if not ref or not ref.receiver_pid_file or row.id != channel or not same_path(launch.repo, resolve_directory(repo)):
+        raise _channel.ChannelError(refusal)
+    if claude_push:
+        if launch.tool != "claude" or row.kind != "teams":
+            raise _channel.ChannelError(refusal)
+    elif not ref.listener:
+        raise _channel.ChannelError(refusal)
+
+    def recheck() -> tuple[GuardianLaunch, Channel]:
+        if require_owner() != (launch, row):
+            raise _channel.ChannelError(refusal)
+        return launch, row
+
+    state = descriptor.states.get(launch.tool)
+    if state is None:
+        raise _channel.ChannelError(refusal)
+    folder = channel_folder(state.folder, channel, home)
+    pid_file = folder / ref.receiver_pid_file
+    paths = _channel.receiver_paths(folder, descriptor)
+    if not _receivers.claim_pid_file(pid_file, paths, home, recheck):
+        raise ReceiverConflictError(f"{row.kind} receiver claim is already held")
+    try:
+        yield row, pid_file, recheck
+    finally:
+        _receivers.release_pid_file(pid_file, os.getpid(), home, teams_launch=launch_id if row.kind == "teams" else None)
 
 
 def run(
@@ -158,50 +207,28 @@ def run(
     home: Optional[Path] = None,
 ) -> int:
     root = legion_home(home)
-    call = post or _telegram.call_bot
-    refusal = f"launch {launch_id!r} does not own channel {channel!r} in this repository"
-
-    def require_owner() -> tuple[GuardianLaunch, Channel]:
-        try:
-            launch, row = _channel.owned_channel(root, "channel listen", launch_id=launch_id)
-        except _channel.ChannelError:
-            raise TelegramError(refusal) from None
-        ref = descriptor.tools.get(launch.tool)
-        if _stop_event.guardian_registration(root, launch_id) != registration or not ref or not ref.listener or row.kind != "telegram" or row.id != channel or not same_path(launch.repo, repo):
-            raise TelegramError(refusal)
-        return launch, row
-
-    pid_file = None
-    claimed = False
+    kind = "channel"
+    polling = False
     try:
-        repo = resolve_directory(repo)
-        descriptor = _channel._descriptor("telegram")
-        registration = _stop_event.guardian_registration(root, launch_id)
-        launch, _ = require_owner()
-        folder = bot_folder(channel, root)
-        filenames = descriptor.receiver_pid_files
-        pid_file = folder / filenames[launch.tool]
-        paths = [folder / name for name in filenames.values()]
-        access_file = folder / "access.json"
-        _require_real_file(access_file, root)
-        require_owner()
-        token = read_token(channel, root)
-        claimed = _receivers.claim_pid_file(pid_file, paths, root, require_owner)
-        if not claimed:
-            print("telegram: another receiver is polling this channel", file=sys.stderr)
-            return _receivers.CONFLICT
-
-        return _poll(root, channel, access_file, token, call, sleep, require_owner)
+        with receiver(root, channel, repo, launch_id) as (row, pid_file, require_owner):
+            kind = row.kind
+            if kind == "teams":
+                return asyncio.run(_teams.listen(root, row, launch_id, pid_file, require_owner))
+            access_file = pid_file.parent / "access.json"
+            _require_real_file(access_file, root)
+            token = read_token(channel, root)
+            polling = True
+            return _poll(root, channel, access_file, token, post or _telegram.call_bot, sleep, require_owner)
     except KeyboardInterrupt:
         return _receivers.STOPPED
+    except ReceiverConflictError as error:
+        print(error, file=sys.stderr)
+        return _receivers.CONFLICT
     except _settings_io.SettingsError:
-        print("telegram: cannot read valid Legion settings", file=sys.stderr)
+        print(f"{kind}: cannot read valid Legion settings", file=sys.stderr)
         return _receivers.REFUSED
     except (TelegramError, _channel.ChannelError, OSError, ValueError) as error:
-        if claimed and isinstance(error, (OSError, ValueError)):
+        if polling and isinstance(error, (OSError, ValueError)):
             raise
-        print(f"telegram: {' '.join(str(error).split())}", file=sys.stderr)
+        print(f"{kind}: {' '.join(str(error).split())}", file=sys.stderr)
         return _receivers.REFUSED
-    finally:
-        if claimed and pid_file is not None:
-            _receivers.release_pid_file(pid_file, os.getpid(), root)

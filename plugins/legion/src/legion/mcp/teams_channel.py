@@ -17,7 +17,7 @@ from legion.core._launch_record import (
     launch_path,
     read_guardian_launch,
 )
-from legion.services.channels import _teams
+from legion.services.channels import _channel, _listener, _teams
 
 _OWNERSHIP_INTERVAL = 1
 _INSTRUCTIONS = "Teams messages arrive as channel events. Reply with Legion’s channel_write tool."
@@ -69,15 +69,13 @@ async def _serve(home: Path, candidate: GuardianLaunch | None, protocol: TextIO)
 
         async def receive(receipt: GuardianLaunch) -> int:
             try:
-                return await _teams.run(
-                    receipt.channel,
-                    receipt.repo,
-                    receipt.launch_id,
-                    notify,
-                    tool="claude",
-                    home=home,
-                    on_claim=on_claim,
-                )
+                with _listener.receiver(home, receipt.channel, receipt.repo, receipt.launch_id, claude_push=True) as (row, pid_file, require_owner):
+                    return await _teams.listen(home, row, receipt.launch_id, pid_file, require_owner, notify=notify, on_claim=on_claim)
+            except _listener.ReceiverConflictError:
+                print("Teams receiver claim is already held", file=sys.stderr)
+                return 1
+            except _channel.ChannelError:
+                return 1
             finally:
                 if not admission.done():
                     admission.set_result(None)

@@ -26,13 +26,7 @@ Codex CLI has no launch option to name an overseer session.
 
 ## Keep the session responsive
 
-<<<<<<< HEAD
-Once the session hook has recorded the active thread, a queued inbox pointer can arrive there. [Inbox handling](../../legion-overseer/SKILL.md#take-over-and-advance) · [Teams bridge and replies](../../legion-teams/SKILL.md)
-||||||| 5bcfea52
-Once the session hook has recorded the active thread, a queued inbox pointer can arrive there. [Inbox handling](../../legion-overseer/SKILL.md#take-over-and-advance)
-=======
-Once the session hook records the active thread, a pointer can prompt you to read owner messages with `channel` or Guardian messages with `inbox`. Check both when connected to a channel. [Telegram guidance](../../legion-telegram/SKILL.md)
->>>>>>> upstream/main
+Once the session hook records the active thread, a pointer can prompt you to read owner messages with `channel` or Guardian messages with `inbox`. Check both when connected to a channel. [Telegram guidance](../../legion-telegram/SKILL.md) · [Teams guidance](../../legion-teams/SKILL.md)
 
 Codex gets no completion notice. Use `legion wait <id> --timeout <seconds>` for dispatches in the overseer's bounded foreground cycle.
 

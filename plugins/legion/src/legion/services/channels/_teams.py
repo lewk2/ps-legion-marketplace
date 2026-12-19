@@ -2,6 +2,7 @@
 
 import asyncio
 import ctypes
+import hashlib
 import json
 import logging
 import os
@@ -23,7 +24,6 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Annotated, Any, Literal
 
-import psutil
 from pydantic import StringConstraints
 
 from legion.core import (
@@ -32,14 +32,13 @@ from legion.core import (
     _settings_io,
 )
 from legion.core._atomic_write import atomic_write_bytes
-from legion.core._launch_record import GuardianLaunch
 from legion.core._settings_models import (
     NAME_PATTERN,
     Channel,
     SchemaVersion,
     SettingsModel,
 )
-from legion.services.channels import _bridge, _channel, _inbox
+from legion.services.channels import _channel, _queue, _receivers
 
 VAULT_CHECK_TIMEOUT = 10
 MISSING_EXTRA = "Teams dependencies are missing; run legion setup --teams"
@@ -50,7 +49,7 @@ _SERVICE_URL = "https://smba.trafficmanager.net/teams"
 _RECENT_ACTIVITIES = 1024
 _LAUNCH_REFUSAL = "Teams authorization failed for the active launch"
 
-type OnText = Callable[[str], Awaitable[None] | None]
+type OnText = Callable[[str], Awaitable[None]]
 type OnClaim = Callable[[Callable[[], None]], Awaitable[None]]
 type HealthState = Literal["starting", "ready", "disconnected", "stale", "stopped"]
 
@@ -152,7 +151,7 @@ def remove_binding(home: Path, channel_id: str) -> None:
 
 
 def has_pairing_state(home: Path, channel_id: str) -> bool:
-    return any(_bridge.live_pid_file(path, home) is not None for path in _receiver_pid_files(home, channel_id).values()) or _binding_path(home, channel_id).exists()
+    return _binding_path(home, channel_id).exists()
 
 
 def _service(home: Path, channel_id: str) -> str:
@@ -331,30 +330,14 @@ def vault_ready(home: Path, channel: Channel) -> None:
         raise TeamsError(_VAULT_ERRORS[code], code)
 
 
-def _receiver_pid_files(home: Path, channel_id: str) -> dict[str, Path]:
-    state = folder(home, channel_id)
-    return {tool: state / name for tool, name in _channel._descriptor("teams").receiver_pid_files.items()}
-
-
-# Reserve the channel across all Teams receiver types, including maintenance.
-def claim_receiver(home: Path, channel_id: str, tool: str | None = None, require_owner: Callable[[], None] | None = None) -> Path | None:
-    paths = _receiver_pid_files(home, channel_id)
-    path = paths.get(tool) if tool is not None else next(iter(paths.values()), None)
-    if path is None:
-        raise TeamsError("Teams receiver claim failed for the client tool")
-    if not _home.owner_path_safe(path, home):
-        raise _bridge.ClaimError(_home.link_refusal(path))
-    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-    return path if _bridge.claim_pid_file(path, list(paths.values()), home, require_owner) else None
-
-
 # Read the live claim and socket health without probing the vault or SDK.
-def receiver_status(home: Path, channel_id: str, launch_id: str | None, *, pid: int | None = None) -> tuple[bool, HealthState]:
+def receiver_status(home: Path, channel_id: str, launch_id: str | None) -> tuple[bool, HealthState]:
     try:
-        claims = [claim for path in _receiver_pid_files(home, channel_id).values() if (claim := _bridge.live_pid_file(path, home)) is not None]
-    except (_bridge.ClaimError, OSError, ValueError):
+        paths = _channel.receiver_paths(folder(home, channel_id), _channel._descriptor("teams"))
+        claims = [claim[0] for path in paths if (claim := _channel.read_receiver(path, home, strict=True)) is not None]
+    except (_channel.ChannelError, OSError, ValueError):
         return False, "stale"
-    if not claims or (pid is not None and pid not in claims):
+    if not claims:
         return False, "stopped"
     if len(claims) != 1 or launch_id is None:
         return True, "stale"
@@ -384,16 +367,12 @@ def _read_health(path: Path, home: Path) -> dict[str, object] | None:
     return record if isinstance(record, dict) else None
 
 
-def release_receiver(pid_file: Path, pid: int, home: Path, launch_id: str) -> None:
-    path = pid_file.with_name(_HEALTH_FILE)
-
-    def remove_health() -> None:
-        with suppress(OSError, ValueError):
-            record = _read_health(path, home)
-            if record is not None and record.get("pid") == pid and record.get("launch") == launch_id:
-                path.unlink()
-
-    _bridge.release_pid_file(pid_file, pid, home, before_release=remove_health)
+def remove_health(folder: Path, pid: int, home: Path, launch_id: str) -> None:
+    path = folder / _HEALTH_FILE
+    with suppress(OSError, ValueError):
+        record = _read_health(path, home)
+        if record is not None and record.get("pid") == pid and record.get("launch") == launch_id:
+            path.unlink()
 
 
 def _write_health(path: Path, home: Path, launch_id: str, state: Literal["ready", "disconnected"]) -> None:
@@ -444,26 +423,6 @@ def personal_message(activity: Any, tenant_id: str, *, sender_id: str | None = N
 
 def _launch_refusal(stage: str) -> TeamsError:
     return TeamsError(f"{_LAUNCH_REFUSAL}: {stage}")
-
-
-def _launch_binding(home: Path, channel_id: str, repo: Path, launch_id: str, tool: str | None = None) -> tuple[psutil.Process, GuardianLaunch, TeamsBinding]:
-    try:
-        process, receipt, settings = _bridge.launch_owner(home, launch_id, repo, channel_id, _LAUNCH_REFUSAL, tool=tool)
-    except _bridge.ClaimError as error:
-        raise _launch_refusal(error.stage or "receipt") from None
-    except _settings_io.SettingsError:
-        raise _launch_refusal("account") from None
-    except (OSError, ValueError):
-        raise _launch_refusal("repository") from None
-    if receipt.channel_kind != "teams":
-        raise _launch_refusal("receipt")
-    row = next((row for row in settings.channels if row.id == channel_id and row.kind == "teams" and row.guardian == receipt.guardian), None)
-    if row is None:
-        raise _launch_refusal("channel row")
-    try:
-        return process, receipt, read_binding(home, row)
-    except (OSError, ValueError):
-        raise _launch_refusal("binding") from None
 
 
 @contextmanager
@@ -551,31 +510,10 @@ async def _stop_socket(app: Any) -> None:
         raise
 
 
-def _message_handler(binding: TeamsBinding, require_active: Callable[[], None], deliver: Callable[[PersonalMessage], Awaitable[None]]) -> Callable[[Any], Awaitable[None]]:
-    recent: set[str] = set()
-    order: deque[str] = deque()
-
-    async def on_message(context: Any) -> None:
-        try:
-            require_active()
-        except TeamsError:
-            return
-        message = personal_message(context.activity, binding.tenant_id, sender_id=binding.sender_id, conversation_id=binding.conversation_id)
-        if message is None or message.activity_id in recent:
-            return
-        if len(order) == _RECENT_ACTIVITIES:
-            recent.remove(order.popleft())
-        order.append(message.activity_id)
-        recent.add(message.activity_id)
-        await deliver(message)
-
-    return on_message
-
-
 async def _receive(
     app: Any,
     binding: TeamsBinding,
-    on_text: OnText,
+    deliver: Callable[[PersonalMessage], Awaitable[None]],
     require_claim: Callable[[], None],
     write_health: Callable[[Literal["ready", "disconnected"]], None],
     *,
@@ -597,16 +535,18 @@ async def _receive(
             start.cancel()
             raise
 
-    async def deliver(message: PersonalMessage) -> None:
-        # Only expose IDs safe to use in the SDK's quote markup and reaction URL.
-        header = f"teams message_id={message.activity_id}\n" if _message_id(message.activity_id) else ""
-        result = on_text(header + message.text)
-        if result is not None:
-            await result
+    async def on_message(context: Any) -> None:
+        try:
+            require_active()
+        except TeamsError:
+            return
+        message = personal_message(context.activity, binding.tenant_id, sender_id=binding.sender_id, conversation_id=binding.conversation_id)
+        if message is not None:
+            await deliver(message)
 
     try:
         _track_health(app.socket_mode, require_active, write_health)
-        app.on_message(_message_handler(binding, require_active, deliver))
+        app.on_message(on_message)
         available = True
         # Socket Mode dials out and ignores the port. Supplying it bypasses the SDK's PORT fallback.
         start = asyncio.create_task(app.start(port=3978))
@@ -621,55 +561,60 @@ async def _receive(
         raise refusal
 
 
-# Run a socket only for the live owner of the channel.
-async def run(
-    channel: str,
-    repo: Path,
+async def listen(
+    home: Path,
+    row: Channel,
     launch_id: str,
-    on_text: OnText | None = None,
+    pid_file: Path,
+    require_owner: Callable[[], object],
     *,
-    tool: str | None = None,
-    home: Path | None = None,
+    notify: OnText | None = None,
     on_claim: OnClaim | None = None,
 ) -> int:
-    root = _home.legion_home(home)
-    repo = _home.resolve_directory(repo)
-    pid_file = None
-    stage, failed = "launch or PID claim", _bridge.REFUSED
-
+    stage, failed = "binding", _receivers.REFUSED
     try:
-        owner = _launch_binding(root, channel, repo, launch_id, tool)
-        _, receipt, binding = owner
-        if tool is None:
-            tool = receipt.tool
-            ref = _channel._descriptor("teams").tools.get(tool)
-            if not ref or not ref.bridge:
-                raise _launch_refusal("receipt")
-
-        def require_owner() -> None:
-            current = _launch_binding(root, channel, repo, launch_id, tool)
-            if current != owner:
-                raise _launch_refusal("registration" if current[:2] != owner[:2] else "binding")
-
-        pid_file = claim_receiver(root, channel, tool, require_owner)
-        if pid_file is None:
-            print("Teams receiver claim is already held", file=sys.stderr)
-            return _bridge.CONFLICT
+        binding = read_binding(home, row)
 
         def require_claim() -> None:
-            require_owner()
             try:
-                if _bridge.live_pid_file(pid_file, root) == os.getpid():
+                require_owner()
+                if read_binding(home, row) != binding:
+                    raise _launch_refusal("binding")
+            except (_channel.ChannelError, _settings_io.SettingsError):
+                raise _launch_refusal("receipt") from None
+            identity = _channel.read_receiver(pid_file, home)
+            if not identity or identity[0] != os.getpid():
+                raise TeamsError("Teams receiver authorization failed for the PID claim")
+
+        # Claude pushes directly. The Codex queue already suppresses duplicate records.
+        pushed: deque[str] = deque(maxlen=_RECENT_ACTIVITIES)
+
+        async def deliver(message: PersonalMessage) -> None:
+            identifier = message.activity_id
+            if notify is not None:
+                if identifier in pushed:
                     return
-            except _bridge.ClaimError:
-                pass
-            raise TeamsError("Teams receiver authorization failed for the PID claim")
+                pushed.append(identifier)
+                header = f"teams message_id={identifier}\n" if _message_id(identifier) else ""
+                await notify(header + message.text)
+                return
+            queue = _home.message_folder(home, row.guardian, row.id)
+            # Keep opaque provider IDs out of paths. Numeric activity IDs sort in message order.
+            stem = f"{len(identifier):02d}-{identifier}" if _message_id(identifier) and len(identifier) <= 20 else hashlib.sha256(identifier.encode()).hexdigest()
+            record = _queue.ChannelMessage(id=identifier, sender="teams", at=datetime.now(UTC).isoformat(), text=message.text, reply_to=None, files=[])
+            try:
+                stored = _queue.store(queue, f"{stem}.json", record)
+            except OSError:
+                print("Teams could not deliver the message", file=sys.stderr)
+                return
+            if stored:
+                await asyncio.to_thread(_queue.nudge, home, row.guardian, row.id)
 
         if on_claim is not None:
             await on_claim(require_claim)
         require_claim()
         stage = "vault check"
-        secret = read_secret(root, channel)
+        secret = read_secret(home, row.id)
         stage, failed = "socket delivery", 1
         with quiet_sdk():
             try:
@@ -678,35 +623,14 @@ async def run(
                 del secret
             require_claim()
             path = pid_file.parent / _HEALTH_FILE
-
-            def deliver_to_inbox(text: str) -> None:
-                _inbox.send(receipt.guardian, "teams", text, home=root)
-
-            await _receive(
-                app,
-                binding,
-                on_text or deliver_to_inbox,
-                require_claim,
-                lambda state: _write_health(path, root, launch_id, state),
-                channel=channel,
-            )
-        return _bridge.STOPPED
+            await _receive(app, binding, deliver, require_claim, lambda state: _write_health(path, home, launch_id, state), channel=row.id)
+        return _receivers.STOPPED
     except TeamsError as error:
         print(error, file=sys.stderr)
-        return _bridge.REFUSED
+        return _receivers.REFUSED
     except Exception:
         print(f"Teams receiver failed during {stage}", file=sys.stderr)
         return failed
-    finally:
-        if pid_file is not None:
-            release_receiver(pid_file, os.getpid(), root, launch_id)
-
-
-def bridge(channel: str, repo: Path, launch_id: str, *, home: Path | None = None) -> int:
-    try:
-        return asyncio.run(run(channel, repo, launch_id, home=home))
-    except KeyboardInterrupt:
-        return _bridge.STOPPED
 
 
 _REACTIONS = {"👍": "like", "❤": "heart", "👀": "1f440_eyes", "✅": "2705_whiteheavycheckmark", "🚀": "launch", "📌": "1f4cc_pushpin"}
@@ -716,7 +640,7 @@ def _message_id(value: str) -> bool:
     return value.isascii() and value.isdecimal()
 
 
-def write(home: Path, channel: Channel, deadline: float, *, message: str | None, text: str | None = None, fmt: str | None = None, emoji: str | None = None) -> list[str]:
+def write(home: Path, channel: Channel, deadline: float, *, message: str | None, text: str | None = None, fmt: str | None = None, emoji: str | None = None, launch_id: str | None = None) -> list[str]:
     if message is not None and not _message_id(message):
         raise TeamsError("Teams requires a numeric message ID")
     reaction = _REACTIONS.get(emoji.removesuffix("\ufe0f")) if emoji is not None else None
@@ -734,7 +658,7 @@ def write(home: Path, channel: Channel, deadline: float, *, message: str | None,
             raise TeamsError("Teams setup took too long")
         async with asyncio.timeout(deadline - time.monotonic()):
             await app.initialize()
-            _, current = _channel.owned_channel(home, "channel_write")
+            _, current = _channel.owned_channel(home, "channel_write", launch_id=launch_id)
             if current != channel or read_binding(home, current) != binding:
                 raise _launch_refusal("changed during send")
             if time.monotonic() >= deadline:

@@ -27,20 +27,15 @@ from legion.core._settings_models import (
     Channel,
     ChannelDescriptor,
     PersonalisationSettings,
+    placement,
     resolve_worker,
 )
 from legion.core._validate import load_descriptors
 from legion.services.accounts._accounts import get_tool
 from legion.services.accounts._launchers import nonlocal_refusal
-<<<<<<< HEAD
-from legion.services.channels import _bridge, _teams
+from legion.services.channels import _receivers, _teams
 from legion.services.lifecycle import _targets
-from legion.services.repository._repository import requesting_launch_id
-||||||| 5bcfea52
-from legion.services.repository._repository import requesting_launch_id
-=======
 from legion.services.repository._repository import RepositoryError, require_registered_guardian
->>>>>>> upstream/main
 
 
 class ChannelError(Exception):
@@ -144,7 +139,7 @@ def remove(home: Path, channel_id: str, *, warn: Callable[[str], None] = print) 
             if settings is not None and rows and all(row.kind != "teams" for row in rows):
                 _remove_rows(home, settings, channel_id)
                 return f"removed: channel {channel_id}"
-            _reserve_teams_removal(home, channel_id, claim)
+            reserve_teams(home, channel_id, claim)
         warning = _teams.delete_registered_secret(home, channel_id)
         with FileLock(lock), _settings_io.writer(home, require_existing=False):
             settings, current_rows = current()
@@ -166,21 +161,28 @@ def _remove_rows(home: Path, settings: PersonalisationSettings, channel_id: str)
 def _has_teams_pairing_state(home: Path, channel_id: str) -> bool:
     if not re.fullmatch(NAME_PATTERN, channel_id):
         return False
-    try:
-        return _teams.has_pairing_state(home, channel_id)
-    except _bridge.ClaimError as error:
-        raise ChannelError(str(error)) from None
+    paths = receiver_paths(_teams.folder(home, channel_id), _descriptor("teams"))
+    return any(read_receiver(path, home, strict=True) for path in paths) or _teams.has_pairing_state(home, channel_id)
 
 
-def _reserve_teams_removal(home: Path, channel_id: str, claim: ExitStack) -> None:
-    # The same claim fences admission and pairing while the vault is outside the Guardian lock.
-    try:
-        pid_file = _teams.claim_receiver(home, channel_id)
-    except (_bridge.ClaimError, _teams.TeamsError) as error:
-        raise ChannelError(str(error)) from None
-    if pid_file is None:
+def receiver_paths(folder: Path, descriptor: ChannelDescriptor) -> list[Path]:
+    return [folder / name for name in descriptor.receiver_pid_files.values()]
+
+
+def reserve_teams(home: Path, channel_id: str, claim: ExitStack) -> Path:
+    # Pairing and removal hold the same reservation while the vault is outside the Guardian lock.
+    folder = _teams.folder(home, channel_id)
+    paths = receiver_paths(folder, _descriptor("teams"))
+    if not paths:
+        raise ChannelError("Teams requires a receiver PID file")
+    pid_file = paths[0]
+    if not owner_path_safe(pid_file, home):
+        raise ChannelError(link_refusal(pid_file))
+    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
+    if not _receivers.claim_pid_file(pid_file, paths, home):
         raise ChannelError(f"Teams receiver for channel {channel_id} is still running; stop it first")
-    claim.callback(_bridge.release_pid_file, pid_file, os.getpid(), home)
+    claim.callback(_receivers.release_pid_file, pid_file, os.getpid(), home)
+    return pid_file
 
 
 # The channel row this live Guardian launch owns. The receipt counts only when it matches the live registration, and
@@ -193,26 +195,20 @@ def owned_channel(home: Path, tool: str, *, launch_id: str | None = None) -> tup
     if not launch.channel:
         raise ChannelError("this launch has no channel; relaunch with --channel <id>")
     settings = _settings_io.load(home)
-    if launch.channel_kind == "teams":
-        if _stop_event.stop_raised(home, pid=os.getpid()) or _stop_event.stop_raised(home, pid=registration[0].pid):
-            raise ChannelError("the Teams launch is stopping")
-        if (
-            _stop_event.guardian_registration(home, launch_id, account=launch.account) != registration
-            or not _bridge.local_subscription(settings, launch)
-            or launch.tool not in _descriptor("teams").tools
+    if launch.channel_kind == "teams" or tool == "channel listen":
+        registration = _stop_event.guardian_registration(home, launch.launch_id, account=launch.account)
+        if registration is None or _stop_event.stop_raised(home, pid=os.getpid()) or _stop_event.stop_raised(home, pid=registration[0].pid):
+            raise ChannelError("the channel launch is no longer active")
+        if launch.tool not in _descriptor(launch.channel_kind).tools or not any(
+            agent.id == launch.account and agent.tool == launch.tool and agent.provider is None and placement(agent) == "local" for agent in settings.agents
         ):
-            raise ChannelError("Teams requires the active local Claude or Codex subscription account")
+            raise ChannelError("the channel requires the active local subscription account")
     for row in settings.channels:
         if row.id == launch.channel and row.kind == launch.channel_kind and row.guardian == launch.guardian:
             return launch, row
     raise ChannelError(f"this launch does not own channel {launch.channel}")
 
 
-<<<<<<< HEAD
-# Explicit readiness checks probe the Teams vault and check Telegram's token path.
-||||||| 5bcfea52
-# Reads files only and starts no CLI. A bot folder's token file is looked for, never opened.
-=======
 def receiver_identity(pid: int) -> tuple[int, float | None] | None:
     if pid <= 0:
         return None
@@ -244,8 +240,7 @@ def read_receiver(pid_file: Path, home: Path, *, strict: bool = False) -> tuple[
     return receiver_identity(pid)
 
 
-# Reads files only and starts no CLI. A bot folder's token file is looked for, never opened.
->>>>>>> upstream/main
+# Explicit readiness checks probe the Teams vault and check Telegram's token path.
 def check(home: Path, kind: str, accounts: list[str]) -> list[str]:
     settings = _settings_io.load(home)
     descriptor = _descriptor(kind)

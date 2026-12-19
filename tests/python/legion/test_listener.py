@@ -9,23 +9,16 @@ import pytest
 from cli_runner import run as cli
 from settings_fakes import save_settings
 
-<<<<<<< HEAD:tests/python/legion/test_bridge.py
 from legion.core import _settings_io
-from legion.core._home import repo_key, run_folder
-||||||| 5bcfea52:tests/python/legion/test_bridge.py
-from legion.core._home import repo_key, run_folder
-=======
 from legion.core._home import repo_key, run_folder, settings_path
->>>>>>> upstream/main:tests/python/legion/test_listener.py
 from legion.core._launch_record import launch_path, publish_launch
-<<<<<<< HEAD:tests/python/legion/test_bridge.py
 from legion.core._settings_models import Agent, Provider, Worker
-from legion.services.channels import _bridge, _telegram
-||||||| 5bcfea52:tests/python/legion/test_bridge.py
-from legion.services.channels import _bridge, _telegram
-=======
-from legion.services.channels import _listener, _telegram
->>>>>>> upstream/main:tests/python/legion/test_listener.py
+from legion.services.channels import (
+    _channel,
+    _listener,
+    _receivers,
+    _telegram,
+)
 from legion.services.channels._telegram import TelegramError, parse_updates
 
 BOT_KEY = "123456:secret-token"
@@ -81,9 +74,8 @@ def test_listener_refuses_missing_dead_wrong_tool_wrong_repo_foreign_guardian_or
     assert not (tmp_path / ".legion/channels").exists()
 
 
-<<<<<<< HEAD:tests/python/legion/test_bridge.py
 @pytest.mark.parametrize("change", ["removed", "tool", "foundry", "ssh", "container"])
-def test_telegram_bridge_requires_configured_local_subscription(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], change: str) -> None:
+def test_telegram_listener_requires_configured_local_subscription(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], change: str) -> None:
     own_launch(tmp_path, tmp_path)
     settings = _settings_io.load(tmp_path)
     agent = settings.agents[0]
@@ -102,19 +94,12 @@ def test_telegram_bridge_requires_configured_local_subscription(tmp_path: Path, 
     monkeypatch.setattr(_telegram, "call_bot", lambda *_: pytest.fail("refused launch tried polling"))
 
     # With no token file, reaching the token reader would report a missing token instead.
-    assert cli(bridge_words(tmp_path, tmp_path)) == 5
-    assert capsys.readouterr().err == f"telegram: launch {LAUNCH_ID!r} does not own channel 'main' in this repository\n"
+    assert cli(listener_words(tmp_path, tmp_path)) == 5
+    assert capsys.readouterr().err == f"channel: launch {LAUNCH_ID!r} does not own channel 'main' in this repository\n"
 
 
-@pytest.mark.parametrize(("case", "expected"), [("bot.pid", 3), ("bridge.pid", 3), ("unreadable", 5), (409, 3), (401, 4)])
-def test_bridge_conflict_and_unauthorized_have_distinct_exits(
-||||||| 5bcfea52:tests/python/legion/test_bridge.py
-@pytest.mark.parametrize(("case", "expected"), [("bot.pid", 3), ("bridge.pid", 3), ("unreadable", 5), (409, 3), (401, 4)])
-def test_bridge_conflict_and_unauthorized_have_distinct_exits(
-=======
 @pytest.mark.parametrize(("case", "expected"), [("bot.pid", 3), ("listener.pid", 3), ("unreadable", 5), (409, 3), (401, 4)])
 def test_listener_conflict_and_unauthorized_have_distinct_exits(
->>>>>>> upstream/main:tests/python/legion/test_listener.py
     tmp_path: Path, bot_folder: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], case: int | str, expected: int
 ) -> None:
     own_launch(tmp_path, tmp_path)
@@ -132,8 +117,12 @@ def test_listener_conflict_and_unauthorized_have_distinct_exits(
     error = capsys.readouterr().err
     if case == 409:
         assert error == "telegram: another program is polling this bot (Conflict: terminated by other getUpdates request)\n"
-    else:
+    elif case == 401:
         assert error.startswith("telegram: ")
+    elif case == "unreadable":
+        assert "cannot read" in error
+    else:
+        assert error == "telegram receiver claim is already held\n"
     if case != "listener.pid":
         assert not (bot_folder / "listener.pid").exists()
 
@@ -376,7 +365,7 @@ def test_invalid_settings_at_start_refuses_without_echoing_file_contents(tmp_pat
     script = Script()
     assert _listener.run("main", tmp_path, LAUNCH_ID, post=script, home=tmp_path) == 5
     assert not script.calls
-    assert capsys.readouterr().err == "telegram: cannot read valid Legion settings\n"
+    assert capsys.readouterr().err == "channel: cannot read valid Legion settings\n"
 
 
 def test_pid_file_is_claimed_exclusively(tmp_path: Path, bot_folder: Path) -> None:
@@ -395,17 +384,17 @@ def test_pid_file_is_claimed_exclusively(tmp_path: Path, bot_folder: Path) -> No
 
 
 def test_receiver_claim_is_neutral_and_checks_all_receiver_paths(tmp_path: Path) -> None:
-    bridge = tmp_path / "bridge.pid"
+    listener = tmp_path / "listener.pid"
     bot = tmp_path / "bot.pid"
     bot.write_text(str(os.getpid()), encoding="ascii")
-    assert not _bridge.claim_pid_file(bridge, [bridge, bot], tmp_path)
-    assert not bridge.exists()
+    assert not _receivers.claim_pid_file(listener, [listener, bot], tmp_path)
+    assert not listener.exists()
     bot.write_bytes(b"\xff")
-    with pytest.raises(_bridge.ClaimError, match="cannot read") as caught:
-        _bridge.claim_pid_file(bridge, [bridge, bot], tmp_path)
+    with pytest.raises(_channel.ChannelError, match="cannot read") as caught:
+        _receivers.claim_pid_file(listener, [listener, bot], tmp_path)
     assert "telegram" not in str(caught.value).lower()
     bot.unlink()
-    assert _bridge.claim_pid_file(bridge, [bridge, bot], tmp_path)
-    assert not _bridge.claim_pid_file(bot, [bridge, bot], tmp_path)
-    _bridge.release_pid_file(bridge, os.getpid(), tmp_path)
-    assert not bridge.exists()
+    assert _receivers.claim_pid_file(listener, [listener, bot], tmp_path)
+    assert not _receivers.claim_pid_file(bot, [listener, bot], tmp_path)
+    _receivers.release_pid_file(listener, os.getpid(), tmp_path)
+    assert not listener.exists()

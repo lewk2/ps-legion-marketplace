@@ -113,7 +113,7 @@ def test_teams_check_reports_plugin_in_selected_claude_config(teams_home: tuple[
     ]
 
 
-@pytest.mark.parametrize("pid_file", ["bridge.pid", "bot.pid"])
+@pytest.mark.parametrize("pid_file", ["listener.pid", "bot.pid"])
 def test_teams_removal_refuses_either_live_receiver_claim(teams_home: tuple[Path, Channel], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], pid_file: str) -> None:
     home, row = teams_home
     folder = write_teams_binding(home, row)
@@ -326,7 +326,7 @@ def test_passive_status_reports_the_binding_without_probing_the_vault(teams_home
     assert "channels chat (teams) -> keeper (binding ready, dependencies installed, vault unchecked, receiver stopped, socket stopped)" in capsys.readouterr().out
 
 
-@pytest.mark.parametrize(("tool", "pid_file"), [("claude", "bot.pid"), ("codex", "bridge.pid")])
+@pytest.mark.parametrize(("tool", "pid_file"), [("claude", "bot.pid"), ("codex", "listener.pid")])
 def test_teams_status_separates_live_claim_from_socket_readiness(
     teams_home: tuple[Path, Channel], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], tool: str, pid_file: str
 ) -> None:
