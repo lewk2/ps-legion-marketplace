@@ -160,8 +160,10 @@ See the [Teams sending guide](../../plugins/legion/skills/legion-teams/reference
 - `format` is `text` or `markdown`. `markdown` is the kind's own markup
   (MarkdownV2 for Telegram); Legion converts nothing.
 
-An inbox message has `id`, `from`, `at` and `text`. Both queues use the file
-name for records without an `id`. Both inbox tools require a live Guardian launch.
+An inbox message has `id`, `from`, `at` and `text`. A message addressed to a
+repository also carries its resolved folder as `repo` in the saved record
+and in the inbox answer. Both queues use the file name for records without
+an `id`. Both inbox tools require a live Guardian launch.
 
 ## When something goes wrong
 

@@ -44,12 +44,16 @@ CMD_CHANGES = re.compile(r'[%!^"]')
 _MESSAGE_DATA = TypeAdapter(dict[str, object])
 
 
-class InboxMessage(BaseModel):
+class Message(BaseModel):
     model_config = ConfigDict(strict=True, serialize_by_alias=True, validate_by_name=True)
     id: str
     sender: str = Field(validation_alias="from", serialization_alias="from")
     text: str
     at: str
+
+
+class InboxMessage(Message):
+    repo: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class InboxBatch(BaseModel):
@@ -176,6 +180,7 @@ def send_to_guardian(
         guardian = read_guardian(folder, home)
         if guardian is None:
             raise RepositoryError(f"{repo} has no assigned Guardian")
+        repo = str(folder)
     else:
         assert guardian is not None
         try:
@@ -187,15 +192,23 @@ def send_to_guardian(
     if progress is not None:
         progress(f"Sending Guardian message to {guardian}...")
     try:
-        identifier = send(guardian, f"Guardian {sender}", text, home, warn=warn)
+        identifier = send(guardian, f"Guardian {sender}", text, home, repo=repo, warn=warn)
     except Timeout:
         raise RepositoryError("inbox is busy; try again") from None
     return InboxReceipt(id=identifier, to=guardian)
 
 
-def send(recipient: str, sender: str, text: str, home: Path, *, warn: Callable[[str], None] = logging.warning) -> str:
+def send(
+    recipient: str,
+    sender: str,
+    text: str,
+    home: Path,
+    *,
+    repo: str | None = None,
+    warn: Callable[[str], None] = logging.warning,
+) -> str:
     identifier = f"{time.time_ns():020d}-{uuid.uuid4().hex}"
-    message = InboxMessage(id=identifier, sender=sender, text=text, at=datetime.now(UTC).isoformat())
+    message = InboxMessage(id=identifier, sender=sender, text=text, at=datetime.now(UTC).isoformat(), repo=repo)
     if not store(_inbox_path(recipient, home), f"{identifier}.json", message.model_dump_json(exclude={"id"}).encode("utf-8")):
         raise AssertionError("duplicate message ID")
     nudge(recipient, f"New Guardian message from {' '.join(sender.split())}; read it with the inbox tool.", home, warn)

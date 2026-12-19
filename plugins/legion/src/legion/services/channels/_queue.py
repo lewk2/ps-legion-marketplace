@@ -18,7 +18,7 @@ class ChannelFile(BaseModel):
     skipped: str | None = None
 
 
-class ChannelMessage(_inbox.InboxMessage):
+class ChannelMessage(_inbox.Message):
     reply_to: str | None
     files: list[ChannelFile]
 

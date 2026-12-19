@@ -31,17 +31,24 @@ def profile(home: Path, guardian: str) -> None:
     file.touch()
 
 
-def test_inbox_tools_send_and_read_for_this_guardian(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("by_repo", [False, True])
+def test_inbox_tools_send_and_read_for_this_guardian(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, by_repo: bool) -> None:
     guardian = "guardian-a"
     profile(tmp_path, guardian)
     body = "Hello\nfrom: someone else"
     _inbox.send("guardian-c", "Guardian guardian-b", "For someone else", tmp_path)
+    repo = tmp_path / "other" / "repo"
+    assignment = repo / ".legion/guardian"
+    assignment.parent.mkdir(parents=True)
+    assignment.write_text(f"{guardian}\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    address = {"repo": "other/repo"} if by_repo else {"guardian": guardian}
 
     with guardian_launch(tmp_path, "guardian-b", monkeypatch):
-        sent = asyncio.run(call(tmp_path, "inbox_write", lambda _: {"action": "send", "guardian": guardian, "text": body}))
+        sent = asyncio.run(call(tmp_path, "inbox_write", lambda _: {"action": "send", "text": body, **address}))
     assert sent.ok, sent
     assert isinstance(sent.data, dict)
-    assert sent.data["to"] == guardian
+    assert sent.data == {"id": sent.data["id"], "to": guardian}
 
     with guardian_launch(tmp_path, guardian, monkeypatch):
         read = asyncio.run(call(tmp_path, "inbox", lambda _: {}))
@@ -55,7 +62,10 @@ def test_inbox_tools_send_and_read_for_this_guardian(tmp_path: Path, monkeypatch
     at = message["at"]
     assert isinstance(at, str)
     assert at.endswith("+00:00")
-    assert message == {"id": sent.data["id"], "from": "Guardian guardian-b", "at": at, "text": body}
+    expected = {"id": sent.data["id"], "from": "Guardian guardian-b", "at": at, "text": body}
+    if by_repo:
+        expected["repo"] = str(repo.resolve())
+    assert message == expected
     assert _inbox.has_pending("guardian-c", tmp_path)
 
 
@@ -80,7 +90,9 @@ def test_inbox_send_read_roundtrip_via_click(
         assert run([*options, "mcp", "inbox_write", "-p", "action", "send", "-p", "repo", "repo", "-p", "text", text]) == 0
     sent = json.loads(capsys.readouterr().out)
     assert sent["warnings"] == []
-    assert (home / ".legion/inbox/keeper/new" / f"{sent['data']['id']}.json").is_file()
+    folder = home / ".legion/inbox/keeper"
+    name = f"{sent['data']['id']}.json"
+    assert (folder / "new" / name).is_file()
     assert not (tmp_path / ".legion/inbox").exists()
 
     with guardian_launch(home, "keeper", monkeypatch):
@@ -92,6 +104,8 @@ def test_inbox_send_read_roundtrip_via_click(
             read = json.loads(raw.getvalue().decode("utf-8"))
     [message] = read["data"]["messages"]
     assert (message["from"], message["text"]) == ("Guardian sender", text)
+    assert message.get("repo") == str(repo.resolve())
+    assert json.loads((folder / "done" / name).read_bytes())["repo"] == str(repo.resolve())
 
 
 def test_inbox_batch_marks_only_returned_messages(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

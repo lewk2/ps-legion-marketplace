@@ -121,7 +121,10 @@ def test_read_orders_moves_and_prunes(inbox_home: Path) -> None:
     old = (datetime.now(UTC) - timedelta(days=8)).timestamp()
     os.utime(done / "old.json", (old, old))
     messages, more = _inbox.take(root, InboxMessage, None)
-    assert [(message.id, message.text, message.at) for message in messages] == [("001-a", "first", at), ("002-b", "second", at)]
+    assert [message.model_dump() for message in messages] == [
+        {"id": "001-a", "from": "repo-a", "text": "first", "at": at},
+        {"id": "002-b", "from": "repo-a", "text": "second", "at": at},
+    ]
     assert not more
     assert sorted(path.name for path in done.iterdir()) == ["001-a.json", "002-b.json", "recent.json"]
     assert [path.name for path in new.iterdir()] == [".partial.json"]
