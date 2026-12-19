@@ -1,4 +1,3 @@
-import io
 import json
 import os
 import shlex
@@ -15,7 +14,6 @@ from unittest.mock import ANY, MagicMock
 
 import pytest
 
-from cli_runner import run
 from launch_fakes import register_launch
 from legion.services.channels import _inbox
 from legion.services.foundry import _az
@@ -69,49 +67,6 @@ def inbox_path(inbox_home: Path, guardian: str = RECIPIENT) -> Path:
     return inbox_home / "inbox" / guardian
 
 
-def test_send_to_guardian_writes_its_inbox(inbox_home: Path, repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assign(inbox_home.parent, repo, "peer")
-    assert run(["inbox", "send", "--guardian", "peer", "--text", "hello"]) == 0
-    output = capsys.readouterr()
-    message_path = inbox_path(inbox_home, "peer") / "new" / output.out.strip()
-    assert json.loads(message_path.read_bytes())["text"] == "hello"
-    assert not inbox_path(inbox_home).exists()
-
-
-def test_send_to_repo_reaches_assigned_guardian(inbox_home: Path, repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert run(["inbox", "send", "--to", str(repo), "--text", "hello"]) == 0
-    output = capsys.readouterr()
-    assert (inbox_path(inbox_home) / "new" / output.out.strip()).is_file()
-    assert not inbox_path(inbox_home, repo_key(repo)).exists()
-
-
-@pytest.mark.parametrize(
-    ("address", "error"),
-    [
-        (["--to", "."], "--to . has no assigned Guardian"),
-        (["--guardian", "unknown"], "unknown Guardian unknown"),
-        (["--guardian", "../outside"], "unknown Guardian ../outside"),
-        (["--guardian", "fixture-guardian", "--to", "."], "exactly one of --guardian or --to"),
-        ([], "exactly one of --guardian or --to"),
-    ],
-)
-def test_send_refusals(inbox_home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], address: list[str], error: str) -> None:
-    monkeypatch.chdir(repo)
-    if address == ["--to", "."]:
-        (inbox_home / "guardians" / RECIPIENT / "profile.md").unlink()
-    assert run(["inbox", "send", *address, "--text", "hello"]) == 2
-    assert error in capsys.readouterr().err
-    assert not (inbox_home / "inbox").exists()
-
-
-def test_send_from_guardian_session_uses_receipt_sender(inbox_home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    monkeypatch.setenv("LEGION_LAUNCH_ID", register_launch(inbox_home.parent, repo=repo, guardian="codex-a"))
-    assert run(["inbox", "send", "--to", str(repo), "--from", "repo-a", "--text", "hello"]) == 0
-    capsys.readouterr()
-    assert run(["inbox", "read", "--repo", str(repo)]) == 0
-    assert capsys.readouterr().out.startswith("from: Guardian codex-a\n")
-
-
 def test_repo_key_uses_resolved_path(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(repo.parent)
     first = repo_key(repo)
@@ -122,11 +77,11 @@ def test_repo_key_uses_resolved_path(repo: Path, monkeypatch: pytest.MonkeyPatch
     assert (first == repo_key(repo.with_name(repo.name.upper()))) == (os.name == "nt")
 
 
-def test_send_publishes_complete_message_by_rename(inbox_home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    rename = Path.rename
+def test_send_publishes_complete_message_by_rename(inbox_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    replace = Path.replace
     publications = []
 
-    def observe_rename(source: Path, target: Path) -> Path:
+    def observe_publish(source: Path, target: Path) -> Path:
         assert source.name.startswith(".")
         assert source.parent == target.parent
         assert not target.exists()
@@ -135,37 +90,19 @@ def test_send_publishes_complete_message_by_rename(inbox_home: Path, repo: Path,
         assert payload["text"] == "hello\nworld"
         assert datetime.fromisoformat(payload["at"]).utcoffset() == timedelta(0)
         publications.append(target.name)
-        return rename(source, target)
+        return replace(source, target)
 
-    monkeypatch.setattr(Path, "rename", observe_rename)
+    monkeypatch.setattr(Path, "replace", observe_publish)
     monkeypatch.setattr(_inbox.time, "time_ns", MagicMock(side_effect=[1795376745812289200, 1795376745812289201]))
-    for _ in range(2):
-        assert run(["inbox", "send", "--to", str(repo), "--from", "repo-a", "--text", "hello\nworld"]) == 0
-    assert capsys.readouterr().out.splitlines() == publications
+    ids = [_inbox.send(RECIPIENT, "repo-a", "hello\nworld", inbox_home.parent) for _ in range(2)]
+    assert [f"{identifier}.json" for identifier in ids] == publications
     assert publications == sorted(publications)
     assert len(set(publications)) == 2
     assert sorted(path.name for path in (inbox_path(inbox_home) / "new").iterdir()) == publications
     assert (inbox_path(inbox_home) / "done").is_dir()
 
 
-def fill_inbox(inbox_home: Path, guardian: str, text: str) -> Path:
-    new = inbox_path(inbox_home, guardian) / "new"
-    new.mkdir(parents=True)
-    (new / "001.json").write_text(json.dumps({"from": "repo-a", "at": "2026-11-22T12:00:00+00:00", "text": text}), encoding="utf-8")
-    return new
-
-
-def age_done_file(new: Path) -> Path:
-    done = new.parent / "done"
-    done.mkdir()
-    old = done / "old.json"
-    old.write_text("old", encoding="utf-8")
-    stale = (datetime.now(UTC) - timedelta(days=8)).timestamp()
-    os.utime(old, (stale, stale))
-    return old
-
-
-def test_read_orders_moves_and_prunes(inbox_home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_read_orders_moves_and_prunes(inbox_home: Path) -> None:
     root = inbox_path(inbox_home)
     new = root / "new"
     done = root / "done"
@@ -177,72 +114,114 @@ def test_read_orders_moves_and_prunes(inbox_home: Path, repo: Path, monkeypatch:
     (new / ".partial.json").write_text("incomplete", encoding="utf-8")
     (done / "old.json").write_text("old", encoding="utf-8")
     (done / "recent.json").write_text("recent", encoding="utf-8")
+    files = root / "files"
+    files.mkdir()
+    (files / "old-note.txt").touch()
+    (files / "001-a-note.txt").touch()
     old = (datetime.now(UTC) - timedelta(days=8)).timestamp()
     os.utime(done / "old.json", (old, old))
-    monkeypatch.setenv("LEGION_LAUNCH_ID", register_launch(inbox_home.parent, repo=repo))
-    monkeypatch.chdir(repo)
-    assert run(["inbox", "read"]) == 0
-    assert capsys.readouterr().out == f"from: repo-a\nat: {at}\ntext:\n    first\n\nfrom: repo-a\nat: {at}\ntext:\n    second\n\n"
+    messages, more = _inbox.take(root, InboxMessage, None)
+    assert [(message.id, message.text, message.at) for message in messages] == [("001-a", "first", at), ("002-b", "second", at)]
+    assert not more
     assert sorted(path.name for path in done.iterdir()) == ["001-a.json", "002-b.json", "recent.json"]
     assert [path.name for path in new.iterdir()] == [".partial.json"]
-    assert run(["inbox", "read", "--repo", str(repo)]) == 0
-    assert capsys.readouterr().out == "inbox: empty\n"
+    assert [path.name for path in files.iterdir()] == ["001-a-note.txt"]
+    assert _inbox.take(root, InboxMessage, None) == ([], False)
 
 
-def test_read_uses_callers_guardian(inbox_home: Path, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    own_new = fill_inbox(inbox_home, "caller", "for a")
-    peer_new = fill_inbox(inbox_home, RECIPIENT, "for b")
-    monkeypatch.setenv("LEGION_LAUNCH_ID", register_launch(inbox_home.parent, repo=repo, guardian="caller"))
-    monkeypatch.chdir(tmp_path)
-    assert run(["inbox", "read"]) == 0
-    assert "for a" in capsys.readouterr().out
-    assert list(own_new.glob("*.json")) == []
-    assert (peer_new / "001.json").is_file()
+def test_store_refuses_a_duplicate_before_and_after_read(tmp_path: Path) -> None:
+    name = "001.json"
+    data = b'{"from":"Guardian sender","at":"now","text":"first"}'
+    assert _inbox.store(tmp_path, name, data)
+    assert not _inbox.store(tmp_path, name, b"changed")
+    messages, more = _inbox.take(tmp_path, InboxMessage, 0)
+    assert [(message.id, message.text) for message in messages] == [("001", "first")]
+    assert not more
+    assert not _inbox.store(tmp_path, name, b"changed")
+    assert (tmp_path / "done" / name).read_bytes() == data
+    assert list((tmp_path / "new").iterdir()) == []
 
 
-def test_repo_override_reads_assigned_guardians_inbox(inbox_home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    session_home = inbox_home.parent / "session home"
-    assign(session_home, repo, "assigned")
-    assigned_new = fill_inbox(session_home / ".legion", "assigned", "for b")
-    own_new = fill_inbox(session_home / ".legion", "caller", "for a")
-    monkeypatch.setenv("LEGION_HOME", str(session_home))
-    monkeypatch.setenv("LEGION_LAUNCH_ID", register_launch(session_home, repo=repo, guardian="caller"))
-    assert run(["inbox", "read", "--repo", str(repo)]) == 0
-    assert "for b" in capsys.readouterr().out
-    assert list(assigned_new.glob("*.json")) == []
-    assert (own_new / "001.json").is_file()
-
-
-@pytest.mark.parametrize("situation", ["no launch", "member", "account launch"])
-def test_read_without_receipt_needs_repo(inbox_home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], situation: str) -> None:
-    inboxes = [fill_inbox(inbox_home, guardian, "kept") for guardian in (RECIPIENT, "peer")]
-    stale_files = [age_done_file(new) for new in inboxes]
-    if situation != "no launch":
-        guardian = RECIPIENT if situation == "member" else ""
-        monkeypatch.setenv("LEGION_LAUNCH_ID", register_launch(inbox_home.parent, repo=repo, guardian=guardian))
-    if situation == "member":
-        monkeypatch.setenv("LEGION_ROLE", "member")
-    monkeypatch.chdir(repo)
-    assert run(["inbox", "read"]) == 1
-    expected = "Legion members cannot run legion commands" if situation == "member" else "inbox read needs a Guardian session."
-    assert expected in capsys.readouterr().err
-    assert all(len(list(new.glob("*.json"))) == 1 for new in inboxes)
-    assert all(stale.exists() for stale in stale_files)
-
-
-def test_message_file_round_trips_through_the_model(inbox_home: Path, repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert run(["inbox", "send", "--to", str(repo), "--from", "repo-a", "--text", "Привіт 👋"]) == 0
-    text = (inbox_path(inbox_home) / "new" / capsys.readouterr().out.strip()).read_text(encoding="utf-8")
-    message = InboxMessage.model_validate_json(text)
+def test_message_file_round_trips_through_the_model(inbox_home: Path) -> None:
+    identifier = _inbox.send(RECIPIENT, "repo-a", "Привіт 👋", inbox_home.parent)
+    folder = inbox_path(inbox_home)
+    file = folder / "new" / f"{identifier}.json"
+    data = json.loads(file.read_bytes())
+    assert set(data) == {"from", "text", "at"}
+    file.write_text(json.dumps({**data, "id": ["ignored"]}), encoding="utf-8")
+    messages, more = _inbox.take(folder, InboxMessage, 0)
+    [message] = messages
+    assert not more
+    assert message.id == identifier
     assert (message.sender, message.text) == ("repo-a", "Привіт 👋")
-    assert list(json.loads(text)) == ["from", "text", "at"]
-    assert InboxMessage.model_validate_json(message.model_dump_json(by_alias=True)) == message
 
 
-def test_read_empty_inbox(inbox_home: Path, repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    assert run(["inbox", "read", "--repo", str(repo)]) == 0
-    assert capsys.readouterr().out == "inbox: empty\n"
-    assert not (inbox_home / "inbox").exists()
+@pytest.mark.parametrize("operation", ["timestamp", "mark read", "set aside"])
+def test_read_skips_a_file_it_cannot_move(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, operation: str) -> None:
+    record = {"from": "Guardian sender", "at": "now", "text": "x" * 500}
+    good = json.dumps(record).encode()
+    stuck = b"broken" if operation == "set aside" else json.dumps({**record, "text": "x" * 1250}).encode()
+    for name, data in [("001.json", good), ("002.json", stuck), ("003.json", good)]:
+        assert _inbox.store(tmp_path, name, data)
+
+    rename, utime = Path.rename, os.utime
+
+    def rename_file(source: Path, target: Path) -> Path:
+        if source.name == "002.json" and operation != "timestamp":
+            raise PermissionError("held open")
+        return rename(source, target)
+
+    def timestamp(file: Path, times: tuple[float, float]) -> None:
+        if file.name == "002.json":
+            raise PermissionError("held open")
+        utime(file, times)
+
+    monkeypatch.setattr(Path, "rename", rename_file)
+    if operation == "timestamp":
+        monkeypatch.setattr(_inbox.os, "utime", timestamp)
+    warnings: list[str] = []
+    messages, more = _inbox.take(tmp_path, InboxMessage, 1, warn=warnings.append)
+    assert [message.id for message in messages] == ["001", "003"]
+    assert sorted(file.stem for file in (tmp_path / "done").iterdir()) == [message.id for message in messages]
+    assert [file.name for file in (tmp_path / "new").iterdir()] == ["002.json"]
+    assert len(warnings) == 1
+    assert "message file 002.json" in warnings[0]
+    assert not more
+
+
+@pytest.mark.parametrize("stuck", ["old.json", "old-note.txt", "stat"])
+def test_read_continues_when_prune_fails(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stuck: str) -> None:
+    assert _inbox.store(tmp_path, "new.json", b'{"from":"Guardian sender","at":"now","text":"hello"}')
+    old = tmp_path / "done" / "old.json"
+    old.touch()
+    stale = (datetime.now(UTC) - timedelta(days=8)).timestamp()
+    os.utime(old, (stale, stale))
+    files = tmp_path / "files"
+    files.mkdir()
+    (files / "old-note.txt").touch()
+    unlink, stat = Path.unlink, Path.stat
+
+    def unlink_file(file: Path, missing_ok: bool = False) -> None:
+        if file.name == stuck:
+            raise PermissionError("held open")
+        unlink(file, missing_ok=missing_ok)
+
+    def stat_file(file: Path, *, follow_symlinks: bool = True) -> os.stat_result:
+        if file == old:
+            raise PermissionError("held open")
+        return stat(file, follow_symlinks=follow_symlinks)
+
+    with monkeypatch.context() as patch:
+        if stuck == "stat":
+            patch.setattr(Path, "stat", stat_file)
+        else:
+            patch.setattr(Path, "unlink", unlink_file)
+        messages, more = _inbox.take(tmp_path, InboxMessage, 0)
+    assert [message.id for message in messages] == ["new"]
+    assert not more
+    assert old.is_file()
+    assert _inbox.take(tmp_path, InboxMessage, 0) == ([], False)
+    assert not old.exists()
 
 
 CODEX_HOME = "codex-a home"
@@ -292,46 +271,24 @@ def fake_command(home: Path) -> Path:
     return home / ("fake-codex.cmd" if os.name == "nt" else "fake-codex")
 
 
-@pytest.mark.parametrize("explicit", [False, True])
-@pytest.mark.parametrize("by_guardian", [False, True])
-def test_send_uses_one_session_home(inbox_home: Path, repo: Path, fake_wrapper: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], explicit: bool, by_guardian: bool) -> None:
-    home = inbox_home.parent / "selected"
-    assign(home, repo, "recipient")
-    use_command(home, fake_command(inbox_home.parent))
-    monkeypatch.setenv("LEGION_HOME", str(inbox_home.parent if explicit else home))
-    monkeypatch.setenv("LEGION_LAUNCH_ID", register_launch(home, repo=repo, guardian="sender"))
-    launch = register_launch(home, "codex", "codex-a", repo=repo, guardian="recipient")
-    mode_text(repo, {"LEGION_HOME": str(home), "LEGION_LAUNCH_ID": launch}, {"hook_event_name": "SessionStart", "session_id": "selected-thread"})
-    options = ["--home", str(home)] if explicit else []
-    address = ["--guardian", "recipient"] if by_guardian else ["--to", str(repo)]
-    with registered(home, account=("codex", "codex-a"), launch_id=launch, guardian="recipient", repo=repo_key(repo)):
-        assert run([*options, "inbox", "send", *address, "--text", "hello"]) == 0
-    output = capsys.readouterr()
-    saved = inbox_path(home / ".legion", "recipient") / "new" / output.out.strip()
-    assert json.loads(saved.read_bytes())["from"] == "Guardian sender"
-    assert output.err == ""
-    assert not (inbox_home / "inbox").exists()
-    assert nudged(fake_wrapper)[2:] == ["selected-thread", "--message", message("Guardian sender")]
-    assert Path(f"{fake_wrapper}.home").read_text(encoding="utf-8") == str(home / CODEX_HOME)
-
-
-def test_message_waits_for_sleeping_recipient(inbox_home: Path, repo: Path, fake_wrapper: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    register_launch(inbox_home.parent, "codex", "codex-a", repo=repo)
-    assert run(["inbox", "send", "--to", str(repo), "--text", "hello"]) == 0
-    output = capsys.readouterr()
-    assert output.err == ""
-    assert (inbox_path(inbox_home) / "new" / output.out.strip()).is_file()
+def test_message_waits_for_sleeping_recipient(inbox_home: Path, repo: Path, fake_wrapper: Path) -> None:
+    home = inbox_home.parent
+    register_launch(home, "codex", "codex-a", repo=repo)
+    warnings: list[str] = []
+    identifier = _inbox.send(RECIPIENT, "Guardian sender", "hello", home, warn=warnings.append)
+    assert not warnings
+    assert (inbox_path(inbox_home) / "new" / f"{identifier}.json").is_file()
     assert not fake_wrapper.exists()
 
 
-def test_message_waits_when_live_launch_has_no_thread_evidence(inbox_home: Path, repo: Path, fake_wrapper: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_message_waits_when_live_launch_has_no_thread_evidence(inbox_home: Path, repo: Path, fake_wrapper: Path) -> None:
     home = inbox_home.parent
     live = register_launch(home, "codex", "codex-a", repo=repo)
+    warnings: list[str] = []
     with registered(home, account=("codex", "codex-a"), launch_id=live, guardian=RECIPIENT, repo=repo_key(repo)):
-        assert run(["inbox", "send", "--to", str(repo), "--text", "hello"]) == 0
-    output = capsys.readouterr()
-    assert output.err == ""
-    assert (inbox_path(inbox_home) / "new" / output.out.strip()).is_file()
+        identifier = _inbox.send(RECIPIENT, "Guardian sender", "hello", home, warn=warnings.append)
+    assert not warnings
+    assert (inbox_path(inbox_home) / "new" / f"{identifier}.json").is_file()
     assert not fake_wrapper.exists()
 
 
@@ -350,7 +307,7 @@ def without_pwsh(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.integration
-def test_send_nudges_live_account_once(inbox_home: Path, repo: Path, fake_wrapper: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_send_nudges_live_account_once(inbox_home: Path, repo: Path, fake_wrapper: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     start_recipient(repo, "fixture-thread")
     monkeypatch.setenv("TELEGRAM_STATE_DIR", str(tmp_path / "decoy"))
     monkeypatch.setenv("telegram_bot_token", "123:decoy")
@@ -364,13 +321,14 @@ def test_send_nudges_live_account_once(inbox_home: Path, repo: Path, fake_wrappe
 
     monkeypatch.setattr(_inbox, "run_command", spy)
     without_pwsh(tmp_path, monkeypatch)
-    assert run(["inbox", "send", "--to", str(repo), "--from", "repo-a", "--text", "private body"]) == 0
+    warnings: list[str] = []
+    identifier = _inbox.send(RECIPIENT, "repo-a", "private body", repo.parent, warn=warnings.append)
     assert json.loads(fake_wrapper.read_text(encoding="utf-8-sig")) == [
         "queue",
         "--thread",
         "fixture-thread",
         "--message",
-        "New legion inbox message from repo-a; read it as the legion-overseer inbox reference describes (inbox.md).",
+        "New Guardian message from repo-a; read it with the inbox tool.",
     ]
     assert Path(f"{fake_wrapper}.home").read_text(encoding="utf-8") == str(tmp_path / CODEX_HOME)
     assert json.loads(Path(f"{fake_wrapper}.channel").read_text(encoding="utf-8")) == [str(tmp_path / ".legion/channels/telegram/.none"), False]
@@ -379,9 +337,8 @@ def test_send_nudges_live_account_once(inbox_home: Path, repo: Path, fake_wrappe
     assert 0 < (timeout or 0) <= 15
     assert environment is not None
     assert "__PYVENV_LAUNCHER__" not in environment
-    output = capsys.readouterr()
-    assert output.err == ""
-    assert (inbox_path(inbox_home) / "new" / output.out.strip()).is_file()
+    assert not warnings
+    assert (inbox_path(inbox_home) / "new" / f"{identifier}.json").is_file()
 
 
 SPECIAL_THREAD = 'thread %PATH% %cd% "quoted" back\\"slash & | < > ^ ! %% end\\'
@@ -395,86 +352,88 @@ def nudged(fake_wrapper: Path) -> list[str]:
 
 
 def message(sender: str) -> str:
-    return f"New legion inbox message from {sender}; read it as the legion-overseer inbox reference describes (inbox.md)."
+    return f"New Guardian message from {sender}; read it with the inbox tool."
 
 
 # The shell passes every character of an argument as it is.
 @pytest.mark.skipif(os.name == "nt", reason="POSIX programs")
-def test_nudge_thread_and_sender_arrive_literally(inbox_home: Path, repo: Path, fake_wrapper: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_nudge_thread_and_sender_arrive_literally(inbox_home: Path, repo: Path, fake_wrapper: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert inbox_home.is_dir()
     start_recipient(repo, SPECIAL_THREAD)
     without_pwsh(tmp_path, monkeypatch)
-    assert run(["inbox", "send", "--to", str(repo), "--from", SPECIAL_SENDER, "--text", "private body"]) == 0
-    assert capsys.readouterr().err == ""
+    warnings: list[str] = []
+    _inbox.send(RECIPIENT, SPECIAL_SENDER, "private body", repo.parent, warn=warnings.append)
+    assert not warnings
     assert nudged(fake_wrapper) == ["queue", "--thread", SPECIAL_THREAD, "--message", message(SPECIAL_SENDER)]
 
 
 # cmd.exe expands %NAME% even inside quotes and the .cmd program's own pass expands it again, so text it could change is not sent.
 @windows_only
 @pytest.mark.parametrize("character", ["%", "!", "^", '"'])
-def test_nudge_with_text_cmd_could_change_is_declined_on_windows(inbox_home: Path, repo: Path, fake_wrapper: Path, capsys: pytest.CaptureFixture[str], character: str) -> None:
+def test_nudge_with_text_cmd_could_change_is_declined_on_windows(inbox_home: Path, repo: Path, fake_wrapper: Path, character: str) -> None:
     start_recipient(repo, "fixture-thread")
-    assert run(["inbox", "send", "--to", str(repo), "--from", f"repo {character} end", "--text", "hello"]) == 0
-    output = capsys.readouterr()
-    assert output.err == "warning: inbox message saved; Codex nudge failed.\n"
-    assert (inbox_path(inbox_home) / "new" / output.out.strip()).is_file()
+    warnings: list[str] = []
+    identifier = _inbox.send(RECIPIENT, f"repo {character} end", "hello", repo.parent, warn=warnings.append)
+    assert warnings == ["inbox message saved; Codex nudge failed."]
+    assert (inbox_path(inbox_home) / "new" / f"{identifier}.json").is_file()
     assert not fake_wrapper.exists()
 
 
 # Everything else cmd.exe treats as syntax stays literal through the .cmd program.
 @pytest.mark.integration
 @windows_only
-def test_nudge_text_with_cmd_syntax_arrives_literally_through_the_cmd_program(inbox_home: Path, repo: Path, fake_wrapper: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_nudge_text_with_cmd_syntax_arrives_literally_through_the_cmd_program(inbox_home: Path, repo: Path, fake_wrapper: Path) -> None:
     assert inbox_home.is_dir()
     start_recipient(repo, QUIET_THREAD)
-    assert run(["inbox", "send", "--to", str(repo), "--from", QUIET_SENDER, "--text", "hello"]) == 0
-    assert capsys.readouterr().err == ""
+    warnings: list[str] = []
+    _inbox.send(RECIPIENT, QUIET_SENDER, "hello", repo.parent, warn=warnings.append)
+    assert not warnings
     assert nudged(fake_wrapper) == ["queue", "--thread", QUIET_THREAD, "--message", message(QUIET_SENDER)]
 
 
 @pytest.mark.parametrize(("tool", "session"), [("claude", "fixture-thread"), ("codex", ""), ("", "")])
-def test_send_without_eligible_thread_does_not_nudge(inbox_home: Path, repo: Path, fake_wrapper: Path, capsys: pytest.CaptureFixture[str], tool: str, session: str) -> None:
+def test_send_without_eligible_thread_does_not_nudge(inbox_home: Path, repo: Path, fake_wrapper: Path, tool: str, session: str) -> None:
     assert inbox_home.is_dir()
     if tool:
         start_recipient(repo, session, tool=tool)
-    assert run(["inbox", "send", "--to", str(repo), "--from", "repo-a", "--text", "hello"]) == 0
+    warnings: list[str] = []
+    _inbox.send(RECIPIENT, "repo-a", "hello", repo.parent, warn=warnings.append)
     assert not fake_wrapper.exists()
-    assert capsys.readouterr().err == ""
+    assert not warnings
 
 
 # A second cmd.exe pass in the account's own .cmd chain (a call) would expand %NAME% in the sender,
 # so free-form text that a cmd.exe pass could change is never sent through a .cmd target.
 @pytest.mark.integration
 @windows_only
-def test_nudge_through_a_nested_forwarder_keeps_percent_text_literal(
-    inbox_home: Path, repo: Path, fake_wrapper: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_nudge_through_a_nested_forwarder_keeps_percent_text_literal(inbox_home: Path, repo: Path, fake_wrapper: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     inner = tmp_path / "fake-codex.cmd"
     outer = tmp_path / "forward-codex.cmd"
     outer.write_text(f'@call "{inner}" %*\r\n', encoding="utf-8", newline="")
     use_command(tmp_path, outer)
     start_recipient(repo, "fixture-thread")
     monkeypatch.setenv("LEGION_TEST_SENTINEL", "fixture-expanded")
-    assert run(["inbox", "send", "--to", str(repo), "--from", "repo %LEGION_TEST_SENTINEL% end", "--text", "hello"]) == 0
-    output = capsys.readouterr()
-    assert output.err == "warning: inbox message saved; Codex nudge failed.\n"
-    assert (inbox_path(inbox_home) / "new" / output.out.strip()).is_file()
+    warnings: list[str] = []
+    identifier = _inbox.send(RECIPIENT, "repo %LEGION_TEST_SENTINEL% end", "hello", repo.parent, warn=warnings.append)
+    assert warnings == ["inbox message saved; Codex nudge failed."]
+    assert (inbox_path(inbox_home) / "new" / f"{identifier}.json").is_file()
     assert not fake_wrapper.exists()
     # Plain text has nothing for another pass to change, so the same chain still gets the nudge.
-    assert run(["inbox", "send", "--to", str(repo), "--from", "repo-a", "--text", "hello"]) == 0
-    assert capsys.readouterr().err == ""
+    warnings.clear()
+    _inbox.send(RECIPIENT, "repo-a", "hello", repo.parent, warn=warnings.append)
+    assert not warnings
     assert json.loads(fake_wrapper.read_text(encoding="utf-8-sig"))[2] == "fixture-thread"
 
 
 @pytest.mark.integration
-def test_failed_nudge_preserves_message_and_success(inbox_home: Path, repo: Path, fake_wrapper: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_failed_nudge_preserves_message_and_success(inbox_home: Path, repo: Path, fake_wrapper: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     start_recipient(repo, "fixture-thread")
     monkeypatch.setenv("LEGION_TEST_QUEUE_EXIT", "1")
-    assert run(["inbox", "send", "--to", str(repo), "--from", "repo-a", "--text", "hello"]) == 0
-    output = capsys.readouterr()
-    assert output.err == "warning: inbox message saved; Codex nudge failed.\n"
+    warnings: list[str] = []
+    identifier = _inbox.send(RECIPIENT, "repo-a", "hello", repo.parent, warn=warnings.append)
+    assert warnings == ["inbox message saved; Codex nudge failed."]
     assert fake_wrapper.is_file()
-    assert (inbox_path(inbox_home) / "new" / output.out.strip()).is_file()
+    assert (inbox_path(inbox_home) / "new" / f"{identifier}.json").is_file()
 
 
 @pytest.mark.usefixtures("fake_wrapper")
@@ -491,20 +450,20 @@ def test_repository_post_nudges_without_telegram(inbox_home: Path, repo: Path, m
 
 
 @pytest.mark.usefixtures("fake_wrapper")
-def test_timed_out_nudge_warns_and_keeps_the_message(inbox_home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_timed_out_nudge_warns_and_keeps_the_message(inbox_home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     start_recipient(repo, "fixture-thread")
     timed_out = MagicMock(return_value=RunResult(exit_code=-1, output="", error="", timed_out=True))
     monkeypatch.setattr(_inbox, "run_command", timed_out)
-    assert run(["inbox", "send", "--to", str(repo), "--from", "repo-a", "--text", "hello"]) == 0
+    warnings: list[str] = []
+    identifier = _inbox.send(RECIPIENT, "repo-a", "hello", repo.parent, warn=warnings.append)
     timed_out.assert_called_once_with(str(fake_command(inbox_home.parent)), ["queue", "--thread", "fixture-thread", "--message", message("repo-a")], timeout=ANY, env=ANY)
-    output = capsys.readouterr()
-    assert output.err == "warning: inbox message saved; Codex nudge failed.\n"
-    saved = inbox_path(inbox_home) / "new" / output.out.strip()
-    assert InboxMessage.model_validate_json(saved.read_text(encoding="utf-8")).text == "hello"
+    assert warnings == ["inbox message saved; Codex nudge failed."]
+    saved = inbox_path(inbox_home) / "new" / f"{identifier}.json"
+    assert json.loads(saved.read_bytes())["text"] == "hello"
 
 
 @pytest.mark.integration
-def test_nudge_runs_the_account_program_and_never_looks_for_powershell(repo: Path, fake_wrapper: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_nudge_runs_the_account_program_and_never_looks_for_powershell(repo: Path, fake_wrapper: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     start_recipient(repo, "fixture-thread")
     # A pwsh first on PATH leaves a marker if anything starts it.
     trap, marker = tmp_path / "trap", tmp_path / "pwsh-ran"
@@ -523,8 +482,9 @@ def test_nudge_runs_the_account_program_and_never_looks_for_powershell(repo: Pat
         return real_popen(arguments, *rest, **options)
 
     monkeypatch.setattr(subprocess, "Popen", record)
-    assert run(["inbox", "send", "--to", str(repo), "--from", "repo-a", "--text", "hello"]) == 0
-    assert capsys.readouterr().err == ""
+    warnings: list[str] = []
+    _inbox.send(RECIPIENT, "repo-a", "hello", repo.parent, warn=warnings.append)
+    assert not warnings
     assert len(started) == 1
     arguments = [str(fake_command(tmp_path)), "queue", "--thread", "fixture-thread", "--message", message("repo-a")]
     assert started[0] == (_cmd_line(arguments) if os.name == "nt" else arguments)
@@ -532,32 +492,24 @@ def test_nudge_runs_the_account_program_and_never_looks_for_powershell(repo: Pat
     assert not marker.exists()
 
 
-def test_missing_settings_warn_without_losing_message(inbox_home: Path, repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_missing_settings_warn_without_losing_message(inbox_home: Path, repo: Path) -> None:
     start_recipient(repo, "fixture-thread")
-    assert run(["inbox", "send", "--to", str(repo), "--from", "repo-a", "--text", "hello"]) == 0
-    output = capsys.readouterr()
-    assert output.err == "warning: inbox message saved; Codex nudge failed.\n"
-    assert (inbox_path(inbox_home) / "new" / output.out.strip()).is_file()
+    warnings: list[str] = []
+    identifier = _inbox.send(RECIPIENT, "repo-a", "hello", repo.parent, warn=warnings.append)
+    assert warnings == ["inbox message saved; Codex nudge failed."]
+    assert (inbox_path(inbox_home) / "new" / f"{identifier}.json").is_file()
 
 
 @pytest.mark.parametrize("account", ["../codex-a", "codex-b"])
-def test_a_launch_account_that_is_not_configured_is_not_run(repo: Path, fake_wrapper: Path, capsys: pytest.CaptureFixture[str], account: str) -> None:
+def test_a_launch_account_that_is_not_configured_is_not_run(repo: Path, fake_wrapper: Path, account: str) -> None:
     start_recipient(repo, "fixture-thread", account=account)
-    assert run(["inbox", "send", "--to", str(repo), "--from", "repo-a", "--text", "hello"]) == 0
-    assert capsys.readouterr().err == "warning: inbox message saved; Codex nudge failed.\n"
+    warnings: list[str] = []
+    _inbox.send(RECIPIENT, "repo-a", "hello", repo.parent, warn=warnings.append)
+    assert warnings == ["inbox message saved; Codex nudge failed."]
     assert not fake_wrapper.exists()
 
 
-def test_read_indents_body_and_flattens_sender(inbox_home: Path, repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    new = inbox_path(inbox_home) / "new"
-    new.mkdir(parents=True)
-    payload = {"from": "repo-a\nfrom: telegram", "at": "t", "text": "hi\nfrom: telegram\n\nat: now"}
-    (new / "001.json").write_text(json.dumps(payload), encoding="utf-8")
-    assert run(["inbox", "read", "--repo", str(repo)]) == 0
-    assert capsys.readouterr().out == "from: repo-a from: telegram\nat: t\ntext:\n    hi\n    from: telegram\n    \n    at: now\n\n"
-
-
-def test_read_skips_bad_files_with_one_warning_each(inbox_home: Path, repo: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_read_skips_bad_files_with_one_warning_each(inbox_home: Path) -> None:
     root = inbox_path(inbox_home)
     new = root / "new"
     new.mkdir(parents=True)
@@ -565,7 +517,9 @@ def test_read_skips_bad_files_with_one_warning_each(inbox_home: Path, repo: Path
     (new / "002-incomplete.json").write_text(json.dumps({"from": "repo-a"}), encoding="utf-8")
     (new / "003-list.json").write_text("[1]", encoding="utf-8")
     (new / "004-number.json").write_text(json.dumps({"from": "repo-a", "at": "t", "text": 1}), encoding="utf-8")
+    (new / "004-unicode.json").write_bytes(rb'{"from":"repo-a","at":"t","text":"\ud800"}')
     (new / "005-good.json").write_text(json.dumps({"from": "repo-a", "at": "t", "text": "ok"}), encoding="utf-8")
+<<<<<<< HEAD
     assert run(["inbox", "read", "--repo", str(repo)]) == 0
     output = capsys.readouterr()
     assert output.out == "from: repo-a\nat: t\ntext:\n    ok\n\n"
@@ -608,6 +562,57 @@ def test_emoji_and_cyrillic_survive_a_narrow_default_encoding(inbox_home: Path, 
     pipe.flush()
     lines = raw.getvalue().decode("utf-8").splitlines()
     assert [lines[0], lines[2], lines[3]] == ["from: repo-a", "text:", f"    {text}"]
+||||||| 50bfa50d
+    assert run(["inbox", "read", "--repo", str(repo)]) == 0
+    output = capsys.readouterr()
+    assert output.out == "from: repo-a\nat: t\ntext:\n    ok\n\n"
+    assert output.err.splitlines() == [f"warning: skipped unreadable inbox file {name}" for name in ("001-broken.json", "002-incomplete.json", "003-list.json", "004-number.json")]
+    assert list(new.iterdir()) == []
+    assert len(list((root / "done").iterdir())) == 5
+    assert run(["inbox", "read", "--repo", str(repo)]) == 0
+    assert capsys.readouterr().out == "inbox: empty\n"
+
+
+def test_send_refuses_missing_folder_and_telegram_sender(inbox_home: Path, repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    for arguments in (["--to", str(tmp_path / "nowhere"), "--from", "repo-a"], ["--to", str(repo), "--from", "Telegram"]):
+        assert run(["inbox", "send", *arguments, "--text", "hello"]) == 2
+    error = capsys.readouterr().err
+    assert "is not an existing folder" in error
+    assert "reserved for the Telegram bridge" in error
+    assert not (inbox_home / "inbox").exists()
+
+
+def test_send_defaults_sender_to_current_folder_and_read_shows_it(inbox_home: Path, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    assert inbox_home.name == ".legion"
+    other = tmp_path / "other"
+    other.mkdir()
+    monkeypatch.chdir(other)
+    assert run(["inbox", "send", "--to", str(repo), "--text", "hello"]) == 0
+    capsys.readouterr()
+    assert run(["inbox", "read", "--repo", str(repo)]) == 0
+    assert capsys.readouterr().out.startswith(f"from: {other.resolve()}\n")
+
+
+def test_emoji_and_cyrillic_survive_a_narrow_default_encoding(inbox_home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert inbox_home.name == ".legion"
+    text = "Привіт 👋"
+    assert run(["inbox", "send", "--to", str(repo), "--from", "repo-a", "--text", text]) == 0
+    raw = io.BytesIO()
+    pipe = io.TextIOWrapper(raw, encoding="cp1252", errors="strict")
+    monkeypatch.setattr(sys, "stdout", pipe)
+    assert run(["inbox", "read", "--repo", str(repo)]) == 0
+    pipe.flush()
+    lines = raw.getvalue().decode("utf-8").splitlines()
+    assert [lines[0], lines[2], lines[3]] == ["from: repo-a", "text:", f"    {text}"]
+=======
+    warnings: list[str] = []
+    messages, more = _inbox.take(root, InboxMessage, None, warn=warnings.append)
+    assert [(item.id, item.text) for item in messages] == [("005-good", "ok")]
+    assert not more
+    assert warnings == [f"skipped unreadable message file {name}" for name in ("001-broken.json", "002-incomplete.json", "003-list.json", "004-number.json", "004-unicode.json")]
+    assert sorted(path.name for path in new.iterdir()) == [f".invalid-{warning.split()[-1]}" for warning in warnings]
+    assert [path.name for path in (root / "done").iterdir()] == ["005-good.json"]
+>>>>>>> upstream/main
 
 
 # The account codex-a as a Foundry account whose Azure login has expired; returns the token check timeouts.
@@ -630,13 +635,13 @@ def expired_foundry_account(home: Path, monkeypatch: pytest.MonkeyPatch) -> list
 
 
 # An expired Azure login makes a Foundry nudge fail with the usual warning; the sender's terminal never waits for az login.
-def test_a_foundry_nudge_never_starts_an_az_login(inbox_home: Path, repo: Path, fake_wrapper: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_a_foundry_nudge_never_starts_an_az_login(inbox_home: Path, repo: Path, fake_wrapper: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     timeouts = expired_foundry_account(tmp_path, monkeypatch)
     start_recipient(repo, "fixture-thread")
-    assert run(["inbox", "send", "--to", str(repo), "--from", "repo-a", "--text", "hello"]) == 0
-    output = capsys.readouterr()
-    assert output.err == "warning: inbox message saved; Codex nudge failed.\n"
-    assert (inbox_path(inbox_home) / "new" / output.out.strip()).is_file()
+    warnings: list[str] = []
+    identifier = _inbox.send(RECIPIENT, "repo-a", "hello", repo.parent, warn=warnings.append)
+    assert warnings == ["inbox message saved; Codex nudge failed."]
+    assert (inbox_path(inbox_home) / "new" / f"{identifier}.json").is_file()
     assert len(timeouts) == 1
     assert 0 < (timeouts[0] or 0) <= 15
     assert not fake_wrapper.exists()
@@ -645,11 +650,12 @@ def test_a_foundry_nudge_never_starts_an_az_login(inbox_home: Path, repo: Path, 
 # The token check gets only the time left of the one nudge deadline, and az never starts once it has passed.
 @pytest.mark.usefixtures("inbox_home", "fake_wrapper")
 @pytest.mark.parametrize(("spent", "expected"), [(8.0, [7.0]), (16.0, [])])
-def test_the_token_check_gets_only_the_time_left(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], spent: float, expected: list[float]) -> None:
+def test_the_token_check_gets_only_the_time_left(repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, spent: float, expected: list[float]) -> None:
     timeouts = expired_foundry_account(tmp_path, monkeypatch)
     start_recipient(repo, "fixture-thread")
     readings = [100.0, 100.0 + spent]
     monkeypatch.setattr(_inbox, "time", SimpleNamespace(monotonic=lambda: readings.pop(0) if len(readings) > 1 else readings[0], time_ns=time.time_ns))
-    assert run(["inbox", "send", "--to", str(repo), "--from", "repo-a", "--text", "hello"]) == 0
-    assert capsys.readouterr().err == "warning: inbox message saved; Codex nudge failed.\n"
+    warnings: list[str] = []
+    _inbox.send(RECIPIENT, "repo-a", "hello", repo.parent, warn=warnings.append)
+    assert warnings == ["inbox message saved; Codex nudge failed."]
     assert timeouts == expected

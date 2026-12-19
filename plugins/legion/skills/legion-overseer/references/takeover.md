@@ -18,7 +18,7 @@ At the first takeover of a repository, ask the owner once whether any code must 
 
 Read only the follow-ups the takeover needs:
 
-- When `inbox_pending` is true, use the [inbox read](inbox.md) to collect the messages.
+- When `inbox_pending` is true, call [`inbox`](inbox.md) to collect the messages.
 - Check code Git status and recent commits. In Private mode, check the inner Git status and log too.
 - Open the relevant history, spec and plan when present. Use the [strategy reads](read-tools.md) for IDs, order and detail when the brief's summary is insufficient. Follow [roadmap.md](roadmap.md#takeover-status) for the work position and [communication.md](communication.md) to verify a channel before sending.
 - Read `limits` for one line per local account. Watch `low` windows and prefer accounts with `expiring unused` quota when the owner's routing allows it. [Account warning guidance](read-tools.md#overseer-account-warnings)

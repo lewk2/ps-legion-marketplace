@@ -172,7 +172,7 @@ def test_all_hosts_register_same_installed_command() -> None:
             "command": "legion",
             "args": ["mcp"],
             "env": {name: f"${{{name}:-}}" for name in ("LEGION_LAUNCH_ID", "LEGION_ROLE", "LEGION_TASK")},
-            "tools": ["status", "context", "context_write", "limits", "goals", "backlog", "goals_write", "backlog_write", "activity", "dispatch"],
+            "tools": ["status", "context", "context_write", "limits", "goals", "backlog", "goals_write", "backlog_write", "activity", "dispatch", "channel_write", "inbox", "inbox_write"],
         }
     }
     assert json.loads((root / "plugin.json").read_text(encoding="utf-8"))["mcpServers"] == "./.mcp.json"

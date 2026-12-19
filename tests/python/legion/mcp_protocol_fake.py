@@ -11,7 +11,7 @@ from typing import (
     Optional,
 )
 
-TOOLS = {"status", "context", "context_write", "limits", "goals", "backlog", "goals_write", "backlog_write", "activity", "dispatch"}
+TOOLS = {"status", "context", "context_write", "limits", "goals", "backlog", "goals_write", "backlog_write", "activity", "dispatch", "channel_write", "inbox", "inbox_write"}
 
 
 # A protocol-speaking fake host. Readiness is initialize + tools/list, never a fixed sleep.

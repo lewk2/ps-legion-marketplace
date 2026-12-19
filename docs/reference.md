@@ -523,7 +523,7 @@ Run `legion status` to find bot token files in tool-default channel folders. A s
 - Codex waits five seconds before retrying a crashed bridge, with up to five restarts in any rolling ten minutes. The terminal warns once when retries run out.
 - For Telegram on Claude, Legion warns once in the terminal and connected chat if the receiver fails to start within 60 seconds or the session stays open three seconds after the receiver exits. Close and reopen the session to reconnect.
 
-Claude sessions can download incoming Telegram audio to a file. The Codex inbox receives text or captions only. Both the Claude plugin and Legion sender send audio as a document. [Claude audio](../plugins/legion/skills/legion-telegram/references/tools/claude.md#receive-and-reply) and [Codex audio](../plugins/legion/skills/legion-telegram/references/tools/codex.md)
+Claude sessions can download incoming Telegram audio to a file. The Codex inbox receives text or captions only. Both send audio as a document through `channel_write`. [Claude audio](../plugins/legion/skills/legion-telegram/references/tools/claude.md#receive-and-reply) and [Codex audio](../plugins/legion/skills/legion-telegram/references/tools/codex.md)
 
 For offline voice recognition and spoken replies on any channel, see [legion-voice](../plugins/legion/skills/legion-voice/SKILL.md). For incoming voice messages, the overseer checks for usable audio before asking to set up transcription. When audio is unavailable, it uses a usable caption or asks for text or a caption. The overseer sets up voice with the owner's approval in `<home>/.legion/temp/voice`, shared across repositories. uv and ffmpeg are host prerequisites.
 
@@ -559,7 +559,7 @@ Read the launch context in full at takeover, including after a resume and after 
 
 - **Context.** Repository mode, launch and routing, project file, scripts index, the caller's handoff and the other Guardians' handoff paths. Owner notes, Guardian profile and workflow come from `context`, which the overseer reads in full.
 - **Work.** Strategy summary, active and unclosed dispatches, lesson candidates and launch account's saved usage. Truncated files have paths and partial collections have follow-up reads.
-- **Messages.** If the brief reports pending messages, run `legion inbox read`. From a Guardian session it reads that Guardian's messages. From your own shell, pass `--repo <root>` to read the assigned Guardian's messages. Sending saves the message first. A supported tool can then nudge the recipient's live thread once Legion knows its ID. [Send and read messages](../plugins/legion/skills/legion-overseer/references/inbox.md)
+- **Messages.** If the brief reports pending messages, call `inbox` from the Guardian session or run `legion mcp inbox` in its shell. Use `inbox_write` to send as that Guardian. Sending saves the message first. A supported tool can then nudge the recipient's live thread once Legion knows its ID. [Send and read messages](../plugins/legion/skills/legion-overseer/references/inbox.md)
 
 ### Save a decision or route work
 

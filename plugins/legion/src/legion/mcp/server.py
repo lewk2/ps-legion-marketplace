@@ -48,6 +48,9 @@ from legion.mcp._paging import (
     PageNumber,
     paged,
 )
+from legion.services.channels import _channel, _inbox, _outgoing
+from legion.services.channels._outgoing import Sent
+from legion.services.channels._telegram import OutgoingFile
 from legion.services.dispatch import (
     CollectResult,
     Receipt,
@@ -219,7 +222,11 @@ def _add_context_tools(server: FastMCP, home: Path | None) -> None:
             _meta={"warnings": warnings} if warnings else None,
         )
 
-    for name in ("context", "context_write"):
+    _close_tool_schemas(server, "context", "context_write")
+
+
+def _close_tool_schemas(server: FastMCP, *names: str) -> None:
+    for name in names:
         registered = server._tool_manager.get_tool(name)
         assert registered is not None
         registered.parameters["additionalProperties"] = False
@@ -258,6 +265,69 @@ def _add_dispatch_tool(server: FastMCP, home: Path | None) -> None:
 
             return await _finish_in_thread(settle)
         return await _finish_in_thread(lambda: close_dispatch(dispatch_home, id, progress=progress, warn=_call_warnings.get().append))
+
+
+def _add_channel_tools(server: FastMCP, home: Path | None) -> None:
+    @server.tool(
+        description=(
+            "Send a message or files to the owner through this launch's channel, or react to one of the owner's messages. "
+            "The channel is the one this Guardian launch owns; no chat or channel is named. "
+            "text longer than the kind's limit is split. format is text (default) or markdown, in the kind's own markup. "
+            "reply_to and message are message IDs from the channel. Each file needs an absolute path and may say how to send it with as. Returns the sent message IDs. "
+            "Requires a Guardian launch with a channel."
+        ),
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True),
+    )
+    async def channel_write(
+        action: Literal["send", "react"],
+        text: str | None = None,
+        format: Literal["text", "markdown"] | None = None,
+        reply_to: str | None = None,
+        files: list[OutgoingFile] | None = None,
+        message: str | None = None,
+        emoji: str | None = None,
+    ) -> Sent:
+        channel_home = legion_home(_resolve_home(home))
+        deadline = time.monotonic() + CALL_BUDGET
+
+        def write() -> Sent:
+            _, row = _channel.owned_channel(channel_home, "channel_write")
+            if action == "send":
+                return Sent(ids=_outgoing.send(channel_home, row, text=text, fmt=format, reply_to=reply_to, files=files or [], deadline=deadline))
+            assert message is not None  # Required by action validation.
+            assert emoji is not None
+            _outgoing.react(channel_home, row, message=message, emoji=emoji, deadline=deadline)
+            return Sent(ids=[])
+
+        return await _finish_in_thread(write)
+
+
+def _add_inbox_tools(server: FastMCP, home: Path | None) -> None:
+    @server.tool(
+        description="Read this Guardian's unread messages and mark the returned batch read. Read again while more is true.",
+        annotations=ToolAnnotations(readOnlyHint=True),
+    )
+    async def inbox(max_tokens: PageBudget = None) -> _inbox.InboxBatch:
+        selected_home = legion_home(_resolve_home(home))
+        return await _finish_in_thread(lambda: _inbox.read_batch(selected_home, max_tokens, _call_warnings.get().append))
+
+    @server.tool(
+        description="Send a message as this Guardian to one Guardian or a repository's assigned Guardian.",
+        annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=True),
+    )
+    async def inbox_write(
+        ctx: Context,
+        action: Literal["send"],
+        text: Annotated[str, Field(min_length=1)],
+        guardian: str | None = None,
+        repo: str | None = None,
+    ) -> _inbox.InboxReceipt:
+        del action
+        selected_home = legion_home(_resolve_home(home))
+        progress = _progress_sender(ctx)
+        return await _finish_in_thread(lambda: _inbox.send_to_guardian(selected_home, text, guardian, repo, _call_warnings.get().append, progress))
+
+    _close_tool_schemas(server, "inbox", "inbox_write")
 
 
 def _folder_key(folder: Path) -> str:
@@ -315,28 +385,37 @@ def _add_status_tool(server: FastMCP, home: Path | None) -> None:
         return await paged("status", produce, home=paging_home, scope=[view, folder_key, launch_id], page=page, tag=tag, max_tokens=max_tokens)
 
 
-_DISPATCH_ARGUMENTS: dict[str, tuple[set[str], set[str]]] = {  # Required and optional keys by action.
-    "start": ({"request"}, set()),
-    "progress": ({"id"}, set()),
-    "collect": ({"id"}, {"abandon"}),
-    "close": ({"id"}, set()),
+_ACTION_ARGUMENTS: dict[str, dict[str, tuple[set[str], set[str]]]] = {  # Required and optional keys by tool and action.
+    "dispatch": {
+        "start": ({"request"}, set()),
+        "progress": ({"id"}, set()),
+        "collect": ({"id"}, {"abandon"}),
+        "close": ({"id"}, set()),
+    },
+    "channel_write": {
+        "send": (set(), {"text", "format", "reply_to", "files"}),
+        "react": ({"message", "emoji"}, set()),
+    },
 }
 
 
 def _tool_call_error(request: CallToolRequest) -> str | None:
     if is_member(os.environ):
         return "Legion members do not use MCP tools"
-    if request.params.name != "dispatch":
+    tool = request.params.name
+    if tool not in _ACTION_ARGUMENTS:
         return None
     arguments = request.params.arguments or {}
     action = arguments.get("action")
-    if isinstance(action, str) and action in _DISPATCH_ARGUMENTS:
+    if isinstance(action, str) and action in _ACTION_ARGUMENTS[tool]:
         # Check supplied keys before FastMCP fills defaults. The generated schema checks types and the action enum.
-        required, optional = _DISPATCH_ARGUMENTS[action]
+        required, optional = _ACTION_ARGUMENTS[tool][action]
         if missing := sorted(key for key in required if arguments.get(key) is None):
-            return f"Input validation error: dispatch {action} requires {', '.join(missing)}"
+            return f"Input validation error: {tool} {action} requires {', '.join(missing)}"
         if unexpected := sorted(arguments.keys() - required - optional - {"action"}):
-            return f"Input validation error: dispatch {action} does not accept {', '.join(unexpected)}"
+            return f"Input validation error: {tool} {action} does not accept {', '.join(unexpected)}"
+        if (tool, action) == ("channel_write", "send") and not (arguments.get("text") or arguments.get("files")):
+            return "Input validation error: channel_write send needs text or files"
     return None
 
 
@@ -380,6 +459,8 @@ def build(home: Optional[Path] = None) -> FastMCP:
         return TypeAdapter(list[AccountLimits]).validate_python(await _run_cli(arguments, home, budget=CALL_BUDGET + 2 * PROBE_SECONDS * len(accounts)))
 
     _add_dispatch_tool(server, home)
+    _add_channel_tools(server, home)
+    _add_inbox_tools(server, home)
 
     @server.tool(
         description="List goals, or show one by id or unique title part, with the tag of each file read. all=true adds closed items from history.",

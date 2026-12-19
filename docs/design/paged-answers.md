@@ -1,6 +1,6 @@
 # Paged answers
 
-Legion uses one paging rule for text or lists that can grow.
+Legion pages long text or lists and returns batches for reads that mark messages read.
 
 ## Why pages
 
@@ -85,15 +85,20 @@ answer this is the tag shared by every page of the saved snapshot.
 The [tools](commands.md#tools-by-noun) that page their answers are
 `context`, `goals`, `backlog`, `activity` and both `status` views. Activity continuations use the same `since` log cursor and the snapshot `tag` from page 1.
 
+`inbox` returns a batch with `more`. Call it again while `more` is true.
+It uses the same character budget and includes the first message even if
+it exceeds that budget.
+
 The takeover brief returns up to 50 items per list with `partial` and
 `full_read` and previews each file up to 16 KiB. The `dispatch` tool's `progress` action returns the
 last 64 KiB of member output.
 
 ## Adding a paged tool
 
-Any read tool whose text or list can grow accepts the optional `page`,
-`tag` and `max_tokens` inputs and follows the same paging rules. A text
-tool supplies its text directly.
+A read tool whose text or list can grow accepts optional `page`, `tag` and
+`max_tokens`. A text tool supplies its text directly. A read that marks
+messages read, such as `inbox`, accepts only `max_tokens` and returns a
+batch with `more`. It marks only the returned messages read.
 
 Its own design and the tool table in [AI.md](../../AI.md#mcp-tools) name
 the tool's result fields; the paging fields and their meaning stay here.

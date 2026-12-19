@@ -9,7 +9,7 @@
         "LEGION_ROLE": "${LEGION_ROLE:-}",
         "LEGION_TASK": "${LEGION_TASK:-}"
       },
-      "tools": ["status", "context", "context_write", "limits", "goals", "backlog", "goals_write", "backlog_write", "activity", "dispatch"]
+      "tools": ["status", "context", "context_write", "limits", "goals", "backlog", "goals_write", "backlog_write", "activity", "dispatch", "channel_write", "inbox", "inbox_write"]
     }
   }
 }

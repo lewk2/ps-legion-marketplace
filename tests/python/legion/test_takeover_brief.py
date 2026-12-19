@@ -21,6 +21,7 @@ from mcp.types import TextContent
 from strategy_fixtures import seed
 
 from legion.core._home import repo_key, settings_path
+from legion.core._stop_event import registered
 from legion.core._launch_record import launch_path
 from legion.core._pack import build_pack, read_pack_sources
 from legion.mcp.server import build
@@ -674,10 +675,11 @@ def test_takeover_brief_continuations_and_pending_inbox(launched: tuple[Path, Pa
     assert snapshot(new.parent) == before
     assert run(["--home", str(home), "status", "--json"]) == 0
     assert len(json.loads(capsys.readouterr().out)["data"]["dispatches"]) == 60
-    assert run(["inbox", "read"]) == 0
-    inbox = capsys.readouterr()
-    assert "hello" in inbox.out
-    assert "skipped unreadable inbox file 002.json" in inbox.err
+    with registered(home, account=("codex", "codex-a"), launch_id=os.environ["LEGION_LAUNCH_ID"], guardian="keeper", repo=repo_key(repo)):
+        assert run(["mcp", "inbox"]) == 0
+    inbox = json.loads(capsys.readouterr().out)
+    assert [message["text"] for message in inbox["data"]["messages"]] == ["hello"]
+    assert inbox["warnings"] == ["skipped unreadable message file 002.json"]
     assert read_brief(capsys)["inbox_pending"] is False
 
 

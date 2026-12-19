@@ -38,6 +38,6 @@ At turn end Legion checks that the same single chat remains approved in `allowFr
 
 The plugin answers `/start`, `/help` and `/status` itself. If the receiver fails to start within 60 seconds or the session stays open for three seconds after it exits, Legion warns once in the terminal and sends the warning to the connected chat. Close and reopen the session.
 
-Follow [sending](../send.md). Inspect the connected tool definition before using `reply(chat_id, text, format, reply_to?, files?)`. Supply an explicit format. Use a message ID for replies and absolute paths for files up to 50 MB each. Images appear inline and other files arrive as documents. Use `react` for reactions. If the plugin is unavailable for the verified binding, use the [Legion sender](../send.md#legion-sender). Check returned message IDs.
+Follow [sending](../send.md). Reply and react through `channel_write`, never through the plugin's own reply and reaction tools, so every message goes to the chat bound to this launch. Supply an explicit format. Use the message ID of the owner's message for `reply_to` and for `react`, and absolute paths in `files` up to 50 MB each (10 MB for a photo). Images appear inline and other files arrive as documents. Check returned message IDs.
 
 For incoming audio pass `attachment_file_id` to `download_attachment` as `file_id` to obtain a local path. To send audio, include the absolute path in `files`. [Plugin tools](https://github.com/anthropics/claude-plugins-official/blob/main/external_plugins/telegram/server.ts)

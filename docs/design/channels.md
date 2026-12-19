@@ -19,14 +19,14 @@ both, for every channel kind and every CLI that has a channel.
 
 ## The tools
 
-**Not built.**
+**Not built:** `channel`.
 
 | Tool | What it does |
 | --- | --- |
 | `channel` | Returns the launch's channel (ID, kind, whether its receiver runs) and its unread owner messages, then marks them read. |
 | `channel_write` | `action` is `send` (`text`, optional `format`, `reply_to` and `files`) or `react` (`message`, `emoji`). Returns the sent message IDs. |
-| `inbox` | Returns the calling Guardian's unread Guardian messages, then marks them read. |
-| `inbox_write` | `action` is `send`, with `text` and exactly one of `guardian` or `repo`. |
+| `inbox` | Returns an oldest-first batch of the calling Guardian's unread messages and marks the returned messages read. Call again while `more` is true. |
+| `inbox_write` | `action` is `send`, with nonempty `text` and exactly one of `guardian` or `repo`. Returns the message ID and recipient Guardian. |
 
 From a session's shell the same calls read:
 
@@ -34,6 +34,7 @@ From a session's shell the same calls read:
 legion mcp channel
 legion mcp channel_write -p action send -p text "Tests pass. Merge?"
 legion mcp channel_write -p action react -p message 812 -p emoji "👍"
+legion mcp inbox
 legion mcp inbox_write -p action send -p guardian guardian-b -p text "Release is out"
 ```
 
@@ -77,9 +78,10 @@ flowchart LR
   `channel`. **Not built:** the queue, saved files and the `channel` read.
 - **Copilot** has no channel. A bare launch skips Copilot's bindings and an
   explicit `--channel` request fails before launch.
-- **Guardian messages** go to the recipient's inbox. The inbox holds only
-  messages from Guardians. Codex gets the same wake pointer. Every
-  Guardian checks its inbox at takeover and after each task.
+- **Guardian messages** go to the recipient's inbox. The recipient can be asleep when the
+  message is saved. Codex gets a wake pointer for a live thread. Every
+  Guardian checks its inbox at takeover and after each task. The Telegram
+  bridge delivers owner text to this queue with `from: telegram`.
 
 ## How a reply goes out
 
@@ -91,13 +93,13 @@ sequenceDiagram
     participant Owner
     Guardian->>Server: channel_write send (text, files)
     Server->>Server: launch, Guardian, channel, kind
-    Server->>Server: check owner, file sizes, emoji
+    Server->>Server: check owner and file sizes
     Server->>Bot: send with the bot token
     Bot->>Owner: message
     Server-->>Guardian: message IDs
 ```
 
-**Not built.** All sending goes through `channel_write`, Claude included.
+All sending goes through `channel_write`, Claude included.
 Claude's plugin also offers its own reply tools; the Claude channel
 reference tells the session to leave them unused. The launcher's warnings
 about a stopped receiver use the same sender.
@@ -108,7 +110,7 @@ about a stopped receiver use the same sender.
 | --- | --- |
 | The server resolves the channel from the launch receipt; no tool takes a channel or chat. | A message reaches only the chat the owner bound, whatever text the session reads. |
 | A call needs a live Guardian launch that owns and admitted the channel. A shell without that launch is refused. | Another terminal or another Guardian cannot speak with this Guardian's bot. |
-| Owner messages arrive only through the channel (or the Claude push); Guardian messages only through the inbox. | A peer's message can never pass as the owner's approval. |
+| Owner messages arrive only through the channel (or the Claude push); Guardian messages only through the inbox. **Not built:** until the channel queue is built, the Telegram bridge saves owner text in the inbox as `telegram`. | A peer's message can never pass as the owner's approval. |
 | The server sets the sender of an inbox message from the launch. | A Guardian cannot sign as someone else. |
 | Message text is a field, never a header line. | Text cannot fake a sender or a second message. |
 | Reading marks a message read; nothing unread expires. | The owner's words are not lost while a session is busy. |
@@ -148,10 +150,11 @@ about a stopped receiver use the same sender.
 - The session transcribes a voice file offline with the voice skill. A
   file in `files` of `channel_write` can ask to go `as` `voice`, `photo` or
   `document`; by default the suffix decides.
-- `format` is `text` or `markdown`; the provider renders it for the kind.
+- `format` is `text` or `markdown`. `markdown` is the kind's own markup
+  (MarkdownV2 for Telegram); Legion converts nothing.
 
-An inbox message has `id`, `from` (the sending Guardian), `repo`, `at` and
-`text`.
+An inbox message has `id`, `from`, `at` and `text`. The file name supplies
+the ID. Both inbox tools require a live Guardian launch.
 
 ## When something goes wrong
 
@@ -163,8 +166,9 @@ An inbox message has `id`, `from` (the sending Guardian), `repo`, `at` and
 | A message stays unread | It stays in the queue. The takeover brief reports pending channel and inbox messages. **Not built:** the channel part. |
 | A wake pointer fails | The message is already saved; the session finds it at its next read. |
 | An incoming file is too large | The message still arrives, with the file marked `skipped`. A Telegram bot can download files up to 20 MB. The session asks the owner for a smaller file or another route. |
-| An outgoing file is too large | `channel_write` checks every file before sending anything and refuses the call, naming the file and the kind's limit (50 MB for Telegram). |
-| An emoji the kind does not accept | `react` fails with a plain error. Each kind keeps its own list. |
+| An outgoing file is too large | `channel_write` checks every file before sending anything and refuses the call, naming the file and the kind's limit (50 MB for Telegram, 10 MB for a photo). |
+| A send takes long | One 25 second budget covers all provider calls of a `channel_write`. It is checked before each call and caps each network wait, so a transfer that keeps moving can finish after it. When a request went out and no valid answer came back, the error says the message may have arrived, so nobody resends blindly; it also names the IDs already sent. |
+| An emoji the kind does not accept | `react` passes the kind's rejection back as a plain error, since the accepted set varies by chat and kind. |
 
 ## Security
 
@@ -182,6 +186,10 @@ An inbox message has `id`, `from` (the sending Guardian), `repo`, `at` and
 - **Member boundary.** A member reaches no channel and no inbox. The MCP
   server, the shell bridge and the `legion` command group refuse it, as the
   [member boundary](members.md) describes.
+- **Outgoing files.** A session never sends a file from Legion's channel
+  folders, links followed, or a file named like a channel's token file,
+  wherever it lies. Each file is opened once before the first send, and the
+  checked handle is the one uploaded.
 - **Saved files are untrusted data.** The session reads them and never runs
   them.
 
@@ -191,7 +199,7 @@ Setup stays with the owner: `legion channel list`, `add`, `remove` and
 `check`, and pairing with `legion --guardian <g> --pair <id>`. The
 launcher starts the listener through a hidden `legion channel listen`.
 **Not built:** `channel list`, `channel listen`, and the removal of the
-`legion telegram` and `legion inbox` command groups.
+`legion telegram` command group.
 
 ## Channel skill files
 
@@ -223,8 +231,8 @@ references against packaged tools.
 
 - **A channel kind:** add the skill with `channel.json` and one reference
   per supported CLI, and a provider in Legion with five parts: listen
-  (poll and write queue records with saved files), send, react with its
-  emoji list, the command menu, and its size limits. Test it with the
+  (poll and write queue records with saved files), send, react (reporting
+  the kind's own rejection), the command menu, and its size limits. Test it with the
   fixture channel. The tools and the queue stay the same.
 - **A CLI:** add one `references/tools/<cli>.md` to each channel skill it
   supports. It says whether the CLI receives by its own push (with

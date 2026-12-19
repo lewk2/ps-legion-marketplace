@@ -16,10 +16,16 @@ from legion.core._home import (
     resolve_directory,
     same_path,
 )
-from legion.core._launch_record import LAUNCH_ID, GuardianLaunch, read_guardian_launch
+from legion.core._launch_record import (
+    LAUNCH_ID,
+    GuardianLaunch,
+    read_guardian_launch,
+    read_registered_guardian_launch,
+)
 from legion.core._plugin import PLUGIN_ROOT
 from legion.core._run import is_member, run_command
 from legion.core._settings_models import ToolDescriptor
+from legion.core._stop_event import guardian_registration
 from legion.core._text import (
     OVERRIDES_HEADING,
     RULES_FILE_CHOICE,
@@ -207,6 +213,17 @@ def read_guardian(repo: Path, home: Path) -> str | None:
 
 def requesting_launch_id() -> str:
     return "" if is_member(os.environ) else os.environ.get(LAUNCH_ID, "")
+
+
+def require_registered_guardian(home: Path, tool: str) -> GuardianLaunch:
+    launch_id = requesting_launch_id()
+    registration = guardian_registration(home, launch_id)
+    if registration is not None:
+        _, registered_tool, guardian, key = registration
+        launch = read_registered_guardian_launch(home, launch_id, guardian, key)
+        if launch is not None and launch.tool == registered_tool:
+            return launch
+    raise RepositoryError(f"{tool} needs a Guardian launch; open this repository through Legion")
 
 
 def require_guardian(repo: Path, home: Path) -> GuardianLaunch:

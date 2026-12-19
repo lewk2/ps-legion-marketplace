@@ -61,7 +61,7 @@ def test_member_runs_no_legion_command_but_internal_entries_enter(tmp_path: Path
     runner = CliRunner()
     message = "Legion members cannot run legion commands"
     paths = [path for path in command_paths(main) if path[0] not in MEMBER_ALLOWED]
-    assert ("telegram", "send") in paths
+    assert ("telegram", "menu") in paths
     assert ("account", "signin") in paths
     for words in [*paths, (), ("pick",)]:
         plain = runner.invoke(main, ["--home", str(invalid_home), *words])
@@ -565,40 +565,6 @@ def test_container_commands_refuse_windows_device_names(verb: str, tmp_path: Pat
     assert capsys.readouterr().err == "Use a lowercase container name starting with a letter.\n"
 
 
-def test_inbox_send_read_roundtrip_via_click(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    home = tmp_path / "alternate home"
-    repo = tmp_path / "repo"
-    repo.mkdir()
-    profile = home / ".legion/guardians/keeper/profile.md"
-    profile.parent.mkdir(parents=True)
-    profile.touch()
-    assignment = repo / ".legion/guardian"
-    assignment.parent.mkdir()
-    assignment.write_text("keeper\n", encoding="utf-8")
-    assert run(["--home", str(home), "inbox", "send", "--to", str(repo), "--from", "repo-a", "--text", "hello"]) == 0
-    name = capsys.readouterr().out.strip()
-    assert (home / ".legion/inbox/keeper/new" / name).is_file()
-    assert run(["--home", str(home), "inbox", "read", "--repo", str(repo)]) == 0
-    output = capsys.readouterr().out
-    assert "from: repo-a" in output
-    assert "    hello" in output
-
-
-@pytest.mark.integration
-def test_inbox_read_cli_without_receipt_explains_repo(tmp_path: Path) -> None:
-    result = subprocess.run(
-        [sys.executable, "-m", "legion.cli", "--home", str(tmp_path), "inbox", "read"],
-        cwd=tmp_path,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        check=False,
-    )
-    assert result.returncode == 1
-    assert result.stdout == ""
-    assert result.stderr == "inbox read needs a Guardian session. Run it from the overseer session, or name the repository with --repo <root>.\n"
-
-
 @pytest.mark.integration
 def test_relative_home_is_absolute_before_a_verb_receives_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.chdir(tmp_path)
@@ -688,7 +654,7 @@ def test_help_verb_lists_every_verb_and_exits_zero(capsys: pytest.CaptureFixture
     assert run(["help"]) == 0
     output = capsys.readouterr().out
     assert "--home" in output
-    for verb in ("inbox", "telegram", "validate", "setup", "account", "remote", "container", "status", "limits", "update", "uninstall", "pick", "wait", "help"):
+    for verb in ("telegram", "validate", "setup", "account", "remote", "container", "status", "limits", "update", "uninstall", "pick", "wait", "help"):
         assert f"  {verb} " in output
 
 

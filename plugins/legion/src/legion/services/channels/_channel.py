@@ -19,7 +19,7 @@ from legion.core._home import (
     owner_path_safe,
     settings_path,
 )
-from legion.core._launch_record import read_registered_guardian_launch
+from legion.core._launch_record import GuardianLaunch, read_registered_guardian_launch
 from legion.core._settings_models import (
     NAME_PATTERN,
     Agent,
@@ -31,8 +31,13 @@ from legion.core._settings_models import (
 from legion.core._validate import load_descriptors
 from legion.services.accounts._accounts import get_tool
 from legion.services.accounts._launchers import nonlocal_refusal
+<<<<<<< HEAD
 from legion.services.channels import _bridge, _teams
 from legion.services.lifecycle import _targets
+||||||| 50bfa50d
+=======
+from legion.services.repository._repository import requesting_launch_id
+>>>>>>> upstream/main
 
 
 class ChannelError(Exception):
@@ -150,6 +155,7 @@ def remove(home: Path, channel_id: str, *, warn: Callable[[str], None] = print) 
     return f"removed: channel {channel_id}"
 
 
+<<<<<<< HEAD
 def _remove_rows(home: Path, settings: PersonalisationSettings, channel_id: str) -> None:
     kept = [channel for channel in settings.channels if channel.id != channel_id]
     _settings_io.save_locked(home, settings.model_copy(update={"channels": kept}))
@@ -176,6 +182,27 @@ def _reserve_teams_removal(home: Path, channel_id: str, claim: ExitStack) -> Non
 
 
 # Explicit readiness checks probe the Teams vault and check Telegram's token path.
+||||||| 50bfa50d
+# Reads files only and starts no CLI. A bot folder's token file is looked for, never opened.
+=======
+# The channel row this live Guardian launch owns. The receipt counts only when it matches the live registration, and
+# settings are read on every call, so a removed or changed row stops the next send.
+def owned_channel(home: Path, tool: str) -> tuple[GuardianLaunch, Channel]:
+    launch_id = requesting_launch_id()
+    registration = _stop_event.guardian_registration(home, launch_id)
+    launch = read_registered_guardian_launch(home, launch_id, registration[2], registration[3]) if registration else None
+    if registration is None or launch is None or launch.tool != registration[1]:
+        raise ChannelError(f"{tool} needs a Guardian launch; open this repository through Legion")
+    if not launch.channel:
+        raise ChannelError("this launch has no channel; relaunch with --channel <id>")
+    for row in _settings_io.load(home).channels:
+        if row.id == launch.channel and row.kind == launch.channel_kind and row.guardian == launch.guardian:
+            return launch, row
+    raise ChannelError(f"this launch does not own channel {launch.channel}")
+
+
+# Reads files only and starts no CLI. A bot folder's token file is looked for, never opened.
+>>>>>>> upstream/main
 def check(home: Path, kind: str, accounts: list[str]) -> list[str]:
     settings = _settings_io.load(home)
     descriptor = _descriptor(kind)

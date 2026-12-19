@@ -151,7 +151,7 @@ def _inbox_text(message: Message, sender: User) -> Optional[str]:
     return f"telegram chat_id={message.chat.id} message_id={message.message_id} user={name}\n{text}"
 
 
-def _deliver_updates(updates: list[Update], allowed: list[str], guardian: str, deliver: Callable[[str, str, str], None]) -> None:
+def _deliver_updates(updates: list[Update], allowed: list[str], guardian: str, deliver: Callable[[str, str, str], object]) -> None:
     for item in updates:
         message = item.message
         if message is None or message.sender is None or message.chat.type != "private" or str(message.sender.id) not in allowed:

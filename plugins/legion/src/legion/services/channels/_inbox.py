@@ -1,9 +1,10 @@
+import logging
 import os
 import re
-import sys
 import time
 import uuid
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
+from contextlib import suppress
 from datetime import (
     UTC,
     datetime,
@@ -11,20 +12,28 @@ from datetime import (
 )
 from pathlib import Path
 
+from filelock import FileLock, Timeout
 from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    TypeAdapter,
 )
 
 from legion.services.accounts._accounts import AccountError, get_tool
 from legion.services.accounts._account_command import account_command
 from legion.services.accounts._launchers import LauncherError
 from legion.services.foundry._az import AzAccessToken, check_token
-from legion.services.repository._repository import RepositoryError, requesting_launch_id
+from legion.services.repository._repository import RepositoryError, read_guardian, require_registered_guardian
 from legion.core import _settings_io
-from legion.core._home import check_guardian_id, inbox_root
-from legion.core._launch_record import read_guardian_launch, read_registered_guardian_launch, read_thread
+from legion.core._atomic_write import atomic_write_bytes
+from legion.core._home import (
+    check_guardian_id,
+    guardian_profile,
+    inbox_root,
+    resolve_directory,
+)
+from legion.core._launch_record import read_registered_guardian_launch, read_thread
 from legion.core._run import run_command
 from legion.core._skill_limits import tool_label
 from legion.core._stop_event import awake_launches
@@ -32,14 +41,25 @@ from legion.core._stop_event import awake_launches
 NUDGE_TIMEOUT_SECONDS = 15
 # Characters that another cmd.exe pass, such as the one inside a .cmd program (an npm shim), could change in a quoted argument.
 CMD_CHANGES = re.compile(r'[%!^"]')
+_MESSAGE_DATA = TypeAdapter(dict[str, object])
 
 
-# One inbox file: {"from": ..., "text": ..., "at": ...}.
 class InboxMessage(BaseModel):
-    model_config = ConfigDict(strict=True, validate_by_name=True)
+    model_config = ConfigDict(strict=True, serialize_by_alias=True, validate_by_name=True)
+    id: str
     sender: str = Field(validation_alias="from", serialization_alias="from")
     text: str
     at: str
+
+
+class InboxBatch(BaseModel):
+    messages: list[InboxMessage]
+    more: bool
+
+
+class InboxReceipt(BaseModel):
+    id: str
+    to: str
 
 
 def _inbox_path(guardian: str, home: Path) -> Path:
@@ -47,69 +67,142 @@ def _inbox_path(guardian: str, home: Path) -> Path:
     return inbox_root(home) / guardian
 
 
-def _pending_files(inbox: Path) -> Iterator[Path]:
-    return (item for item in (inbox / "new").glob("*.json") if not item.name.startswith(".") and item.is_file())
+def _message_files(folder: Path) -> Iterator[Path]:
+    return (item for item in folder.glob("*.json") if not item.name.startswith("."))
 
 
 def has_pending(guardian: str, home: Path) -> bool:
-    return next(_pending_files(_inbox_path(guardian, home)), None) is not None
+    return any(item.is_file() for item in _message_files(_inbox_path(guardian, home) / "new"))
 
 
-def send(recipient: str, sender: str, text: str, home: Path) -> None:
-    inbox = _inbox_path(recipient, home)
-    new = inbox / "new"
+def _message_lock(folder: Path) -> FileLock:
+    return FileLock(folder / ".messages.lock", timeout=2)
+
+
+def store(folder: Path, name: str, data: bytes) -> bool:
+    new = folder / "new"
     new.mkdir(parents=True, exist_ok=True)
-    (inbox / "done").mkdir(exist_ok=True)
-    name = f"{time.time_ns():020d}-{uuid.uuid4().hex}.json"
-    temporary = new / f".{name}.tmp"
-    message = InboxMessage(sender=sender, text=text, at=datetime.now(UTC).isoformat())
+    done = folder / "done"
+    with _message_lock(folder):
+        if (new / name).exists() or (done / name).exists():
+            return False
+        done.mkdir(exist_ok=True)
+        atomic_write_bytes(new / name, data, keep_mode=False)
+    return True
+
+
+def take[M: BaseModel](
+    folder: Path,
+    model: type[M],
+    max_tokens: int | None,
+    *,
+    warn: Callable[[str], None] = logging.warning,
+) -> tuple[list[M], bool]:
+    if not folder.is_dir():
+        return [], False
+    tokens = 20_000 if max_tokens is None else max_tokens
+    budget = 2 * max(1_000, tokens) if tokens else 0
+    size = 0
+    messages: list[M] = []
+    with _message_lock(folder):
+        done = folder / "done"
+        done.mkdir(exist_ok=True)
+        now = time.time()
+        cutoff = now - timedelta(days=7).total_seconds()
+        with suppress(OSError):
+            for item in _message_files(done):
+                with suppress(OSError):
+                    if item.is_file() and item.stat().st_mtime < cutoff:
+                        for file in (folder / "files").glob(f"{item.stem}-*"):
+                            file.unlink()
+                        item.unlink()
+        for item in sorted(_message_files(folder / "new")):
+            try:
+                if not item.is_file():
+                    continue
+                data = _MESSAGE_DATA.validate_json(item.read_bytes())
+                message = model.model_validate(data | {"id": item.stem})
+            except ValueError:
+                with suppress(OSError):
+                    item.rename(item.with_name(f".invalid-{item.name}"))
+                warn(f"skipped unreadable message file {item.name}")
+                continue
+            except OSError:
+                warn(f"skipped unreadable message file {item.name}")
+                continue
+            cost = len(message.model_dump_json(by_alias=True)) + bool(messages) if budget else 0
+            if messages and size + cost > budget:
+                return messages, True
+            try:
+                os.utime(item, (now, now))
+                item.rename(done / item.name)
+            except OSError:
+                warn(f"could not move message file {item.name}")
+                continue
+            messages.append(message)
+            size += cost
+    return messages, False
+
+
+def read_batch(home: Path, max_tokens: int | None, warn: Callable[[str], None]) -> InboxBatch:
+    folder = _inbox_path(require_registered_guardian(home, "inbox").guardian, home)
     try:
-        with temporary.open("x", encoding="utf-8") as stream:
-            stream.write(message.model_dump_json(by_alias=True))
-        temporary.rename(new / name)
-    finally:
-        temporary.unlink(missing_ok=True)
-    print(name, flush=True)
-    _nudge(recipient, sender, home)
+        messages, more = take(folder, InboxMessage, max_tokens, warn=warn)
+    except Timeout:
+        raise RepositoryError("inbox is busy; try again") from None
+    return InboxBatch(messages=messages, more=more)
 
 
-def read(guardian: str, home: Path) -> None:
-    inbox = _inbox_path(guardian, home)
-    done = inbox / "done"
-    cutoff = (datetime.now(UTC) - timedelta(days=7)).timestamp()
-    for item in done.glob("*.json"):
-        if not item.name.startswith(".") and item.is_file() and item.stat().st_mtime < cutoff:
-            item.unlink()
-    messages = sorted(_pending_files(inbox))
-    if not messages:
-        print("inbox: empty")
-        return
-    done.mkdir(parents=True, exist_ok=True)
-    for item in messages:
+def send_to_guardian(
+    home: Path,
+    text: str,
+    guardian: str | None,
+    repo: str | None,
+    warn: Callable[[str], None],
+    progress: Callable[[str], None] | None,
+) -> InboxReceipt:
+    if (guardian is None) == (repo is None):
+        raise RepositoryError("Input validation error: inbox_write send takes exactly one of guardian or repo")
+    sender = require_registered_guardian(home, "inbox_write").guardian
+    if repo is not None:
+        folder = resolve_directory(Path(repo))
+        if not folder.is_dir():
+            raise RepositoryError(f"{repo} is not an existing folder")
+        guardian = read_guardian(folder, home)
+        if guardian is None:
+            raise RepositoryError(f"{repo} has no assigned Guardian")
+    else:
+        assert guardian is not None
         try:
-            message = InboxMessage.model_validate_json(item.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
-            print(f"warning: skipped unreadable inbox file {item.name}", file=sys.stderr, flush=True)
-        else:
-            # The sender is one line and the body is indented, so message text cannot fake a header.
-            body = "\n".join(f"    {line}" for line in message.text.splitlines() or [""])
-            print(f"from: {' '.join(message.sender.split())}\nat: {message.at}\ntext:\n{body}\n", flush=True)
-        item.rename(done / item.name)
+            exists = guardian_profile(home, guardian).is_file()
+        except ValueError:
+            exists = False
+        if not exists:
+            raise RepositoryError(f"unknown Guardian {guardian}")
+    if progress is not None:
+        progress(f"Sending Guardian message to {guardian}...")
+    try:
+        identifier = send(guardian, f"Guardian {sender}", text, home, warn=warn)
+    except Timeout:
+        raise RepositoryError("inbox is busy; try again") from None
+    return InboxReceipt(id=identifier, to=guardian)
 
 
-def read_caller(home: Path) -> None:
-    launch = read_guardian_launch(home, requesting_launch_id())
-    if launch is None:
-        raise RepositoryError("inbox read needs a Guardian session. Run it from the overseer session, or name the repository with --repo <root>.")
-    read(launch.guardian, home)
+def send(recipient: str, sender: str, text: str, home: Path, *, warn: Callable[[str], None] = logging.warning) -> str:
+    identifier = f"{time.time_ns():020d}-{uuid.uuid4().hex}"
+    message = InboxMessage(id=identifier, sender=sender, text=text, at=datetime.now(UTC).isoformat())
+    if not store(_inbox_path(recipient, home), f"{identifier}.json", message.model_dump_json(exclude={"id"}).encode("utf-8")):
+        raise AssertionError("duplicate message ID")
+    nudge(recipient, f"New Guardian message from {' '.join(sender.split())}; read it with the inbox tool.", home, warn)
+    return identifier
 
 
-def _nudge(recipient: str, sender: str, home: Path) -> None:
-    target = next(((key, launch_id) for guardian, key, launch_id in awake_launches(home) if guardian == recipient), None)
+def nudge(guardian: str, pointer: str, home: Path, warn: Callable[[str], None]) -> None:
+    target = next(((key, launch_id) for recipient, key, launch_id in awake_launches(home) if recipient == guardian), None)
     if target is None:
         return
     key, launch_id = target
-    launch = read_registered_guardian_launch(home, launch_id, recipient, key)
+    launch = read_registered_guardian_launch(home, launch_id, guardian, key)
     if launch is None:
         return
     session = read_thread(home, launch_id)
@@ -117,15 +210,14 @@ def _nudge(recipient: str, sender: str, home: Path) -> None:
         return
     try:
         template = get_tool(launch.tool).inbox_queue_args
-        if not template or _queue_pointer(launch.account, session, sender, home, template):
+        if not template or _queue_pointer(launch.account, session, pointer, home, template):
             return
     except (AccountError, OSError, ValueError):
         pass
-    print(f"warning: inbox message saved; {tool_label(launch.tool)} nudge failed.", file=sys.stderr)
+    warn(f"inbox message saved; {tool_label(launch.tool)} nudge failed.")
 
 
-def _queue_pointer(account: str, session: str, sender: str, home: Path, template: list[str]) -> bool:
-    pointer = f"New legion inbox message from {' '.join(sender.split())}; read it as the legion-overseer inbox reference describes (inbox.md)."
+def _queue_pointer(account: str, session: str, pointer: str, home: Path, template: list[str]) -> bool:
     values = {"{session}": session, "{pointer}": pointer}
     arguments = [values.get(arg, arg) for arg in template]
     # A .cmd program reads its arguments in a second cmd.exe pass on Windows, so text that pass could change is not sent.

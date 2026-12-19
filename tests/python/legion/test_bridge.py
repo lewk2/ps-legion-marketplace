@@ -3,7 +3,7 @@ import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, BinaryIO, Optional
 
 import pytest
 from cli_runner import run as cli
@@ -180,7 +180,7 @@ class Script:
         self.replies = list(replies)
         self.calls: list[dict[str, str]] = []
 
-    def __call__(self, token: str, method: str, fields: dict[str, str], files: list[tuple[str, Path]]) -> Any:
+    def __call__(self, token: str, method: str, fields: dict[str, str], files: list[tuple[str, BinaryIO]]) -> Any:
         assert (token, method) == (BOT_KEY, "getUpdates")
         self.calls.append(fields)
         reply = self.replies.pop(0)
@@ -226,14 +226,17 @@ def test_guardian_named_telegram_is_not_the_bridge(tmp_path: Path, monkeypatch: 
     publish_launch(launch_path(tmp_path, sender), "codex", "account-a", guardian="telegram", repo=tmp_path, channel="")
     monkeypatch.setenv("LEGION_HOME", str(tmp_path))
     monkeypatch.setenv("LEGION_LAUNCH_ID", sender)
-    send = ["inbox", "send", "--to", str(tmp_path), "--text", "from a Guardian"]
-    assert cli([*send, "--from", "Telegram"]) == 2
-    assert "reserved for the Telegram bridge" in capsys.readouterr().err
-    assert cli(send) == 0
+    registration = run_folder(tmp_path) / f"{os.getpid()}.pid"
+    original = registration.read_text(encoding="utf-8")
+    registration.write_text(original.replace(LAUNCH_ID, sender).replace("fixture", "telegram"), encoding="utf-8")
+    assert cli(["mcp", "inbox_write", "-p", "action", "send", "-p", "repo", str(tmp_path), "-p", "text", "from a Guardian"]) == 0
+    registration.write_text(original, encoding="utf-8")
     assert _bridge.run("main", tmp_path, LAUNCH_ID, post=Script([update(1)], KeyboardInterrupt()), home=tmp_path) == 0
     capsys.readouterr()
-    assert cli(["inbox", "read", "--repo", str(tmp_path)]) == 0
-    assert sorted(line for line in capsys.readouterr().out.splitlines() if line.startswith("from:")) == ["from: Guardian telegram", "from: telegram"]
+    monkeypatch.setenv("LEGION_LAUNCH_ID", LAUNCH_ID)
+    assert cli(["mcp", "inbox"]) == 0
+    messages = json.loads(capsys.readouterr().out)["data"]["messages"]
+    assert [message["from"] for message in messages] == ["Guardian telegram", "telegram"]
 
 
 @pytest.mark.usefixtures("bot_folder")
@@ -298,7 +301,7 @@ def test_stale_pid_files_do_not_block_and_pid_file_is_removed(bot_folder: Path, 
     seen: list[str] = []
 
     class Peek(Script):
-        def __call__(self, token: str, method: str, fields: dict[str, str], files: list[tuple[str, Path]]) -> Any:
+        def __call__(self, token: str, method: str, fields: dict[str, str], files: list[tuple[str, BinaryIO]]) -> Any:
             seen.append((bot_folder / "bridge.pid").read_text(encoding="utf-8"))
             return super().__call__(token, method, fields, files)
 

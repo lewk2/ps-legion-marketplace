@@ -71,7 +71,7 @@ def main(context: click.Context, home: Optional[Path]) -> None:
     if _is_member() and command not in _MEMBER_COMMANDS:
         _refuse_member(context)
     # These commands select the home after Click has parsed the subcommand or its JSON flag.
-    if command in {"mcp", "status", "limits", "goals", "backlog", "update", "container", "channel", "inbox", "account"}:
+    if command in {"mcp", "status", "limits", "goals", "backlog", "update", "container", "channel", "account"}:
         context.obj = home
         return
     _select_home(context, home)
@@ -616,6 +616,7 @@ def backlog_show(item: str, as_json: bool, all_items: bool) -> None:
     _print_strategy(lambda: strategy.backlog_show(Path.cwd(), item, all_items), _view.backlog_lines, as_json)
 
 
+<<<<<<< HEAD
 @main.group(help="Send or read Guardian messages")
 @click.pass_context
 def inbox(context: click.Context) -> None:
@@ -689,6 +690,83 @@ def inbox_read(context: click.Context, repo: Optional[Path]) -> None:
 
 
 @main.group(help="Manage the Telegram bot, send messages or bridge them into the inbox")
+||||||| 50bfa50d
+@main.group(help="Send or read Guardian messages")
+@click.pass_context
+def inbox(context: click.Context) -> None:
+    _select_home(context, context.obj)
+
+
+@inbox.command("send", help="Send a message to a Guardian")
+@click.option("--guardian", help="the recipient Guardian ID")
+@click.option("--to", "target", type=click.Path(path_type=Path), help="the repository whose assigned Guardian receives the message")
+@click.option("--from", "sender", help="the sender in an owner shell (default: current folder)")
+@click.option("--text", required=True)
+@click.pass_context
+def inbox_send(context: click.Context, guardian: str | None, target: Path | None, sender: str | None, text: str) -> None:
+    from legion.core._launch_record import read_guardian_launch
+    from legion.services.channels import _inbox
+    from legion.services.repository._repository import requesting_launch_id
+
+    if (guardian is None) == (target is None):
+        raise click.UsageError("specify exactly one of --guardian or --to")
+    if sender and sender.strip().lower() == "telegram":
+        raise click.UsageError("--from telegram is reserved for the Telegram bridge")
+    home = _home.legion_home(context.meta["session_home"])
+    if target is not None:
+        if not target.is_dir():
+            raise click.UsageError(f"--to {target} is not an existing folder")
+        recipient = _inbox_guardian(target, home)
+        if recipient is None:
+            raise click.UsageError(f"--to {target} has no assigned Guardian")
+    else:
+        assert guardian is not None
+        try:
+            exists = _home.guardian_profile(home, guardian).is_file()
+        except ValueError as error:
+            raise click.UsageError(f"unknown Guardian {guardian}: {error}") from None
+        if not exists:
+            raise click.UsageError(f"unknown Guardian {guardian}")
+        recipient = guardian
+    launch = read_guardian_launch(home, requesting_launch_id())
+    origin = f"Guardian {launch.guardian}" if launch else sender or str(_home.resolve_directory(Path.cwd()))
+    _inbox.send(recipient, origin, text, home)
+
+
+def _inbox_guardian(repo: Path, home: Path) -> str | None:
+    from legion.services.repository._repository import RepositoryError, read_guardian
+
+    try:
+        return read_guardian(_home.resolve_directory(repo), home)
+    except (RepositoryError, OSError) as error:
+        raise click.ClickException(str(error)) from None
+
+
+@inbox.command("read", help="Read this Guardian's inbox, or the assigned Guardian's inbox with --repo")
+@click.option("--repo", type=click.Path(path_type=Path), default=None)
+@click.pass_context
+def inbox_read(context: click.Context, repo: Optional[Path]) -> None:
+    from legion.services.channels import _inbox
+    from legion.services.repository._repository import RepositoryError
+
+    home = _home.legion_home(context.meta["session_home"])
+    if repo is not None:
+        guardian = _inbox_guardian(repo, home)
+        if guardian is None:
+            raise click.UsageError(f"--repo {repo} has no assigned Guardian")
+        _inbox.read(guardian, home)
+        return
+    try:
+        _inbox.read_caller(home)
+    except RepositoryError as error:
+        click.echo(str(error), err=True)
+        context.exit(1)
+
+
+@main.group(help="Manage the Telegram bot, send messages or bridge them into the inbox")
+=======
+@main.group(help="Manage the Telegram bot or bridge its messages into the inbox")
+>>>>>>> upstream/main
 def telegram() -> None:
     pass
 
@@ -706,32 +784,6 @@ def telegram_menu(context: click.Context, channel: str) -> None:
         click.echo(f"telegram: {' '.join(str(error).split())}", err=True)
         context.exit(1)
     click.echo(result)
-
-
-@telegram.command("send", help="Send a message or files through a channel's bot")
-@click.option("--channel", required=True)
-@click.option("--chat", required=True)
-@click.option("--text", required=True)
-@click.option("--format", "text_format", type=click.Choice(["text", "markdownv2"]), default="text")
-@click.option("--reply-to", type=int)
-@click.option("--file", "files", multiple=True, type=click.Path(path_type=Path))
-@click.pass_context
-def telegram_send(context: click.Context, channel: str, chat: str, text: str, text_format: str, reply_to: Optional[int], files: tuple[Path, ...]) -> None:
-    from legion.services.channels import _telegram
-
-    context.exit(_telegram.send(channel, chat, text, text_format, reply_to, list(files), home=context.obj))
-
-
-@telegram.command("react", help="React to a message")
-@click.option("--channel", required=True)
-@click.option("--chat", required=True)
-@click.option("--message", required=True)
-@click.option("--emoji", required=True)
-@click.pass_context
-def telegram_react(context: click.Context, channel: str, chat: str, message: str, emoji: str) -> None:
-    from legion.services.channels import _telegram
-
-    context.exit(_telegram.react(channel, chat, message, emoji, home=context.obj))
 
 
 @telegram.command("bridge", help="Poll a channel's bot and write owner messages into its Guardian's inbox")
