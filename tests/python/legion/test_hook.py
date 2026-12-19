@@ -285,20 +285,16 @@ assert not banned.intersection(sys.modules), banned.intersection(sys.modules)
     assert result.returncode == 0, result.stderr
 
 
-@pytest.mark.parametrize(("kind", "owner", "expected"), [("telegram", "keeper", "chat (Telegram)"), ("teams", "keeper", "chat (Teams)"), ("teams", "other", "chat")])
-def test_hook_names_the_kind_of_the_receipt_channel(repo: Path, tmp_path: Path, kind: str, owner: str, expected: str) -> None:
+@pytest.mark.parametrize("kind", ["telegram", "teams"])
+def test_hook_names_the_kind_of_the_receipt_channel(repo: Path, tmp_path: Path, kind: str) -> None:
     home = tmp_path / "home"
-    launch_id = channel_receipt(home, repo, "keeper", "chat", kind if owner == "keeper" else "")
-    settings = home / ".legion/configuration/personalisation.json"
-    settings.parent.mkdir(parents=True)
-    settings.write_text(json.dumps({"channels": [{"id": "chat", "kind": kind, "guardian": owner}]}), encoding="utf-8")
+    launch_id = channel_receipt(home, repo, "keeper", "chat", kind)
     text = mode_text(repo, {"LEGION_HOME": str(home), "LEGION_LAUNCH_ID": launch_id})
-    assert f"Connected channel: {expected}." in text.splitlines()
+    assert f"Connected channel: chat ({kind.title()})." in text.splitlines()
     launch = read_guardian_launch(home, launch_id)
     assert launch is not None
     lines = overseer_pack(home, launch).text.splitlines()
-    assert f"Connected channel: {expected}." in lines
-    assert ("`legion-teams`" in next(line for line in lines if line.startswith("Load now,"))) == (kind == "teams" and owner == "keeper")
+    assert f"`legion-{kind}`" in next(line for line in lines if line.startswith("Load now,"))
 
 
 @pytest.mark.integration

@@ -265,10 +265,7 @@ def _admitted_arguments(launch: Launch, tool: str) -> list[str]:
 def _token_path(folder: Path, state: ChannelState, home: Path) -> Path:
     if state.token_file is None:
         raise OverseerError("the channel descriptor requires a token file for this operation")
-    token = folder / state.token_file
-    if not _home.owner_path_safe(token, home):
-        raise OverseerError(_home.link_refusal(token))
-    return token
+    return _channel.token_path(folder, state.token_file, home, OverseerError)
 
 
 def _require_token(folder: Path, state: ChannelState, home: Path) -> None:
@@ -456,7 +453,7 @@ def _start_receivers(launch: Launch, repo: Path, home: Path, settings: Personali
         if folder is None or filename is None:
             return
         pid_file = folder / filename
-        telegram_target = _owned_channel(settings, channel, launch.guardian).target if kind == "telegram" else None
+        binding = _owned_channel(settings, channel, launch.guardian)
         if kind == "teams":
             click.echo("Teams on Claude: look for 'Channel notifications registered' in Claude's MCP log for the Legion Teams server before sending a DM", err=True)
 
@@ -470,10 +467,10 @@ def _start_receivers(launch: Launch, repo: Path, home: Path, settings: Personali
             failed = _receivers.watch_receiver(pid_file, stopping, wait=stop.wait, clock=time.monotonic, home=home)
             if failed and not stopping():
                 click.echo(f"{kind} receiver for channel {channel} stopped; close and reopen this session", err=True)
-                if telegram_target is not None:
+                if kind == "telegram":
                     _telegram.send(
                         channel,
-                        telegram_target,
+                        binding.target,
                         "Telegram stopped listening for this session; close and reopen it to hear you again.",
                         "plain",
                         None,
@@ -599,16 +596,16 @@ def _check_pairing_agent(agent: Agent, required: str) -> None:
     _require_overseer(agent.tool)
 
 
-def _pairing_paths(home: Path, state: ChannelState, channel: str) -> tuple[Path | None, Path]:
+def _pairing_paths(home: Path, state: ChannelState, channel: str) -> tuple[Path, Path]:
     folder = _home.channel_folder(state.folder, channel, home)
-    token = _token_path(folder, state, home) if state.token_file is not None else None
+    token = _token_path(folder, state, home)
     lock = folder / "pairing.lock"
     if not _home.owner_path_safe(lock, home):
         raise OverseerError(_home.link_refusal(lock))
     for parent in (folder.parent, folder):
         if parent.exists() and not parent.is_dir():
             raise OverseerError(f"{parent} must be a directory")
-    if token is not None and token.exists() and not token.is_file():
+    if token.exists() and not token.is_file():
         raise OverseerError(f"{token} must be a file")
     return token, lock
 
@@ -618,8 +615,6 @@ def _admit_pairing(settings: PersonalisationSettings, agent: Agent, home: Path, 
     descriptor, state = _pairing_descriptor(kind)
     _check_pairing_agent(agent, descriptor.pairing_tool or "")
     token, lock = _pairing_paths(home, state, channel)
-    if token is None:
-        raise OverseerError(f"{kind} does not support in-session pairing")
     if not token.is_file():
         return token, False
     for filename in descriptor.receiver_pid_files.values():
@@ -639,12 +634,17 @@ def _create_pairing_folder(kind: str, token: Path, pairing_command: str) -> None
     except FileExistsError:
         if not folder.is_dir():
             raise
+    _pairing_instructions(kind, token, pairing_command)
+
+
+def _pairing_instructions(kind: str, token: Path | None = None, pairing_command: str = "") -> None:
     pairing = _channel._descriptor(kind).pairing
     if pairing is None:
-        click.echo(f"Save the credential privately in {token}, then run {pairing_command}.")
+        if token is not None:
+            click.echo(f"Save the credential privately in {token}, then run {pairing_command}.")
         return
     for step in pairing.steps:
-        click.echo(step.format(token_path=token, command=pairing_command))
+        click.echo(step if token is None else step.format(token_path=token, command=pairing_command))
 
 
 def _launch_command(repo: Path, serialized: str) -> list[str]:
@@ -769,17 +769,10 @@ def _confirm_repository_setup(*, retry: bool) -> bool:
 
 def _prepare_repository(repo: Path) -> None:
     project = repo / _repository.PROJECT_FILE
-    if _project_needs_setup(repo):
+    if not project.exists():
         for line in _repository.setup(repo, "private", None, None):
             click.echo(line)
     _validate_project(project)
-
-
-def _project_needs_setup(repo: Path) -> bool:
-    project = repo / _repository.PROJECT_FILE
-    if project.exists():
-        _validate_project(project)
-    return any(not (repo / ".legion" / name).is_file() for name in _home.REQUIRED_FILES)
 
 
 def _pairing_state(settings: PersonalisationSettings, pair: str, kind: str, home: Path, guardian: str | None = None) -> None:
@@ -945,10 +938,7 @@ def _pair_teams(repo: Path, home: Path, channel: str, guardian: str, *, selectio
                     settings.channels.append(Channel(id=channel, kind="teams", guardian=guardian, target=binding.key))
                     _settings_io.save_locked(home, settings)
 
-        pairing = _channel._descriptor("teams").pairing
-        if pairing is not None:
-            for step in pairing.steps:
-                click.echo(step)
+        _pairing_instructions("teams")
         return _teams_pairing.pair(home, channel, existing, verify, publish)
 
 
@@ -1003,7 +993,10 @@ def run(
             _pairing_state(settings, pair, pairing_kind, home)
             _check_pairing_account(settings, pairing_kind, account, tool)
     had_scaffold = (repo / ".legion").exists()
-    needs_setup = _project_needs_setup(repo)
+    project = repo / _repository.PROJECT_FILE
+    needs_setup = not project.exists()
+    if not needs_setup:
+        _validate_project(project)
     guardian, selection, profile = _select_guardian(repo, home, guardian)
     _check_admission(home, guardian, profile)
     pairing_command = "this again"
@@ -1070,7 +1063,6 @@ def _select_launch(
         channels = channels or _default_channels(settings, selected, guardian)
         if not channels and (reason := _unsupported_teams(settings, selected, guardian)) is not None:
             click.echo(f"{reason}; starting console only", err=True)
-        channels = tuple(dict.fromkeys(channels))
     launch, session, resume = _launch(settings, selected, channels, arguments, saved_session, home, repo=repo, guardian=guardian)
     launch.saved = LastLaunch(
         account=selected.id,

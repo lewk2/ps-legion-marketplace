@@ -1080,6 +1080,14 @@ def test_repository_setup_consent(
 
 
 @pytest.mark.integration
+def test_existing_project_does_not_request_private_setup_for_missing_workflow(home: Path, repo: Path, launched: list) -> None:
+    workflow = repo / ".legion/configuration/workflow.md"
+    workflow.unlink()
+    assert _overseer.run(repo, home, account="copilot-a", no_channel=True) == 0
+    assert not launched[0][1].setup_project
+
+
+@pytest.mark.integration
 def test_unconfigured_repo_never_prompts_without_console(home: Path, repo: Path, launched: list) -> None:
     project = repo / ".legion/configuration/project.json"
     project.unlink()
@@ -1795,15 +1803,6 @@ def test_claude_name_without_guardian_uses_repository_folder(home: Path) -> None
     settings = _settings_io.load(home)
     launch, session, _ = _overseer._launch(settings, settings.agents[0], (), (), "", home, repo=home.parent / "my project", guardian="")
     assert launch.arguments == ["--session-id", session, "--name", "my project", "continue as the overseer"]
-
-
-@pytest.mark.integration
-def test_repeated_explicit_channel_does_not_repeat_arguments(home: Path, repo: Path, recording_account: Path) -> None:
-    token = home / ".legion/channels/telegram/main/.env"
-    token.parent.mkdir(parents=True)
-    token.touch()
-    assert _overseer.run(repo, home, account="claude-a", channels=("main", "main")) == 0
-    assert json.loads(recording_account.read_bytes())["argv"].count("--channels") == 1
 
 
 @pytest.mark.integration

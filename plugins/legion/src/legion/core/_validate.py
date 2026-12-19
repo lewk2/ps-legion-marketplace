@@ -18,7 +18,6 @@ from legion.core._plugin import (
     skill_file,
 )
 from legion.core._settings_models import (
-    Channel,
     ChannelDescriptor,
     ChannelTool,
     PersonalisationSettings,
@@ -146,7 +145,7 @@ def _reference_issues(settings: PersonalisationSettings, tools: list[ToolDescrip
                 issues.append(f"agents: account '{agent.id}': {reason}")
         ids.append(agent.id)
     channel_ids: list[str] = []
-    owners: dict[tuple[str, str], Channel] = {}
+    owners: dict[tuple[str, str], str] = {}
     kinds = {kind.id for kind in channel_kinds}
     for channel in settings.channels:
         if channel.id in channel_ids:
@@ -154,9 +153,9 @@ def _reference_issues(settings: PersonalisationSettings, tools: list[ToolDescrip
         channel_ids.append(channel.id)
         if channel.kind not in kinds:
             issues.append(f"unknown channel kind '{channel.kind}'")
-        first = owners.setdefault((channel.guardian, channel.kind), channel)
-        if first.id != channel.id:
-            issues.append(f"channel '{channel.id}': Guardian {channel.guardian} already owns {first.kind} channel '{first.id}'; remove it first")
+        first = owners.setdefault((channel.guardian, channel.kind), channel.id)
+        if first != channel.id:
+            issues.append(f"channel '{channel.id}': Guardian {channel.guardian} already owns {channel.kind} channel '{first}'; remove it first")
     return issues
 
 

@@ -65,6 +65,13 @@ def bot_folder_line(channel_id: str, ready: bool, setup: str) -> str:
     return f"{channel_id:<10} bot folder: {'ready' if ready else f'missing token ({setup})'}"
 
 
+def token_path(folder: Path, filename: str, home: Path, error: type[Exception] = ChannelError) -> Path:
+    token = folder / filename
+    if not owner_path_safe(token, home):
+        raise error(link_refusal(token))
+    return token
+
+
 def add(
     home: Path,
     channel_id: str,
@@ -178,7 +185,8 @@ def check(home: Path, kind: str, accounts: list[str]) -> list[str]:
     state = None
     for account in accounts:
         agent = require_agent(settings, account)
-        state = state or states.get(agent.tool)
+        if state is None:
+            state = states.get(agent.tool)
         ref = descriptor.tools.get(agent.tool)
         if ref is None:
             lines.append(f"{account:<10} not supported ({kind} supports: {', '.join(descriptor.tools)})")
@@ -210,8 +218,6 @@ def check(home: Path, kind: str, accounts: list[str]) -> list[str]:
                 else:
                     lines.append(f"{row.id:<10} Teams binding and vault: ready")
             elif state.token_file is not None:
-                token = channel_folder(state.folder, row.id, home) / state.token_file
-                if not owner_path_safe(token, home):
-                    raise ChannelError(link_refusal(token))
+                token = token_path(channel_folder(state.folder, row.id, home), state.token_file, home)
                 lines.append(bot_folder_line(row.id, token.is_file(), state.setup))
     return lines

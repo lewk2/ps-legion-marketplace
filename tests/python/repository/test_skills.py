@@ -31,6 +31,7 @@ OWNED = (
     "legion-overseer/references/setup.md",
     "legion-telegram/references/connect.md",
     "legion-telegram/references/install.md",
+    "legion-teams/references/install.md",
     "legion-overseer/references/communication.md",
 )
 
@@ -166,6 +167,7 @@ def test_reference_lists_bundled_skills() -> None:
 
 def test_teams_skill_guides_private_setup_and_confirmed_replies() -> None:
     skill = read("legion-teams/SKILL.md")
+    assert len(skill.splitlines()) <= 20
     for reference in ("install", "connect", "send"):
         assert f"(references/{reference}.md)" in skill
     install = read("legion-teams/references/install.md")
@@ -205,6 +207,7 @@ def test_teams_skill_guides_private_setup_and_confirmed_replies() -> None:
     ):
         assert phrase in connect
     send = read("legion-teams/references/send.md")
+    assert sum(len(text.splitlines()) for text in (skill, install, connect, send)) <= 75
     for phrase in (
         "legion teams send --channel <id>",
         "standard input",
