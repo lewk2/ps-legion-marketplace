@@ -12,13 +12,19 @@ import pytest
 from cli_runner import run
 from filelock import FileLock
 from pydantic import ValidationError
-from teams_fakes import patch_probe, store_secret, write_teams_binding
+from teams_fakes import (
+    _teams,
+    patch_probe,
+    store_secret,
+    write_teams_binding,
+)
 
 from legion.core import _home, _settings_io, _stop_event
 from legion.core._launch_record import launch_path, publish_launch
 from legion.core._settings_models import Channel, ChannelState, PersonalisationSettings
-from legion.services.channels import _channel, _teams
+from legion.services.channels import _channel
 from legion.services.installation import _handover, _uv_tool
+from legion.services.status import ChannelStatus
 
 if sys.platform == "win32":
     import _winapi
@@ -314,6 +320,7 @@ def test_passive_status_reports_the_binding_without_probing_the_vault(teams_home
     args = ["--home", str(home), "status"]
     assert run([*args, "--json"]) == 0
     [channel] = json.loads(capsys.readouterr().out)["data"]["channels"]
+    assert ChannelStatus.model_validate(channel).model_dump() == channel
     assert channel == {
         "tools": ["claude", "codex"],
         "id": "chat",

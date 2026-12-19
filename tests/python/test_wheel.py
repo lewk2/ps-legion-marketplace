@@ -98,7 +98,12 @@ assert (PLUGIN_ROOT / "hooks/session_start.py").is_file()
 assert (PLUGIN_ROOT / "hooks/hooks.json").is_file()
 _check_templates()
 import mcp.server
+from legion.services.channels._provider import load_provider
+provider = load_provider("teams")
+assert Path(provider.__file__).parent == PLUGIN_ROOT / "skills/legion-teams"
+assert callable(provider.pair) and callable(provider.listen) and callable(provider.serve)
 teams = sys.argv[3] == "True"
+assert provider.installed() == teams
 assert (find_spec("keyring") is not None) == teams
 assert (find_spec("microsoft_teams") is not None) == teams
 if teams:

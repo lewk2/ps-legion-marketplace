@@ -10,13 +10,12 @@ from pathlib import Path
 import pytest
 from cli_runner import run
 from launcher_fakes import recording_cli
-from teams_fakes import patch_probe, write_teams_binding
+from teams_fakes import _teams, patch_probe, write_teams_binding
 
 from legion.core._home import REQUIRED_FILES
 from waiting import eventually
 
 from legion.core import _settings_io, _validate
-from legion.services.channels import _teams
 
 PROFILE = ".legion/guardians/first/profile.md"
 SETTINGS = ".legion/configuration/personalisation.json"

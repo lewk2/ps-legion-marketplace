@@ -10,6 +10,7 @@ import teams_fakes
 from cli_runner import run
 from settings_fakes import save_settings
 from teams_fakes import (
+    _teams,
     LAUNCH,
     VAULT_VALUE,
     FakeApp,
@@ -31,7 +32,6 @@ from legion.core._settings_models import (
     Worker,
 )
 from legion.mcp import server
-from legion.services.channels import _teams
 
 sdk = teams_fakes.sdk
 

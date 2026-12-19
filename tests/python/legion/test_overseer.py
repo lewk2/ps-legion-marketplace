@@ -26,7 +26,7 @@ from filelock import FileLock
 from launcher_fakes import recording_cli, write_executable
 from pydantic import JsonValue
 from settings_fakes import save_settings
-from teams_fakes import patch_probe, write_teams_binding
+from teams_fakes import _teams, patch_probe, write_teams_binding
 
 from legion.services.channels import (
     _listener,
@@ -34,7 +34,6 @@ from legion.services.channels import (
     _inbox,
     _overseer,
     _receivers,
-    _teams,
     _telegram,
 )
 from legion.services.accounts import _launch

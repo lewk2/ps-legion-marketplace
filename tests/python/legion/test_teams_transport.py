@@ -20,6 +20,7 @@ import teams_fakes
 from click.testing import CliRunner
 from settings_fakes import save_settings
 from teams_fakes import (
+    _teams,
     LAUNCH,
     VAULT_VALUE,
     FakeApp,
@@ -42,7 +43,6 @@ from legion.services.channels import (
     _listener,
     _queue,
     _receivers,
-    _teams,
 )
 
 channel = teams_fakes.channel

@@ -55,7 +55,8 @@ from legion.core._skill_limits import tool_label
 from legion.core._validate import load_tool_descriptor, placement_refusal
 from legion.services.accounts import _accounts, _launchers
 from legion.services.accounts._profile import Profile, account_profile
-from legion.services.channels import _teams
+from legion.services.channels._channel import vault_provider
+from legion.services.channels._provider import ProviderError
 from legion.services.installation import (
     _knowledge_hub,
     _tool_install,
@@ -99,7 +100,7 @@ ERRORS = (
     _tool_install.ToolInstallError,
     _uv_tool.UvToolError,
     _knowledge_hub.KnowledgeError,
-    _teams.TeamsError,
+    ProviderError,
     FootprintError,
     OSError,
 )
@@ -449,9 +450,9 @@ def _removal_handover(home: Path, hub: bool, stopped: bool, stop_cleanup: ExitSt
         return "previewed"
     if purge and owner_path_safe(settings_path(home), home):
         for channel in _load_settings(home, []).channels:
-            if channel.kind == "teams":
-                say(f"Removing the Teams vault entry for {channel.id}")
-                warning = _teams.delete_registered_secret(home, channel.id)
+            if provider := vault_provider(channel.kind):
+                say(f"Removing the {channel.kind.capitalize()} vault entry for {channel.id}")
+                warning = provider.delete_registered_secret(home, channel.id)
                 if warning:
                     say(warning)
     for line in _user_path.remove(home, purge):

@@ -360,7 +360,7 @@ def test_rejects_unsupported_listener(tmp_path: Path) -> None:
     tools = tmp_path / "references/tools"
     tools.mkdir(parents=True)
     (tools / "fourth.md").write_text('~~~json\n{"attach":[],"listener":true,"receiverPidFile":"test.pid"}\n~~~', encoding="utf-8")
-    with pytest.raises(ValueError, match="listener is only supported for Telegram and Teams"):
+    with pytest.raises(ValueError, match="a listener requires a packaged channel provider"):
         _validate.read_channel(path)
 
 

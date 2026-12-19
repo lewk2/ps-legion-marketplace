@@ -25,9 +25,9 @@ from legion.services.channels import (
     _channel,
     _queue,
     _receivers,
-    _teams,
     _telegram,
 )
+from legion.services.channels._provider import load_provider
 from legion.services.channels._queue import ChannelFile, ChannelMessage
 from legion.services.channels._telegram import (
     Attachment,
@@ -154,7 +154,7 @@ class ReceiverConflictError(Exception):
 
 
 @contextmanager
-def receiver(home: Path, channel: str, repo: Path, launch_id: str, *, claude_push: bool = False) -> Iterator[tuple[Channel, Path, Callable[[], tuple[GuardianLaunch, Channel]]]]:
+def receiver(home: Path, channel: str, repo: Path, launch_id: str, *, push_kind: str | None = None) -> Iterator[tuple[Channel, Path, Callable[[], tuple[GuardianLaunch, Channel]]]]:
     refusal = f"launch {launch_id!r} does not own channel {channel!r} in this repository"
     registration = _stop_event.guardian_registration(home, launch_id)
 
@@ -172,8 +172,8 @@ def receiver(home: Path, channel: str, repo: Path, launch_id: str, *, claude_pus
     ref = descriptor.tools.get(launch.tool)
     if not ref or not ref.receiver_pid_file or row.id != channel or not same_path(launch.repo, resolve_directory(repo)):
         raise _channel.ChannelError(refusal)
-    if claude_push:
-        if launch.tool != "claude" or row.kind != "teams":
+    if push_kind is not None:
+        if launch.tool != "claude" or row.kind != push_kind:
             raise _channel.ChannelError(refusal)
     elif not ref.listener:
         raise _channel.ChannelError(refusal)
@@ -194,7 +194,7 @@ def receiver(home: Path, channel: str, repo: Path, launch_id: str, *, claude_pus
     try:
         yield row, pid_file, recheck
     finally:
-        _receivers.release_pid_file(pid_file, os.getpid(), home, teams_launch=launch_id if row.kind == "teams" else None)
+        _receivers.release_pid_file(pid_file, os.getpid(), home, receiver=(row.kind, launch_id))
 
 
 def run(
@@ -212,8 +212,8 @@ def run(
     try:
         with receiver(root, channel, repo, launch_id) as (row, pid_file, require_owner):
             kind = row.kind
-            if kind == "teams":
-                return asyncio.run(_teams.listen(root, row, launch_id, pid_file, require_owner))
+            if kind != "telegram":
+                return asyncio.run(load_provider(kind).listen(root, row, launch_id, pid_file, require_owner))
             access_file = pid_file.parent / "access.json"
             _require_real_file(access_file, root)
             token = read_token(channel, root)

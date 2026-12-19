@@ -625,26 +625,17 @@ def teams() -> None:
 @click.option("--channel", required=True)
 @click.pass_context
 def teams_check(context: click.Context, channel: str) -> None:
-    from legion.core._settings_io import SettingsError
-    from legion.services.channels import _teams
+    from legion.services.channels._provider import load_provider
 
-    try:
-        _teams.check_credential(_home.legion_home(context.obj), channel)
-    except _teams.TeamsError as error:
-        click.echo(str(error), err=True)
-        context.exit(error.code)
-    except (SettingsError, OSError, ValueError):
-        click.echo("Teams binding could not be checked; run legion validate", err=True)
-        context.exit(_teams.CheckCode.INVALID_BINDING)
-    click.echo("Teams binding and vault: ready")
+    context.exit(load_provider("teams").check(_home.legion_home(context.obj), channel))
 
 
 @teams.command("channel", help="Internal Claude channel for verified Teams messages")
 @click.pass_context
 def teams_channel(context: click.Context) -> None:
-    from legion.mcp.teams_channel import main as serve
+    from legion.services.channels._provider import load_provider
 
-    context.exit(serve(context.meta["session_home"]))
+    context.exit(load_provider("teams").serve(context.meta["session_home"]))
 
 
 _repo_option = click.option("--repo", type=click.Path(path_type=Path), default=None, help="the repository (default: current folder)")

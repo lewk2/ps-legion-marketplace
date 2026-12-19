@@ -10,7 +10,7 @@ from pydantic import (
     ValidationError,
 )
 
-from legion.services.channels import _teams
+from legion.services.channels._provider import load_provider
 from legion.services.dispatch import DispatchError, read_dispatches, read_recent_dispatches
 from legion.services.repository._repository import (
     PROJECT_FILE,
@@ -88,6 +88,9 @@ class OutlanderStatus(BaseModel):
     legion_version: Optional[str]
 
 
+type HealthState = Literal["starting", "ready", "disconnected", "stale", "stopped"]
+
+
 class TeamsReadiness(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -95,7 +98,7 @@ class TeamsReadiness(BaseModel):
     extra: Literal["installed", "missing"]
     vault: Literal["unchecked"] = "unchecked"
     receiver_running: bool
-    socket: _teams.HealthState
+    socket: HealthState
 
 
 class ChannelStatus(BaseModel):
@@ -112,13 +115,7 @@ def _channel_status(home: Path, channel: Channel, tools: list[str], launch_id: s
     status = ChannelStatus(id=channel.id, kind=channel.kind, guardian=channel.guardian, tools=tools)
     if channel.kind != "teams":
         return status
-    binding: Literal["ready", "unavailable"] = "ready"
-    try:
-        _teams.read_binding(home, channel)
-    except _teams.TeamsError:
-        binding = "unavailable"
-    running, socket = _teams.receiver_status(home, channel.id, launch_id)
-    readiness = TeamsReadiness(binding=binding, extra="installed" if _teams.installed() else "missing", receiver_running=running, socket=socket)
+    readiness = load_provider(channel.kind).readiness(home, channel, launch_id)
     return status.model_copy(update={"teams": readiness})
 
 

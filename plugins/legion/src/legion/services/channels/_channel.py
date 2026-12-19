@@ -6,11 +6,12 @@ import shutil
 from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
+from types import ModuleType
 
 import psutil
 from filelock import FileLock
 
-from legion.core import _settings_io, _stop_event
+from legion.core import _run, _settings_io, _stop_event
 from legion.core._home import (
     channel_folder,
     guardian_profile,
@@ -31,10 +32,8 @@ from legion.core._settings_models import (
     resolve_worker,
 )
 from legion.core._validate import load_descriptors
-from legion.services.accounts._accounts import get_tool
 from legion.services.accounts._launchers import nonlocal_refusal
-from legion.services.channels import _receivers, _teams
-from legion.services.lifecycle import _targets
+from legion.services.channels._provider import ProviderError, load_provider
 from legion.services.repository._repository import RepositoryError, require_registered_guardian
 
 
@@ -87,8 +86,8 @@ def add(
 ) -> str:
     if not re.fullmatch(NAME_PATTERN, channel_id):
         raise ChannelError(f"id '{channel_id}' must match ^{NAME_PATTERN}$")
-    if kind == "teams":
-        raise ChannelError(f"Pair Teams with legion --pair {channel_id} --kind teams")
+    if vault_provider(kind):
+        raise ChannelError(f"Pair {kind.capitalize()} with legion --pair {channel_id} --kind {kind}")
     path = settings_path(home)
     if not path.is_file():
         raise _settings_io.SettingsError(_settings_io.missing_settings_message(path))
@@ -113,7 +112,7 @@ def add(
 
 def remove(home: Path, channel_id: str, *, warn: Callable[[str], None] = print) -> str:
     path = settings_path(home)
-    if not path.is_file() and not _has_teams_pairing_state(home, channel_id):
+    if not path.is_file() and _removal_provider(home, channel_id, []) is None:
         raise _settings_io.SettingsError(_settings_io.missing_settings_message(path))
 
     def current() -> tuple[PersonalisationSettings | None, list[Channel]]:
@@ -126,7 +125,8 @@ def remove(home: Path, channel_id: str, *, warn: Callable[[str], None] = print) 
     with ExitStack() as claim:
         with FileLock(lock), _settings_io.writer(home, require_existing=False):
             settings, rows = current()
-            if not rows and not _has_teams_pairing_state(home, channel_id):
+            provider = _removal_provider(home, channel_id, rows)
+            if not rows and provider is None:
                 if settings is None:
                     raise _settings_io.SettingsError(_settings_io.missing_settings_message(path))
                 return f"skip: channel remove {channel_id} (already done)"
@@ -136,16 +136,17 @@ def remove(home: Path, channel_id: str, *, warn: Callable[[str], None] = print) 
                     receipt = read_registered_guardian_launch(home, launch_id, guardian, key)
                     where = f" in {receipt.repo}" if receipt else ""
                     raise ChannelError(f"Guardian {guardian} is awake{where}; close that session first")
-            if settings is not None and rows and all(row.kind != "teams" for row in rows):
+            if provider is None:
+                assert settings is not None
                 _remove_rows(home, settings, channel_id)
                 return f"removed: channel {channel_id}"
-            reserve_teams(home, channel_id, claim)
-        warning = _teams.delete_registered_secret(home, channel_id)
+            provider.reserve(home, channel_id, claim)
+        warning = provider.delete_registered_secret(home, channel_id)
         with FileLock(lock), _settings_io.writer(home, require_existing=False):
             settings, current_rows = current()
             if current_rows != rows:
                 raise ChannelError(f"channel {channel_id} changed; run channel remove again")
-            _teams.remove_binding(home, channel_id)
+            provider.remove_binding(home, channel_id)
             if settings is not None and rows:
                 _remove_rows(home, settings, channel_id)
     if warning:
@@ -158,31 +159,34 @@ def _remove_rows(home: Path, settings: PersonalisationSettings, channel_id: str)
     _settings_io.save_locked(home, settings.model_copy(update={"channels": kept}))
 
 
-def _has_teams_pairing_state(home: Path, channel_id: str) -> bool:
+def vault_provider(kind: str) -> ModuleType | None:
+    if kind == "telegram":
+        return None
+    for descriptor in descriptors():
+        if descriptor.id == kind and descriptor.uses_vault:
+            return load_provider(kind)
+    return None
+
+
+def command_environment() -> dict[str, str]:
+    names = {name.casefold() for item in descriptors() for state in item.states.values() if state.credential == "os-vault" for name in (state.variable, *state.remove)}
+    return {name: value for name, value in _run.launch_environment().items() if name.casefold() not in names}
+
+
+def _removal_provider(home: Path, channel_id: str, rows: list[Channel]) -> ModuleType | None:
     if not re.fullmatch(NAME_PATTERN, channel_id):
-        return False
-    paths = receiver_paths(_teams.folder(home, channel_id), _descriptor("teams"))
-    return any(read_receiver(path, home, strict=True) for path in paths) or _teams.has_pairing_state(home, channel_id)
+        return None
+    for descriptor in descriptors():
+        if not descriptor.uses_vault or (rows and all(row.kind != descriptor.id for row in rows)):
+            continue
+        provider = load_provider(descriptor.id)
+        if rows or provider.has_pairing_state(home, channel_id):
+            return provider
+    return None
 
 
 def receiver_paths(folder: Path, descriptor: ChannelDescriptor) -> list[Path]:
     return [folder / name for name in descriptor.receiver_pid_files.values()]
-
-
-def reserve_teams(home: Path, channel_id: str, claim: ExitStack) -> Path:
-    # Pairing and removal hold the same reservation while the vault is outside the Guardian lock.
-    folder = _teams.folder(home, channel_id)
-    paths = receiver_paths(folder, _descriptor("teams"))
-    if not paths:
-        raise ChannelError("Teams requires a receiver PID file")
-    pid_file = paths[0]
-    if not owner_path_safe(pid_file, home):
-        raise ChannelError(link_refusal(pid_file))
-    folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if not _receivers.claim_pid_file(pid_file, paths, home):
-        raise ChannelError(f"Teams receiver for channel {channel_id} is still running; stop it first")
-    claim.callback(_receivers.release_pid_file, pid_file, os.getpid(), home)
-    return pid_file
 
 
 # The channel row this live Guardian launch owns. The receipt counts only when it matches the live registration, and
@@ -195,7 +199,7 @@ def owned_channel(home: Path, tool: str, *, launch_id: str | None = None) -> tup
     if not launch.channel:
         raise ChannelError("this launch has no channel; relaunch with --channel <id>")
     settings = _settings_io.load(home)
-    if launch.channel_kind == "teams" or tool == "channel listen":
+    if tool == "channel listen" or vault_provider(launch.channel_kind):
         registration = _stop_event.guardian_registration(home, launch.launch_id, account=launch.account)
         if registration is None or _stop_event.stop_raised(home, pid=os.getpid()) or _stop_event.stop_raised(home, pid=registration[0].pid):
             raise ChannelError("the channel launch is no longer active")
@@ -240,12 +244,13 @@ def read_receiver(pid_file: Path, home: Path, *, strict: bool = False) -> tuple[
     return receiver_identity(pid)
 
 
-# Explicit readiness checks probe the Teams vault and check Telegram's token path.
+# Explicit readiness checks probe the vault or check the token path.
 def check(home: Path, kind: str, accounts: list[str]) -> list[str]:
     settings = _settings_io.load(home)
     descriptor = _descriptor(kind)
     lines: list[str] = []
     checked: set[str] = set()
+    provider = load_provider(kind) if descriptor.uses_vault else None
     states = descriptor.states
     state = None
     for account in accounts:
@@ -256,11 +261,8 @@ def check(home: Path, kind: str, accounts: list[str]) -> list[str]:
         if ref is None:
             lines.append(f"{account:<10} not supported ({kind} supports: {', '.join(descriptor.tools)})")
             continue
-        if kind == "teams":
-            lines.append(f"{account:<10} {'Teams dependencies installed' if _teams.installed() else _teams.MISSING_EXTRA}")
-            if agent.tool == "claude" and agent.provider is None:
-                version = _targets.installed_version(_targets.account_folder(home, agent), get_tool(agent.tool))
-                lines.append(f"{account:<10} {'Legion plugin found' if version else 'Legion plugin not found; run legion setup'}")
+        if provider:
+            lines.extend(provider.check_account(home, agent))
             continue
         if ref.command and ref.command not in checked:
             checked.add(ref.command)
@@ -275,13 +277,13 @@ def check(home: Path, kind: str, accounts: list[str]) -> list[str]:
         for row in settings.channels:
             if row.kind != kind:
                 continue
-            if state.credential == "os-vault":
+            if provider:
                 try:
-                    _teams.vault_ready(home, row)
-                except _teams.TeamsError as error:
+                    provider.vault_ready(home, row)
+                except ProviderError as error:
                     lines.append(f"{row.id:<10} {error}")
                 else:
-                    lines.append(f"{row.id:<10} Teams binding and vault: ready")
+                    lines.append(f"{row.id:<10} {provider.READY}")
             elif state.token_file is not None:
                 token = token_path(channel_folder(state.folder, row.id, home), state.token_file, home)
                 lines.append(bot_folder_line(row.id, token.is_file(), state.setup))

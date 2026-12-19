@@ -19,6 +19,7 @@ import pytest
 import teams_fakes
 from click.testing import CliRunner
 from teams_fakes import (
+    _teams,
     LAUNCH,
     FakeApp,
     bind_launch,
@@ -32,7 +33,7 @@ from legion.core import (
     _stop_event,
 )
 from legion.core._launch_record import launch_path
-from legion.services.channels import _channel, _inbox, _teams
+from legion.services.channels import _channel, _inbox
 
 sdk = teams_fakes.sdk
 

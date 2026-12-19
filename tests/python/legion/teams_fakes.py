@@ -18,7 +18,10 @@ from legion.core import _home
 from legion.core._atomic_write import atomic_write_bytes
 from legion.core._launch_record import launch_path, publish_launch
 from legion.core._settings_models import Channel, PersonalisationSettings
-from legion.services.channels import _teams
+from legion.services.channels._provider import load_provider
+
+provider = load_provider("teams")
+_teams = provider.transport
 
 
 LAUNCH = "a" * 32

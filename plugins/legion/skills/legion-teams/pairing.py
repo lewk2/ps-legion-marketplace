@@ -17,7 +17,7 @@ from filelock import FileLock, Timeout
 
 from legion.core import _home
 from legion.core._settings_models import NAME_PATTERN, Channel
-from legion.services.channels import _teams
+from . import transport as _teams
 
 _CONNECT_TIMEOUT = 30
 _CODE_TIMEOUT = 120
@@ -153,7 +153,7 @@ def pair(
     channel_id: str,
     existing: Channel | None,
     verify: Callable[[], None],
-    publish: Callable[[_teams.TeamsBinding], None],
+    publish: Callable[[str], None],
 ) -> int:
     if not _teams.installed():
         raise _teams.TeamsError(_teams.MISSING_EXTRA)
@@ -195,6 +195,6 @@ def pair(
         if previous is not None and previous != binding:
             _teams.write_binding(home, channel_id, binding)
     del secret
-    publish(binding)
+    publish(binding.key)
     click.echo(f"skip: Teams channel {channel_id} (already done)" if already_saved else f"paired: Teams channel {channel_id}")
     return 0

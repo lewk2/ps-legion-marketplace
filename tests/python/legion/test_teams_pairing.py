@@ -17,6 +17,8 @@ from test_pairing import (
 )
 from test_teams import windows_vault
 from teams_fakes import (
+    _teams,
+    provider,
     FakeApp,
     activity,
     patch_probe,
@@ -34,8 +36,6 @@ from legion.core._settings_models import Agent, Channel, PersonalisationSettings
 from legion.services.channels import (
     _listener,
     _queue,
-    _teams,
-    _teams_pairing,
 )
 from legion.services.repository import _repository
 
@@ -296,7 +296,7 @@ def test_only_a_matching_personal_chat_can_bind_and_the_code_is_single_use(pairi
 def test_pairing_cancellation_and_expiry_leave_no_binding(pairing: Pairing, abort: str) -> None:
     async def serve(app: FakeApp) -> None:
         clock = [0.0]
-        pairing.monkeypatch.setattr(_teams_pairing, "monotonic", lambda: clock[0])
+        pairing.monkeypatch.setattr(provider.pairing, "monotonic", lambda: clock[0])
         pairing.pairing_ready(app)
         clock[0] = 121
         await pairing.message(app)

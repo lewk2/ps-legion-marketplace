@@ -31,6 +31,7 @@ from legion.core._settings_models import (
 from legion.core._skill_limits import load_limits, tool_label
 from legion.core._text import decode_text
 
+CHANNEL_PROVIDER = "provider.py"
 FRAME = "$: {}; run legion setup to update your settings"
 OLD_CHANNEL_ROWS = "Replace accounts in each channel row with its guardian in personalisation.json, then run legion validate."
 
@@ -66,8 +67,8 @@ def read_channel(path: Path) -> ChannelDescriptor:
         ref = ChannelTool.model_validate_json(read_channel_tool(file))
         if ref.pairing and (channel.pairing_tool or not (ref.state or channel.state)):
             raise ValueError("pairing requires one tool with channel state")
-        if ref.listener and channel.id not in ("telegram", "teams"):
-            raise ValueError("listener is only supported for Telegram and Teams")
+        if ref.listener and channel.id != "telegram" and not path.with_name(CHANNEL_PROVIDER).is_file():
+            raise ValueError("a listener requires a packaged channel provider")
         if ref.listener and not ref.receiver_pid_file:
             raise ValueError("a listener requires a receiver PID file")
         channel.tools[file.stem] = ref

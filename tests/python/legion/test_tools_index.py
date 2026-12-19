@@ -40,6 +40,9 @@ def plugin(tmp_path: Path) -> Path:
         shutil.copyfile(descriptor.parent / "SKILL.md", skill / "SKILL.md")
         if descriptor.name == "channel.json":
             shutil.copytree(descriptor.parent / "references/tools", skill / "references/tools")
+            provider = descriptor.with_name("provider.py")
+            if provider.is_file():
+                shutil.copyfile(provider, skill / provider.name)
         if (descriptor.parent / "hooks").is_dir():
             shutil.copytree(descriptor.parent / "hooks", skill / "hooks")
     shutil.copytree(PLUGIN / "schemas", root / "schemas")

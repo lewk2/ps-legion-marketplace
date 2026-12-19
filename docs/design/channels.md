@@ -246,11 +246,12 @@ references against packaged tools.
 
 ## Adding a kind or a CLI
 
-- **A channel kind:** add the skill with `channel.json` and one reference
-  per supported CLI, and a provider in Legion with five parts: listen
-  (poll and write queue records with saved files), send, react (reporting
-  the kind's own rejection), the command menu, and its size limits. Test it with the
-  fixture channel. The tools and the queue stay the same.
+- **A channel kind:** add `channel.json`, one reference per supported CLI
+  and `provider.py` to the packaged skill. Legion checks the kind against
+  the descriptor before loading the provider. The provider listens, sends,
+  reacts, supplies a command menu when supported and enforces its own size
+  limits. Telegram stays built in. Test it with the fixture channel. The
+  tools and the queue stay the same.
 - **A CLI:** add one `references/tools/<cli>.md` to each channel skill it
   supports. It says whether the CLI receives by its own push (with
   `attach`) or reads the queue, and the CLI skill's `tool.json` says how a

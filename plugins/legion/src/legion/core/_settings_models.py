@@ -403,6 +403,10 @@ class ChannelDescriptor(SettingsModel):
         return self._tools
 
     @property
+    def uses_vault(self) -> bool:
+        return self.state is not None and self.state.credential == "os-vault"
+
+    @property
     def pairing_tool(self) -> str | None:
         return next((name for name, ref in self.tools.items() if ref.pairing), None)
 

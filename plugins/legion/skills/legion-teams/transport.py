@@ -28,7 +28,6 @@ from pydantic import StringConstraints
 
 from legion.core import (
     _home,
-    _run,
     _settings_io,
 )
 from legion.core._atomic_write import atomic_write_bytes
@@ -39,6 +38,8 @@ from legion.core._settings_models import (
     SettingsModel,
 )
 from legion.services.channels import _channel, _queue, _receivers
+from legion.services.channels._provider import ProviderError
+from legion.services.status import HealthState
 
 VAULT_CHECK_TIMEOUT = 10
 MISSING_EXTRA = "Teams dependencies are missing; run legion setup --teams"
@@ -51,7 +52,6 @@ _LAUNCH_REFUSAL = "Teams authorization failed for the active launch"
 
 type OnText = Callable[[str], Awaitable[None]]
 type OnClaim = Callable[[Callable[[], None]], Awaitable[None]]
-type HealthState = Literal["starting", "ready", "disconnected", "stale", "stopped"]
 
 
 # Only fixed messages and status codes cross the probe boundary.
@@ -73,7 +73,7 @@ _VAULT_ERRORS = {
 }
 
 
-class TeamsError(ValueError):
+class TeamsError(ProviderError):
     def __init__(self, message: str, code: CheckCode = CheckCode.INVALID_BINDING) -> None:
         super().__init__(message)
         self.code = code
@@ -298,12 +298,6 @@ def check_credential(home: Path, channel_id: str) -> None:
     read_secret(home, channel_id)
 
 
-def command_environment() -> dict[str, str]:
-    descriptors = _channel.descriptors()
-    names = {name.casefold() for item in descriptors if item.id == "teams" for state in item.states.values() for name in (state.variable, *state.remove)}
-    return {name: value for name, value in _run.launch_environment().items() if name.casefold() not in names}
-
-
 def vault_ready(home: Path, channel: Channel) -> None:
     if not installed():
         raise TeamsError(MISSING_EXTRA, CheckCode.MISSING_EXTRA)
@@ -311,7 +305,7 @@ def vault_ready(home: Path, channel: Channel) -> None:
     try:
         result = subprocess.run(
             [sys.executable, "-m", "legion.cli", "--home", str(home), "teams", "check", "--channel", channel.id],
-            env=command_environment(),
+            env=_channel.command_environment(),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
