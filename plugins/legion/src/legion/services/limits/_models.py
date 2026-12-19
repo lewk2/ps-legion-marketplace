@@ -22,12 +22,21 @@ def _utc(value: datetime) -> datetime:
 ResetTime = Annotated[AwareDatetime, AfterValidator(_utc)]
 CheckFailure = Literal[
     "check timed out",
-    "check failed",
+    "check rejected by the tool",
+    "check stopped",
+    "could not send the probe request",
+    "could not run the probe",
+    "could not prepare the probe",
+    "account changed during the check",
+    "unreadable reply",
+    "tool missing",
+    "not signed in",
     "check unauthorized",
     "check access denied",
     "check offline",
     "check throttled",
     "account identity unavailable",
+    "sign-in verification failed",
     "account login expired",
     "no limit readout",
     "container check unavailable",
@@ -45,6 +54,10 @@ class LimitRow(BaseModel):
     limit_id: str | None = None
     window_role: Literal["primary", "secondary"] | None = None
     window_minutes: int | None = None
+    unit: str | None = None
+    used_amount: str | None = None
+    limit_amount: str | None = None
+    left_amount: str | None = None
 
     @computed_field
     @property
@@ -64,11 +77,15 @@ class LimitRow(BaseModel):
 class LimitSnapshot(BaseModel):
     model_config = ConfigDict(frozen=True)
 
-    state: Literal["current", "unknown"]
+    state: Literal["current", "unlimited", "unknown"]
     observed_at: FiniteFloat | None = None
     rows: list[LimitRow]
     reset_at: ResetTime | None = None
     reason: CheckFailure | None = None
+
+    @property
+    def display_reason(self) -> str | None:
+        return self.rows[0].status if self.reason == "sign-in verification failed" and self.rows else self.reason
 
 
 def reset_label(reset_at: datetime) -> str:

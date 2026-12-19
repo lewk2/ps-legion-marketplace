@@ -1,5 +1,6 @@
 import json
 import sys
+import tempfile
 from pathlib import Path
 from subprocess import CompletedProcess
 from types import SimpleNamespace
@@ -12,9 +13,10 @@ from test_lifecycle import lifecycle as lifecycle_fixture
 
 from legion.core import _settings_io
 from legion.core._run import RunResult
-from legion.core._settings_models import Agent, PersonalisationSettings
+from legion.core._settings_models import Agent, PersonalisationSettings, resolve_worker
 from legion.services.dispatch import _contained
 from legion.services.dispatch._security import SecurityError
+from legion.services.limits._pool import enroll_identity, pinned_identity_matches
 from legion.services.workers import _container
 
 if sys.platform == "win32":
@@ -51,7 +53,11 @@ def test_prepares_codex_file_store(tmp_path: Path, initial: bytes | None) -> Non
         config.parent.mkdir(parents=True)
         config.write_bytes(initial)
     _container.prepare_container_profile(tmp_path, agent)
-    assert config.read_bytes() == (initial or b'cli_auth_credentials_store = "file"\n')
+    expected = initial or b'cli_auth_credentials_store = "file"\n'
+    assert config.read_bytes() == expected
+    written = config.stat().st_mtime_ns
+    _container.prepare_container_profile(tmp_path, agent)
+    assert (config.read_bytes(), config.stat().st_mtime_ns) == (expected, written)
 
 
 def test_signin_leaves_nonempty_config_for_owner(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -70,6 +76,23 @@ def test_signin_leaves_nonempty_config_for_owner(tmp_path: Path, capsys: pytest.
     assert config.read_bytes() == contents
 
 
+def test_unreadable_codex_config_names_required_format(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    agent = account(tmp_path)
+    config = Path(agent.config_dir) / "config.toml"
+    config.parent.mkdir(parents=True)
+    config.touch()
+    read_bytes = Path.read_bytes
+
+    def read(path: Path) -> bytes:
+        if path == config:
+            raise PermissionError
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", read)
+    with pytest.raises(SecurityError, match=r"Use a readable, writable Codex config\.toml with valid UTF-8 TOML"):
+        _container.prepare_container_profile(tmp_path, agent)
+
+
 def test_signin_with_a_missing_named_profile_keeps_the_environment_in_the_retry(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     agent = account(tmp_path).model_copy(update={"worker": "container:analysis"})
     bind(tmp_path, agent)
@@ -79,6 +102,39 @@ def test_signin_with_a_missing_named_profile_keeps_the_environment_in_the_retry(
     error = capsys.readouterr().err
     assert f"legion account add codex {agent.id} --container analysis" in error
     assert f"account signin {agent.id}" in error
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("accepted", [True, False])
+def test_copilot_signin_enrolls_only_when_a_fresh_container_recalls_the_login(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], accepted: bool) -> None:
+    docker = Containers(tmp_path / "docker")
+    docker.on_path(monkeypatch)
+    agent = account(tmp_path, "copilot")
+    bind(tmp_path, agent)
+    Path(agent.config_dir).mkdir(parents=True)
+    binding = resolve_worker(_settings_io.load(tmp_path), agent.worker)
+    if not accepted:
+        assert enroll_identity(tmp_path, agent, binding, ("github.com", "sample-user"))
+    monkeypatch.setattr(sys.stdin, "isatty", lambda: True)
+    for name in ("GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN"):
+        monkeypatch.setenv(name, "fixture")
+    login = {"isAuthenticated": True, "authType": "oauth", "login": "sample-user"} if accepted else {"isAuthenticated": False}
+    (docker.state / "probe.json").write_text(json.dumps({"auth.getStatus": {"result": login}}), encoding="utf-8")
+
+    assert _container.container_signin(tmp_path, agent.id) == (0 if accepted else 1)
+    output = capsys.readouterr()
+    signin, probe = [call for call in docker.calls() if "--tty" in call or "probe" in call]
+    assert signin[-3:] == ["/usr/local/bin/copilot", "login", "--device-code"]
+    assert "--tty" not in probe
+    assert probe[3] == "run"
+    for command in (signin, probe):
+        assert command.count("--mount") == 1
+        assert "COPILOT_HOME=/member/account" in command
+        assert "GH_CONFIG_DIR=/opt/legion/gh-none" in command
+        assert not any(word.startswith(("GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN")) for word in command)
+    assert pinned_identity_matches(tmp_path, agent, binding, ("github.com", "sample-user")) is (True if accepted else None)
+    if not accepted:
+        assert "signed out of Copilot" in output.err
 
 
 @pytest.mark.parametrize("contents", ['cli_auth_credentials_store = "keyring"\n', "credential_setting_must_not_be_printed = \n"])
@@ -102,6 +158,17 @@ def test_refuses_checking_out_an_account_in_the_current_repository(tmp_path: Pat
     with pytest.raises(SecurityError, match="overlaps the repository"):
         _container.prepare_container_profile(tmp_path, agent)
     assert not Path(agent.config_dir).exists()
+
+
+def test_allows_an_account_folder_under_a_home_that_only_holds_legion_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Outside the checkout: the test folders live inside a Git repository.
+    with tempfile.TemporaryDirectory() as name:
+        home = Path(name).resolve()
+        (home / ".legion" / "state").mkdir(parents=True)
+        monkeypatch.chdir(home)
+        agent = account(home)
+        assert _container.container_profile_folder(home, agent) == Path(agent.config_dir).resolve()
+        monkeypatch.chdir(home.anchor)
 
 
 @pytest.mark.parametrize("tool", ["codex", "claude"])
@@ -279,7 +346,7 @@ def test_refuses_links_before_preparing_or_mounting(tmp_path: Path, monkeypatch:
             raise
         _winapi.CreateJunction(str(source), str(folder / target))
     if target == "config.toml":
-        with pytest.raises(SecurityError, match=r"linked Codex config\.toml"):
+        with pytest.raises(SecurityError, match=r"config\.toml is linked\. Replace the link with a regular file\."):
             _container.prepare_container_profile(tmp_path, agent)
 
     def no_docker(_name: str) -> Path:
@@ -368,3 +435,17 @@ def test_update_with_a_container_account_makes_no_docker_calls(lifecycle: Lifecy
     result = lifecycle.invoke("update", "--source", str(lifecycle.source), "--yes")
     assert result.output.splitlines()[-1] == "Legion updated."
     assert not docker.calls()
+
+
+def test_refuses_an_account_folder_in_a_checkout_below_legion_state(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # The nearest marker above the working folder is Legion state; the Git checkout is further up.
+    repo = tmp_path / "repo"
+    (repo / ".git").mkdir(parents=True)
+    below = repo / "work"
+    (below / ".legion" / "state").mkdir(parents=True)
+    inner = below / "src"
+    inner.mkdir()
+    monkeypatch.chdir(inner)
+    agent = account(tmp_path, folder=repo / "profile")
+    with pytest.raises(SecurityError, match="overlaps the repository"):
+        _container.prepare_container_profile(tmp_path, agent)

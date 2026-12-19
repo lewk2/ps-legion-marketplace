@@ -1,6 +1,6 @@
 # Legion report
 
-Write this report to the `{REPORT_FILE}` named by the overseer's task prompt, even when stopping for a question. Keep a heading even when its answer is "None". Give evidence, not only a PASS label.
+Write this report to the report destination in the staged brief, even when stopping for a question. Start every published report and supported final-answer fallback with `## Summary` followed by one or two factual lines. Keep a heading even when its answer is "None". Give evidence, not only a PASS label.
 
 ```markdown
 ## Summary
@@ -16,6 +16,10 @@ Write this report to the `{REPORT_FILE}` named by the overseer's task prompt, ev
 | Command | Result |
 | --- | --- |
 | `<exact command>` | PASS/FAIL and decisive output |
+
+## Change size
+
+- Lines added and removed, split into code, tests and docs.
 
 ## Commits
 

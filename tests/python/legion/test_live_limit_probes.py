@@ -5,14 +5,21 @@ import os
 import subprocess
 import sys
 import time
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any, NoReturn
 
 import pytest
+from launcher_fakes import LIMITS_FAKE_CLI, write_executable
 
+from legion.core._process import process_started_at
+from legion.core._run import _native_command
+from legion.core._settings_models import Agent
 from legion.core._skill_limits import load_limits
 from legion.services.accounts._account_command import AccountCommand
+from legion.services.accounts._accounts import get_tool
+from legion.services.limits import check_account
 from legion.services.limits.limit_probes import (
     Measurement,
     ProbeError,
@@ -20,21 +27,23 @@ from legion.services.limits.limit_probes import (
     probe,
     probe_stdio,
 )
+from legion.services.limits.limit_probes import _stdio
+from waiting import eventually
 
 
 def claude_account(folder: Path, token: str, **fields: object) -> AccountCommand:
     folder.mkdir()
     (folder / ".credentials.json").write_text(json.dumps({"claudeAiOauth": {"accessToken": token, **fields}}), encoding="utf-8")
-    return AccountCommand(folder / "unused", [], {"CLAUDE_CONFIG_DIR": str(folder)})
+    return AccountCommand(folder / "unused", [], {"CLAUDE_CONFIG_DIR": str(folder)}, get_tool("claude"))
 
 
 def claude_read(command: AccountCommand) -> Measurement:
     reader = load_limits("claude")
-    return reader.measurement(reader.read_usage(command.set_env["CLAUDE_CONFIG_DIR"], time.monotonic() + 5))
+    return reader.measurement(reader.read_usage(command.set_env["CLAUDE_CONFIG_DIR"], time.monotonic() + 5, command.words(reader.RENEWAL_ARGUMENTS)))
 
 
-def test_claude_stdio_reports_missing_login(tmp_path: Path) -> None:
-    command = AccountCommand(tmp_path / "unused", [], {"CLAUDE_CONFIG_DIR": ""})
+def test_claude_stdio_reports_an_unconfigured_account(tmp_path: Path) -> None:
+    command = AccountCommand(tmp_path / "unused", [], {"CLAUDE_CONFIG_DIR": ""}, get_tool("claude"))
     with pytest.raises(ProbeError, match=r"^account identity unavailable$"):
         probe("claude", command, tmp_path, time.monotonic() + 5)
 
@@ -46,6 +55,95 @@ def test_in_time_reading_survives_process_cleanup(tmp_path: Path, cleanup: str) 
     script = f"import sys, time\nprint({reply!r}, flush=True)\n{cleanup}"
     result = probe_stdio("claude", [sys.executable, "-I", "-c", script], os.environ, tmp_path, time.monotonic() + 2, wait_for_exit=True, unreachable_exit_code=255)
     assert result.rows[0].left == "88%"
+
+
+@pytest.fixture
+def copilot_stdio(tmp_path: Path) -> tuple[list[str], dict[str, str]]:
+    reader = load_limits("copilot")
+    words = [sys.executable, "-E", str(LIMITS_FAKE_CLI), *reader.ARGUMENTS]
+    environment = {key: os.environ[key] for key in ("SYSTEMROOT", "WINDIR") if key in os.environ}
+    environment.update(
+        COPILOT_HOME=str(tmp_path / "profile"),
+        LEGION_FAKE_NAME="copilot",
+        LEGION_FAKE_LOG=str(tmp_path),
+        LEGION_FAKE_METADATA=str(tmp_path / "reply.json"),
+    )
+    return words, environment
+
+
+class LoginPipe:
+    framed = True
+
+    def __init__(self, reply: dict[str, object]) -> None:
+        self.requests: list[dict[str, object]] = []
+        self.replies = iter([{"jsonrpc": "2.0", "id": 1, **reply}])
+
+    def send(self, request: dict[str, object]) -> None:
+        self.requests.append(request)
+
+    def receive(self) -> dict[str, object]:
+        return next(self.replies)
+
+
+@pytest.mark.parametrize(
+    ("reply", "identity", "error"),
+    [
+        ({"result": {"isAuthenticated": True, "authType": "oauth", "login": " Sample-User ", "host": "https://GitHub.com/"}}, ("github.com", "sample-user"), None),
+        ({"result": {"isAuthenticated": False}}, None, None),
+        ({"result": {"isAuthenticated": True, "authType": "gh-cli", "login": "sample-user"}}, None, "account identity unavailable"),
+        ({"result": {}}, None, "account identity unavailable"),
+        ({"error": {"code": -32603, "message": "private diagnostics"}}, None, "check rejected by the tool"),
+    ],
+)
+def test_copilot_login_interprets_auth_status(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, reply: dict[str, object], identity: tuple[str, str] | None, error: str | None) -> None:
+    pipe = LoginPipe(reply)
+    monkeypatch.setattr(_stdio, "open_stdio", lambda *_args, **_kwargs: nullcontext(pipe))
+    check = load_limits("copilot").check_login_stdio
+    deadline = time.monotonic() + 5
+    if error is None:
+        assert check([], {}, tmp_path, deadline) == identity
+    else:
+        with pytest.raises(ProbeError, match=f"^{error}$"):
+            check([], {}, tmp_path, deadline)
+    assert pipe.requests == [{"jsonrpc": "2.0", "id": 1, "method": "auth.getStatus", "params": {}}]
+
+
+@pytest.mark.integration
+def test_copilot_login_checks_only_auth_status(tmp_path: Path, copilot_stdio: tuple[list[str], dict[str, str]]) -> None:
+    reply = {"result": {"isAuthenticated": True, "authType": "oauth", "login": "sample-user"}}
+    (tmp_path / "reply.json").write_text(json.dumps({"auth.getStatus": reply}), encoding="utf-8")
+    words, environment = copilot_stdio
+    assert load_limits("copilot").check_login_stdio(words, environment, tmp_path, time.monotonic() + 5) == ("github.com", "sample-user")
+    [request] = (tmp_path / "copilot.requests.jsonl").read_text(encoding="utf-8").splitlines()
+    assert json.loads(request)["method"] == "auth.getStatus"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("end", ["timeout", "stop", "cancel"])
+def test_copilot_login_ends_its_process_tree(tmp_path: Path, copilot_stdio: tuple[list[str], dict[str, str]], end: str) -> None:
+    (tmp_path / "reply.json").write_text('{"auth.getStatus":"hang"}', encoding="utf-8")
+    pid_file = tmp_path / "grandchild.pid"
+
+    def stopped() -> bool:
+        ready = pid_file.with_suffix(".ready").exists()
+        if ready and end == "cancel":
+            raise KeyboardInterrupt
+        return ready and end == "stop"
+
+    words, environment = copilot_stdio
+    check = load_limits("copilot").check_login_stdio
+    deadline = time.monotonic() + (3 if end == "timeout" else 15)
+    if end == "cancel":
+        with pytest.raises(KeyboardInterrupt):
+            check(words, environment, tmp_path, deadline, stop_requested=stopped)
+    else:
+        reason = "check timed out" if end == "timeout" else "check stopped"
+        with pytest.raises(ProbeError, match=f"^{reason}$"):
+            check(words, environment, tmp_path, deadline, stop_requested=stopped)
+    [line] = (tmp_path / "copilot.jsonl").read_text(encoding="utf-8").splitlines()
+    assert pid_file.with_suffix(".ready").is_file()
+    for pid in (json.loads(line)["pid"], int(pid_file.read_text(encoding="utf-8"))):
+        eventually(lambda pid=pid: process_started_at(pid) is None, f"fake Copilot process {pid} to exit", timeout=5)
 
 
 class Response:
@@ -139,11 +237,12 @@ def test_claude_reads_each_selected_login_and_each_response(tmp_path: Path, endp
         ("five_hour", None, "11%", reset),
         ("seven_day_sonnet", None, "100%", reset),
         ("session", "model/claude-sonnet", "100%", reset),
+        ("paid", None, "unknown", None),
     ]
     assert initial.blocks == {"sonnet": reset, "claude-sonnet": reset}
     assert claude_read(first).rows[0].used == "22%"
     assert claude_read(second).rows[0].used == "33%"
-    assert requests == [("/api/oauth/usage?skip_spend=1", f"Bearer {token}") for token in ("fixture-a", "fixture-a", "fixture-b")]
+    assert requests == [("/api/oauth/usage", f"Bearer {token}") for token in ("fixture-a", "fixture-a", "fixture-b")]
     assert capsys.readouterr() == ("", "")
     assert sorted(path.relative_to(tmp_path).as_posix() for path in tmp_path.rglob("*")) == ["a", "a/.credentials.json", "b", "b/.credentials.json"]
 
@@ -155,6 +254,104 @@ def test_claude_exhausted_account_limit_row_blocks_every_model(tmp_path: Path, e
     responses.append(Response(200, {"limits": [{"kind": "session", "group": "account", "percent": 100, "resets_at": reset.isoformat()}]}))
 
     assert claude_read(account).blocks == {None: reset}
+
+
+@pytest.mark.parametrize(
+    ("extra", "spend", "reported_percent", "left", "status", "amounts"),
+    [
+        ({"is_enabled": False}, None, None, "-", "paid usage off", (None, None, None)),
+        ({"is_enabled": True}, None, None, "unknown", "paid usage unknown", (None, None, None)),
+        (None, "broken", None, "unknown", "paid usage unknown", (None, None, None)),
+        (None, None, None, "unknown", "paid usage unknown", (None, None, None)),
+        (
+            {"is_enabled": True},
+            {"used": (1875, "USD", 2), "limit": (7500, "USD", 2)},
+            26,
+            "75%",
+            "-",
+            ("USD", "18.75", "75"),
+        ),
+        (
+            {"is_enabled": True, "spend_limit_reached": True},
+            {"used": (7500, "USD", 2), "limit": (7500, "USD", 2)},
+            100,
+            "0%",
+            "spend limit reached",
+            ("USD", "75", "75"),
+        ),
+        (
+            {"is_enabled": True, "spend_limit_reached": True},
+            {"used": (1875, "USD", 2)},
+            None,
+            "unknown",
+            "spend limit reached",
+            ("USD", "18.75", None),
+        ),
+        (None, {"used": (1875, "USD", 2), "limit": (7500, "EUR", 2)}, 25, "unknown", "limit unknown", ("USD", "18.75", None)),
+        (None, {"used": (-1, "USD", 2), "limit": (7500, "USD", 2)}, 25, "unknown", "paid usage unknown", ("USD", None, "75")),
+        (None, {"used": (1, "USD", 9), "limit": (10, "USD", 9)}, 10, "90%", "-", ("USD", "0.000000001", "0.00000001")),
+    ],
+)
+def test_claude_paid_spend_preserves_the_window_and_block(
+    tmp_path: Path,
+    endpoint: tuple[list[Response | OSError], list[tuple[str, str]]],
+    extra: object,
+    spend: object,
+    reported_percent: int | None,
+    left: str,
+    status: str,
+    amounts: tuple[str | None, str | None, str | None],
+) -> None:
+    responses, requests = endpoint
+    account = claude_account(tmp_path / "a", "fixture-a")
+    reset = datetime.now(UTC) + timedelta(hours=1)
+    if isinstance(spend, dict):
+        spend = {"enabled": True, "percent": reported_percent} | {name: {"amount_minor": amount, "currency": currency, "exponent": exponent} for name, (amount, currency, exponent) in spend.items()}
+    responses.append(Response(200, {"five_hour": {"utilization": 100, "resets_at": reset.isoformat()}, "extra_usage": extra, "spend": spend}))
+
+    reading = claude_read(account)
+    assert reading.blocks == {None: reset}
+    window, paid = reading.rows
+    assert (window.window, window.left) == ("five_hour", "0%")
+    assert (paid.window, paid.left, paid.status) == ("paid", left, status)
+    assert (paid.unit, paid.used_amount, paid.limit_amount) == amounts
+    assert requests == [("/api/oauth/usage", "Bearer fixture-a")]
+
+
+@pytest.mark.parametrize("reported", [{}, {"percent": 26.01}, {"percent": 101}, {"percent": -0.1}, {"percent": "25"}])
+def test_claude_requires_a_corroborated_paid_percent(
+    tmp_path: Path,
+    endpoint: tuple[list[Response | OSError], list[tuple[str, str]]],
+    reported: dict[str, object],
+) -> None:
+    responses, _ = endpoint
+    account = claude_account(tmp_path / "a", "fixture-a")
+    spend = {
+        "enabled": True,
+        "used": {"amount_minor": 1875, "currency": "USD", "exponent": 2},
+        "limit": {"amount_minor": 7500, "currency": "USD", "exponent": 2},
+        **reported,
+    }
+    responses.append(Response(200, {"five_hour": {"utilization": 10}, "spend": spend}))
+
+    window, paid = claude_read(account).rows
+    assert window.left == "90%"
+    assert (paid.left, paid.status, paid.unit, paid.used_amount) == ("unknown", "paid usage unknown", "USD", "18.75")
+
+
+def test_claude_paid_usage_cannot_make_unknown_windows_current(
+    tmp_path: Path,
+    endpoint: tuple[list[Response | OSError], list[tuple[str, str]]],
+) -> None:
+    responses, _ = endpoint
+    account = claude_account(tmp_path / "a", "fixture-a")
+    responses.append(Response(200, {"five_hour": {"utilization": 101}, "spend": {"enabled": False}}))
+    agent = Agent.model_validate({"id": "claude-a", "tool": "claude", "configDir": str(account.set_env["CLAUDE_CONFIG_DIR"])})
+
+    report = check_account(tmp_path, agent, guest_probe=lambda _deadline: claude_read(account))
+    window, paid = report.rows
+    assert (window.left, paid.window, paid.left) == ("unknown", "paid", "-")
+    assert report.state == "unknown"
 
 
 def test_claude_omits_empty_windows_and_merges_account_aliases(tmp_path: Path, endpoint: tuple[list[Response | OSError], list[tuple[str, str]]]) -> None:
@@ -187,6 +384,7 @@ def test_claude_omits_empty_windows_and_merges_account_aliases(tmp_path: Path, e
     assert [(row.window, row.used, row.reset_at) for row in claude_read(account).rows] == [
         ("five_hour", "11%", session_reset),
         ("seven_day", "22%", weekly_reset),
+        ("paid", "unknown", None),
     ]
 
 
@@ -218,6 +416,7 @@ def test_claude_keeps_named_windows_with_different_scopes_and_unreadable_values(
         ("weekly", "weekly/oauth-apps", "35%", None),
         ("extended_weekly", "workspace", "unknown", reset),
         ("daily_tools", None, "42%", None),
+        ("paid", None, "unknown", None),
     ]
 
 
@@ -227,7 +426,7 @@ def test_claude_keeps_named_windows_with_different_scopes_and_unreadable_values(
         (Response(401, "private diagnostic"), "check unauthorized"),
         (Response(403, "private diagnostic"), "check access denied"),
         (Response(429, "private diagnostic", **{"Retry-After": "30"}), "check throttled"),
-        (Response(302, Location="https://example.invalid"), "check failed"),
+        (Response(302, Location="https://example.invalid"), "check rejected by the tool"),
         (OSError("private diagnostic"), "check offline"),
     ],
 )
@@ -256,9 +455,56 @@ def test_claude_checks_the_selected_credential_before_connecting(tmp_path: Path,
         pytest.fail("the probe should reject the credential locally")
 
     monkeypatch.setattr(http.client, "HTTPSConnection", unexpected_request)
+    monkeypatch.setattr(subprocess, "run", lambda words, **_kwargs: subprocess.CompletedProcess(words, 1))
     account = claude_account(tmp_path / "a", "fixture-a", **fields)
     with pytest.raises(ProbeError, match=f"^{reason}$"):
         claude_read(account)
+
+
+@pytest.mark.parametrize(("stage", "calls"), [("spent", ["keychain"]), ("renewal", ["keychain", "claude"]), ("reread", ["keychain", "claude", "keychain"])])
+def test_claude_renewal_timeout_reports_check_timed_out(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, stage: str, calls: list[str]) -> None:
+    command = [str(tmp_path / "fake-claude"), "-p", "/usage"]
+    seen: list[str] = []
+
+    def run(words: list[str], *, timeout: float, **_kwargs: object) -> subprocess.CompletedProcess[bytes]:
+        assert 0 <= timeout < 0.1
+        if words == command:
+            seen.append("claude")
+            if stage == "renewal":
+                raise subprocess.TimeoutExpired(words, timeout)
+            return subprocess.CompletedProcess(words, 0)
+        assert words[0] == "/usr/bin/security"
+        if seen:
+            seen.append("keychain")
+            raise subprocess.TimeoutExpired(words, timeout)
+        seen.append("keychain")
+        return subprocess.CompletedProcess(words, 0, b'{"claudeAiOauth":{"accessToken":"stale-fixture","expiresAt":1}}')
+
+    reader = load_limits("claude")
+    with monkeypatch.context() as setup:
+        setup.setattr(sys, "platform", "darwin")
+        setup.setattr(time, "monotonic", lambda: 10.0)
+        setup.setattr(subprocess, "run", run)
+        setup.setattr(http.client, "HTTPSConnection", lambda *_args, **_kwargs: pytest.fail("unexpected usage request"))
+        deadline = 10.0 if stage == "spent" else 10.05
+        assert reader.read_usage(str(tmp_path), deadline, command) == {"error": "check timed out"}
+    assert seen == calls
+
+
+@pytest.mark.integration
+def test_claude_rereads_the_renewed_login_before_the_usage_request(tmp_path: Path, endpoint: tuple[list[Response | OSError], list[tuple[str, str]]], monkeypatch: pytest.MonkeyPatch) -> None:
+    responses, requests = endpoint
+    responses.append(Response(200, {"five_hour": {"utilization": 27}}))
+    account = claude_account(tmp_path / "a", "stale-fixture", expiresAt=1)
+    program = write_executable(tmp_path, "claude-renew", {"LEGION_FAKE_RENEW": "1", "LEGION_FAKE_LOG": str(tmp_path)})
+    config = account.set_env["CLAUDE_CONFIG_DIR"]
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", config)
+    reader = load_limits("claude")
+    command = _native_command(str(program), ["-p", "/usage", "--output-format", "json", "--no-session-persistence", "--strict-mcp-config"])
+    reading = reader.measurement(reader.read_usage(config, time.monotonic() + 5, command))
+    assert reading.rows[0].left == "73%"
+    assert requests == [("/api/oauth/usage", "Bearer renewed-fixture")]
+    assert len((tmp_path / "claude.jsonl").read_text(encoding="utf-8").splitlines()) == 1
 
 
 def test_claude_uses_the_selected_keychain_service(tmp_path: Path, endpoint: tuple[list[Response | OSError], list[tuple[str, str]]], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -280,7 +526,7 @@ def test_claude_uses_the_selected_keychain_service(tmp_path: Path, endpoint: tup
         setup.setattr(subprocess, "Popen", lambda *_args, **_kwargs: pytest.fail("unexpected process launch"))
         setup.setattr(subprocess, "run", security)
         assert claude_read(command).rows[0].used == "22%"
-    assert requests == [("/api/oauth/usage?skip_spend=1", "Bearer keychain-fixture")]
+    assert requests == [("/api/oauth/usage", "Bearer keychain-fixture")]
 
 
 @pytest.mark.parametrize("headers", [{}, {"Retry-After": "0"}])

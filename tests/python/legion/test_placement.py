@@ -6,7 +6,8 @@ from contextlib import closing
 from pathlib import Path
 
 import pytest
-from dispatch_fakes import reserve
+from dispatch_fakes import JOURNAL_INTENT, reserve
+from launch_fakes import authorize
 from settings_fakes import settings_for
 
 from legion.core import _home
@@ -21,13 +22,17 @@ from legion.services.dispatch import (
 )
 
 
-def test_folder_selection_accepts_a_container_that_has_not_signed_in(tmp_path: Path) -> None:
+@pytest.mark.parametrize("tool", ["claude", "copilot"])
+def test_folder_selection_accepts_a_container_that_has_not_signed_in(tmp_path: Path, tool: str) -> None:
     folder = tmp_path / "profile"
     folder.mkdir()
-    agent = Agent.model_validate({"id": "claude-box", "tool": "claude", "worker": "container", "configDir": str(folder)})
+    agent = Agent.model_validate({"id": f"{tool}-box", "tool": tool, "worker": "container", "configDir": str(folder)})
     assert _security.container_folder(tmp_path, agent, settings_for(agent)) == folder.resolve()
-    with pytest.raises(_security.SecurityError, match="file-backed login"):
-        _security.guest_folder(tmp_path, agent, settings_for(agent))
+    if tool == "copilot":
+        assert _security.guest_folder(tmp_path, agent, settings_for(agent)) == folder.resolve()
+    else:
+        with pytest.raises(_security.SecurityError, match="file-backed login"):
+            _security.guest_folder(tmp_path, agent, settings_for(agent))
 
 
 @pytest.mark.parametrize("worker", ["local", "container"])
@@ -46,10 +51,11 @@ def test_channel_account_must_run_locally_even_when_its_folder_is_on_the_host(tm
         _channel.require_agent(settings, "claude-box")
 
 
-def test_changed_placement_refuses_repeat_and_resume_with_the_same_account_and_folder(tmp_path: Path) -> None:
+def test_changed_placement_refuses_repeat_and_resume_with_the_same_account_and_folder(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     home = tmp_path / "home"
     repo, worktree, folder = tmp_path / "repo", home / "wt", home / "profile"
     worktree.mkdir(parents=True)
+    authorize(repo, monkeypatch, home=home)
     settings = _home.settings_path(home)
     settings.parent.mkdir(parents=True)
     account = {"id": "claude-a", "tool": "claude", "configDir": str(folder), "worker": "container"}
@@ -72,9 +78,10 @@ def test_changed_placement_refuses_repeat_and_resume_with_the_same_account_and_f
             "report": str(worktree / ".legion/temp/report.md"),
             "account": "claude-a",
             "mode": "build",
+            "intent": JOURNAL_INTENT,
         }
     )
     with pytest.raises(DispatchError, match="exists with other inputs"):
-        start(home, request, codex_thread=None)
+        start(home, request)
     with pytest.raises(DispatchError, match="same account, worker and worktree"):
-        start(home, request.model_copy(update={"id": "next", "resume": "earlier"}), codex_thread=None)
+        start(home, request.model_copy(update={"id": "next", "resume": "earlier"}))

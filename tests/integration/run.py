@@ -39,6 +39,7 @@ WIKI_COMMIT = "35d37c5591c7585643196333edd83922e7bbc757"
 ENDPOINT = "https://example-resource.cognitiveservices.azure.com"
 WINDOWS = sys.platform == "win32"
 CODEX_PROBE_SECONDS = 120
+CODEX_MEMBER_PROBE_SECONDS = 20
 INSTALLATION_NO_CHANGES = "Nothing to do. Legion is already installed for the available targets."
 UPDATE_NO_CHANGES = "Legion is already up to date."
 
@@ -60,6 +61,19 @@ class Case:
 def codex_legion_server(servers: list[dict[str, Any]]) -> dict[str, Any] | None:
     """Return the connected legion server that lists the status tool, from a Codex mcpServerStatus/list reply."""
     return next((server for server in servers if server.get("name") == "legion" and server.get("runtimeStatus") == "connected" and "status" in server.get("tools", {})), None)
+
+
+def codex_member_legion_problem(servers: list[dict[str, Any]]) -> str | None:
+    """Explain why a member's Codex listing is not proof of a launch without the legion server; None when legion is absent or disabled."""
+    entry = next((server for server in servers if server.get("name") == "legion"), None)
+    status = entry.get("runtimeStatus") if entry else None
+    if entry is None or status == "disabled" or entry.get("enabled") is False:
+        return None
+    if status == "connected":
+        return "Codex started the legion MCP server in a member launch"
+    if status in (None, "notStarted", "starting"):
+        return "Codex was still starting the legion MCP server in a member launch when the time limit ended"
+    return f"Codex tried to start the legion MCP server in a member launch and it failed ({status})"
 
 
 def stop_process_tree(process: "subprocess.Popen[str]") -> None:
@@ -144,34 +158,30 @@ def probe_codex_mcp(command: list[str], env: dict[str, str], cwd: Path, seconds:
     return servers
 
 
-# The id is the first word of a listing row, or the second after a bullet in any spelling (the Windows console may print it as other
-# characters). A continuation line such as "from <path>" has none. This is an identical copy of _row_id in the installer.
-def _row_id(line: str) -> str | None:
-    words = line.split()
-    if words and "@" in words[0]:
-        return words[0]
-    if len(words) > 1 and "@" in words[1] and words[0].rstrip(":") != "from":
-        return words[1]
-    return None
-
-
 def listed(entry: dict[str, Any], output: str, include_disabled: bool = False, kind: str = "plugin", *, wanted: str | None = None) -> bool:
-    """Read CLI listings using the formats advertised by tools.json."""
-    # Hand-built, reason: the three public CLIs expose different listing formats described by tools.json.
+    """Read JSON CLI listings using the fields advertised by tools.json."""
     if not output.strip():
         return False
     wanted = wanted or ("ps-legion-marketplace" if kind == "marketplace" else "legion@ps-legion-marketplace")
     listing = entry["plugin"]["marketplaceListing" if kind == "marketplace" else "listing"]
-    if listing["format"] == "json":
-        items = json.loads(output)
-        if "collectionField" in listing:
-            items = items[listing["collectionField"]]
-        for item in items:
-            if item.get(listing.get("nameField", listing.get("idField"))) == wanted:
-                return include_disabled or kind == "marketplace" or item.get(listing["enabledField"]) is True
-        return False
-    matches = [line for line in output.splitlines() if _row_id(line) == wanted and "not installed" not in line]
-    return bool(matches) if include_disabled else any(not re.search(listing["rejectPattern"], line) for line in matches)
+    items = json.loads(output)
+    collection_field = listing.get("collectionField")
+    if collection_field is not None:
+        items = items[collection_field]
+    if kind == "marketplace":
+        return any(isinstance(item, dict) and item.get(listing["nameField"]) == wanted for item in items)
+    marketplace_field = listing.get("marketplaceField")
+    name, _, marketplace = wanted.partition("@")
+    id_value = name if marketplace_field else wanted
+    for item in items:
+        if not isinstance(item, dict) or item.get(listing["idField"]) != id_value:
+            continue
+        if marketplace_field is not None and item.get(marketplace_field) != marketplace:
+            continue
+        enabled = item.get(listing["enabledField"])
+        if isinstance(enabled, bool) and (enabled or include_disabled):
+            return True
+    return False
 
 
 def write_report(out: Path, system: str, cases: list[Case], probe: list[str], extra: str = "") -> None:
@@ -340,8 +350,6 @@ class Runner:
         self.env = os.environ.copy()
         for name in ("LEGION_ROLE", "LEGION_TASK", "UV_INSTALL_DIR", "XDG_BIN_HOME"):
             self.env.pop(name, None)
-        temp = self.work / "temp"
-        temp.mkdir(exist_ok=True)
         self.env.update(
             {
                 "HOME": str(home),
@@ -353,9 +361,6 @@ class Runner:
                 "UV_TOOL_BIN_DIR": str(self.uv.parent),
                 "UV_CACHE_DIR": str(self.home / "uv-cache"),
                 "UV_PYTHON_DOWNLOADS": "never",
-                "TMP": str(temp),
-                "TEMP": str(temp),
-                "TMPDIR": str(temp),
             }
         )
         self.client_path = client_path if client_path is not None else self.env["PATH"]
@@ -447,10 +452,13 @@ class Runner:
         return self.run([self.command(entry["command"]), *args], env=env, cwd=self.work)
 
     def listing(self, tool: str, folder: Path, kind: str = "plugin", include_disabled: bool = False, *, wanted: str | None = None) -> bool:
-        return listed(self.catalog[tool], self.listing_output(tool, folder, kind), include_disabled, kind, wanted=wanted)
+        return listed(self.catalog[tool], self.listing_output(tool, folder, kind, wanted=wanted), include_disabled, kind, wanted=wanted)
 
-    def listing_output(self, tool: str, folder: Path, kind: str = "plugin") -> str:
+    def listing_output(self, tool: str, folder: Path, kind: str = "plugin", *, wanted: str | None = None) -> str:
         args = self.catalog[tool]["plugin"]["marketplaceList" if kind == "marketplace" else "list"]
+        if kind == "plugin":
+            marketplace = wanted.partition("@")[2] if wanted else "ps-legion-marketplace"
+            args = [word.replace("{marketplace}", marketplace) for word in args]
         return self.cli(tool, args, folder)
 
     def plugin_manifests(self, tool: str, folder: Path) -> list[Path]:
@@ -514,8 +522,14 @@ class Runner:
     def active(self) -> list[str]:
         return [tool for tool in TOOLS if tool not in self.not_tested]
 
+    def target_failure(self, tool: str, message: str, output: str) -> str:
+        version = self.versions.get(tool, ("unknown", ""))[0]
+        notice = next((line for line in output.splitlines() if line.startswith(f"skip: {tool} (")), "")
+        failure = f"{tool} {message} (CLI {version})"
+        return f"{failure}. Legion reported {notice}" if notice else failure
+
     def home_snapshot(self, update: bool = False) -> dict[str, str]:
-        runtime = {"claude": [], "codex": ["tmp", r"tmp/arg0-(windows|linux|macos)(/codex-arg0[^/]+(/.*)?)?"], "copilot": ["logs", r"logs/process-[0-9]+-[0-9]+\.log"]}
+        runtime = {"claude": [], "codex": ["tmp", r"tmp/arg0-(windows|linux|macos)(/codex-arg0[^/]+(/.*)?)?"], "copilot": ["logs", r"logs/\.?process-[0-9]+-[0-9]+\.log(\.lock)?"]}
         folders = [(tool, self.folder(tool)) for tool in TOOLS]
         if (self.home / ".legion/configuration/personalisation.json").exists():
             folders += [(agent["tool"], self.resolve_folder(agent.get("configDir", ""))) for agent in self.settings()["agents"]]
@@ -640,9 +654,12 @@ class Runner:
         expected = json.loads((self.checkout / "plugins/legion/plugin.json").read_text(encoding="utf-8"))["version"]
         self.check_tool(expected)
         for tool in self.active():
-            if not self.listing(tool, self.folder(tool)):
-                shown = "\n".join(self.listing_output(tool, self.folder(tool)).splitlines()[:20])
-                raise AssertionError(f"{tool} does not list enabled legion; the listing was:\n{shown}")
+            listing = self.listing_output(tool, self.folder(tool))
+            if not listed(self.catalog[tool], listing):
+                detail = "no enabled Legion entry" if listing.strip() else "empty output"
+                message = self.target_failure(tool, f"plugin list exited 0 with {detail}", output)
+                shown = "\n".join(listing.splitlines()[:20])
+                raise AssertionError(f"{message}\n{shown}".rstrip())
             control = self.work / f"control-{tool}"
             control.mkdir(exist_ok=True)
             require(not self.listing(tool, control, include_disabled=True), f"{tool} lists legion in empty control folder")
@@ -663,10 +680,17 @@ class Runner:
         env = {**self.env, self.catalog["codex"]["configEnv"]: str(probe_home)}
         try:
             servers = probe_codex_mcp([self.command("codex"), "app-server"], env, self.work, CODEX_PROBE_SECONDS)
+            self.log.append(json.dumps(servers))
+            require(codex_legion_server(servers) is not None, "Codex does not list a connected legion MCP server with the status tool")
+            # A member launch carries the pairs the skill plans before its subcommand, and the same probe finds no legion server.
+            request = json.dumps({"brief": "b", "report": "r", "worktree": "w", "run": "d", "model": None, "resume": None})
+            member = json.loads(self.run([sys.executable, "-I", str(self.checkout / "plugins/legion/skills/legion-codex/plan.py")], answers=request))["args"]
+            servers = probe_codex_mcp([self.command("codex"), *member[: member.index("exec")], "app-server"], env, self.work, CODEX_MEMBER_PROBE_SECONDS)
+            self.log.append(json.dumps(servers))
+            problem = codex_member_legion_problem(servers)
+            require(problem is None, problem or "")
         finally:
             shutil.rmtree(probe_home, ignore_errors=True)
-        self.log.append(json.dumps(servers))
-        require(codex_legion_server(servers) is not None, "Codex does not list a connected legion MCP server with the status tool")
 
     def install_repeat(self) -> str:
         output = self.install_targets(repeat=True)
@@ -807,11 +831,12 @@ class Runner:
         else:
             require(output.splitlines()[-1:] == ["Legion updated."], output)
         for tool in TOOLS:
-            require(upgrade.version(tool, upgrade.folder(tool)) == version, f"{tool} did not update to {version}")
+            found = upgrade.version(tool, upgrade.folder(tool))
+            require(found == version, self.target_failure(tool, f"did not update to {version}, found {found or 'no plugin version'}", output))
         upgrade.wait_tool_version(version, handover=WINDOWS)
         upgrade.check_tool(version)
         require(upgrade.installed_click() == updated_pin, f"legion {version} did not install Click {updated_pin}")
-        status = json.loads(upgrade.legion("status", "--json", owner=True))
+        status = json.loads(upgrade.legion("status", "--json", owner=True))["data"]
         require(Path(status["settings"]["path"]).resolve() == (upgrade.home / ".legion/configuration/personalisation.json").resolve(), "status used the wrong home")
 
         # Run the MCP client in the original checkout's project environment.
@@ -830,10 +855,10 @@ async def main():
     server = StdioServerParameters(command=sys.argv[1], args=["mcp"], env=env)
     async with asyncio.timeout(60), stdio_client(server) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
-        result = await session.call_tool("status")
-        if result.isError:
+        result = await session.call_tool("status", {"max_tokens": 0})
+        if result.isError or result.structuredContent is None:
             raise RuntimeError(str(result))
-        print(json.dumps(result.structuredContent))
+        print(json.dumps(result.structuredContent["result"]))
 
 asyncio.run(main())
 """
@@ -916,7 +941,7 @@ asyncio.run(main())
             require(f"Sign in: {start}" in output.splitlines(), f"Missing sign-in command for {account}")
         self.check_accounts(agents)
         help_text = self.legion("--help", owner=True)
-        for verb in ("inbox", "telegram", "validate", "setup", "status", "account", "remote", "container"):
+        for verb in ("channel", "validate", "setup", "status", "account", "remote", "container"):
             contains(help_text, f"  {verb} ")
         self.state["snapshot"] = self.home_snapshot()
         return output + "\n" + help_text
@@ -978,7 +1003,7 @@ asyncio.run(main())
         if mode == "shared":
             args += ["--rules-file", "AGENTS.md"]
         output = self.legion(*args, owner=True)
-        for item in ("configuration/project.json", "configuration/workflow.md", "scripts/index.md", "scripts/check-task.ps1", "state/handoff.md"):
+        for item in ("configuration/project.json", "configuration/workflow.md", "scripts/index.md", "scripts/check-task.ps1", "state/handoff/.gitkeep"):
             require((repo / ".legion" / item).exists(), f".legion/{item} missing")
         self.legion("validate", owner=True, cwd=repo)
         if mode == "private":
@@ -990,7 +1015,7 @@ asyncio.run(main())
             else:
                 self.state["inner_commits"] = self.commit_count(repo / ".legion")
         else:
-            heading = (self.checkout / "plugins/legion/skills/legion-repository/references/rules-file-lines.md").read_text(encoding="utf-8").splitlines()[0]
+            heading = (self.checkout / "plugins/legion/skills/legion-overseer/references/rules-file-lines.md").read_text(encoding="utf-8").splitlines()[0]
             require((repo / "AGENTS.md").read_text(encoding="utf-8").splitlines().count(heading) == 1, "rules block count wrong")
             require(self.commit_count(repo) == 2, "shared repository commit count wrong")
             require(self.run(["git", "-C", str(repo), "log", "-1", "--format=%s"]) == "Set up legion orchestration", "unexpected commit subject")
@@ -1057,6 +1082,25 @@ asyncio.run(main())
             output += "\n" + self.foundry_launch()
             if repeat:
                 output += "\n" + self.legion("account", "remove", "ci-foundry", owner=True)
+        return output
+
+    def copilot_image(self, repeat: bool) -> str:
+        path = self.env.get("PATH")
+        docker, devcontainer = (shutil.which(name, path=path) for name in ("docker", "devcontainer"))
+        if docker is None or devcontainer is None:
+            return "not tested: needs Docker and the Dev Container CLI"
+        if self.run([docker, "version", "--format", "{{.Server.Os}}"], check=False) != "linux":
+            return "not tested: needs a Linux Docker engine"
+        build = "import sys; from pathlib import Path; from legion.services.dispatch import _contained; print(_contained.preflight(home=Path(sys.argv[1]), tool='copilot').image)"
+        env = self.env.copy()
+        env["UV_PROJECT_ENVIRONMENT"] = str(self.work / "python-env")
+        image = self.run([str(self.uv), "run", "--project", str(self.checkout / "plugins/legion"), "--frozen", "--quiet", "python", "-c", build, str(self.home)], env=env).splitlines()[-1]
+        if repeat:
+            require(image == self.state["copilot-image"], "the repeat built a second Copilot image")
+        self.state["copilot-image"] = image
+        probe = 'if command -v node; then exit 1; fi; test "$(id -u)" = 1000; copilot --version'
+        output = self.run([docker, "run", "--rm", "--pull=never", "--network=none", "--entrypoint", "/bin/sh", image, "-ec", probe])
+        contains(output, "GitHub Copilot CLI ")
         return output
 
     @contextmanager
@@ -1282,7 +1326,7 @@ asyncio.run(main())
         self.check_wiki(WIKI_TAG)
         require(json.loads(pointer.read_text(encoding="utf-8"))["hub_path"] == "~/.legion/knowledge", "wrong wiki hub pointer")
         require((hub / "topics").is_dir() and all((hub / name).is_file() for name in ("wikis.json", "_index.md", "log.md")), "wiki hub files missing")
-        status = json.loads(self.legion("status", "--json"))["knowledge"]
+        status = json.loads(self.legion("status", "--json"))["data"]["knowledge"]
         require(status == {"state": "on", "hub": "ready", "hub_repository": True, "missing_accounts": []}, f"unexpected wiki status: {status}")
         return output
 
@@ -1315,7 +1359,7 @@ asyncio.run(main())
         require(hub.is_dir(), "disabling knowledge removed the wiki hub")
         require(pointer.read_bytes() == pointer_before, "disabling knowledge changed the wiki pointer")
         self.check_wiki_removed()
-        status = json.loads(self.legion("status", "--json"))["knowledge"]
+        status = json.loads(self.legion("status", "--json"))["data"]["knowledge"]
         require(status["state"] == "declined", f"wiki choice was not declined: {status}")
         return output
 
@@ -1336,7 +1380,7 @@ asyncio.run(main())
             self.restore_wiki_accounts()
             self.legion("setup", "--no-knowledge", "--yes")
             self.manual_wiki()
-        status = json.loads(self.legion("status", "--json"))["knowledge"]
+        status = json.loads(self.legion("status", "--json"))["data"]["knowledge"]
         require(status["state"] == "declined", f"wiki choice was not declined: {status}")
         output = self.legion("uninstall", "--yes")
         for tool, folder in self.wiki_accounts():
@@ -1377,6 +1421,7 @@ asyncio.run(main())
             ("repo-shared", lambda repeat: self.repository("shared", repeat)),
             ("channel", self.channel),
             ("foundry-launch", self.foundry),
+            ("copilot-image", self.copilot_image),
             ("no-pwsh", self.no_pwsh),
             ("uninstall", self.uninstall),
             ("reinstall", self.reinstall),

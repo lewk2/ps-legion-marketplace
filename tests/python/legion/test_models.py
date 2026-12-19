@@ -11,7 +11,6 @@ from pydantic import (
 from legion.core._schemas import generated_schemas
 from legion.core._settings_models import (
     Channel,
-    ChannelDescriptor,
     PersonalisationSettings,
     ProjectSettings,
     ToolDescriptor,
@@ -21,7 +20,7 @@ from legion.core._settings_models import (
     resolve_worker,
     ssh_alias,
 )
-from legion.core._validate import validate_text
+from legion.core._validate import read_channel, validate_text
 
 REPO = Path(__file__).resolve().parents[3]
 FIXTURES = REPO / "tests" / "fixtures"
@@ -61,7 +60,7 @@ def test_every_tool_descriptor_is_accepted(path: Path) -> None:
 
 @pytest.mark.parametrize("path", [*sorted(SKILLS.glob("legion-*/channel.json")), *sorted((FIXTURES / "channels").glob("*/channel.json"))], ids=lambda path: path.parent.name)
 def test_every_channel_descriptor_is_accepted(path: Path) -> None:
-    assert ChannelDescriptor.model_validate_json(path.read_text(encoding="utf-8")).launch
+    assert read_channel(path).tools
 
 
 @pytest.mark.parametrize("name", ["valid-owner", "valid-foundry", "invalid-tool", "invalid-duplicate", "invalid-foundry-default", "invalid-foundry-alias"])
@@ -143,7 +142,7 @@ def test_download_rules_follow_kind_and_resolver(change: dict[str, JsonValue], m
     ("pointer", "value"),
     [
         (("install", "windows", "download", "zip", "assetPattern"), "("),
-        (("plugin", "listing", "rejectPattern"), "["),
+        (("plugin", "listing", "marketplaceField"), ""),
         (("allowRules",), ["x", "x"]),
         (("plugin", "defaultConfigDir"), "/abs"),
         (("plugin", "listingEnv"), {"lower": "1"}),
@@ -330,7 +329,6 @@ def test_project_security_level_is_rejected_by_presence(value: str | bool | None
         (REMOTE_ACCOUNT | {"worker": "container:analysis"}, "agents.0.configDir: Field required"),
         (LOCAL_ACCOUNT | {"worker": "container", "provider": FOUNDRY_PROVIDER}, "agents.0: Value error, an account on a container does not allow provider"),
         (LOCAL_ACCOUNT | {"worker": "container", "command": "wrapper"}, "agents.0: Value error, an account on a container does not allow command"),
-        (LOCAL_ACCOUNT | {"worker": "container", "tool": "copilot"}, "agents.0: Value error, tool 'copilot' does not run in a container"),
     ],
 )
 def test_account_folder_rules_follow_the_worker(account: dict[str, JsonValue], expected: str) -> None:

@@ -1,6 +1,6 @@
 # File a reusable lesson
 
-Write the general problem, the cause or decision with its reason, the solution, and when to use it again. Tag it with the neutral knowledge label in repository workflow, never a client name. File only what passes the milestone's [Reflect](../../legion-overseer/references/milestone-flow.md#reflect) strictness and the owner's yes.
+Write the general problem, the cause or decision with its reason, the solution, and when to use it again. Tag it with the neutral knowledge label in repository workflow, never a client name. Apply the lesson criteria from the Reflect decision in [legion-overseer](../../legion-overseer/SKILL.md) and get the owner's yes before filing.
 
 Before and after writing, check:
 

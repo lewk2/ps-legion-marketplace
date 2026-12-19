@@ -10,22 +10,32 @@ import sys
 import sysconfig
 import time
 from collections.abc import Callable, Mapping, Sequence
-from contextlib import contextmanager
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import contextmanager, suppress
 from contextvars import ContextVar
 from ctypes import wintypes
-from pathlib import Path
-from threading import Thread
+from pathlib import Path, PurePath, PurePosixPath
+from threading import Event, Thread, Timer
 from typing import IO, Iterator, Optional
 
 from pydantic import BaseModel, ConfigDict
 
 from legion.core._home import resolve_directory, same_path
+from legion.core._settings_models import ToolDescriptor
+from legion.core._validate import identity_controls
 
 # After a timeout kill, how long to wait for the pipes to close; a process that left the tree can hold them.
 DRAIN_SECONDS = 5
+GUEST_CONFIG_ROOT = PurePosixPath("/opt/legion")
+GUEST_BIN = "/usr/local/bin"
+GUEST_UID = 1000
 
 
 class CommandTimeoutError(Exception):
+    pass
+
+
+class TransferLimitError(Exception):
     pass
 
 
@@ -51,10 +61,45 @@ def launch_environment() -> dict[str, str]:
     environment.pop("VIRTUAL_ENV", None)
     environment.pop("__PYVENV_LAUNCHER__", None)
     environment.pop("UV_PROJECT_ENVIRONMENT", None)
+    environment.pop("LEGION_BOOTSTRAP_PATH", None)
     if sys.prefix != sys.base_prefix and "PATH" in environment:
         scripts = resolve_directory(Path(sysconfig.get_path("scripts")))
         environment["PATH"] = os.pathsep.join(entry for entry in environment["PATH"].split(os.pathsep) if not entry or not same_path(resolve_directory(Path(entry)), scripts))
     return environment
+
+
+def tool_environment(
+    inherited: Mapping[str, str],
+    tool: ToolDescriptor | None,
+    *,
+    clear: Sequence[str] = (),
+    empty_config: PurePath | None = None,
+    probe: PurePath | None = None,
+    account_probe: bool = False,
+    guest: bool = False,
+) -> dict[str, str]:
+    names, prefixes = identity_controls(account_probe=account_probe)
+    names.add("LEGION_BOOTSTRAP_PATH")
+    names.update(name.upper() for name in clear)
+    defaults: dict[str, str] = {}
+    if probe is not None:
+        names.update(("BASH_ENV", "ENV", "NODE_OPTIONS", "GIT_DIR", "GIT_WORK_TREE", "GIT_ASKPASS", "SSH_ASKPASS"))
+        defaults.update(CI="1", GIT_TERMINAL_PROMPT="0", GIT_CEILING_DIRECTORIES=str(probe.parent), GIT_CONFIG_NOSYSTEM="1")
+        if account_probe:
+            defaults.update(GH_CONFIG_DIR=str(probe), GH_PROMPT_DISABLED="1")
+    if tool is not None and (policy := tool.identity_environment) is not None:
+        # Guest members receive approved grants. Tools with a separate identity directory still isolate that login.
+        if not account_probe and (not guest or policy.config_variable):
+            prefixes = tuple(policy.prefixes)
+        if guest:
+            defaults.update(policy.guest_defaults)
+            empty_config = GUEST_CONFIG_ROOT / policy.directory if policy.directory else empty_config
+        if probe is not None:
+            defaults.update(policy.probe_defaults)
+        if policy.config_variable and (scratch := empty_config or probe) is not None:
+            defaults[policy.config_variable] = str(scratch)
+    names.update(defaults)
+    return {name: value for name, value in inherited.items() if name.upper() not in names and not name.upper().startswith(prefixes)} | defaults
 
 
 class RunResult(BaseModel):
@@ -92,6 +137,9 @@ def run_foreground(command: str, arguments: Sequence[str]) -> int:
 
 
 def _start_command(command: str, arguments: Sequence[str], env: Mapping[str, str] | None, cwd: Path | None, live: bool, bounded: bool, stdin: IO[bytes] | None) -> subprocess.Popen[bytes]:
+    if env is None and "LEGION_BOOTSTRAP_PATH" in os.environ:
+        env = os.environ.copy()
+        del env["LEGION_BOOTSTRAP_PATH"]
     return subprocess.Popen(
         _native_command(command, arguments),
         stdin=subprocess.DEVNULL if stdin is None else stdin,
@@ -209,6 +257,94 @@ def run_command(
     return result
 
 
+def _read_diagnostic(stderr: IO[bytes]) -> bytes:
+    prefix = stderr.read(4096)
+    while stderr.read(65536):
+        pass
+    return prefix
+
+
+def _write_input(pipe: IO[bytes], data: bytes) -> None:
+    with suppress(BrokenPipeError), pipe:
+        pipe.write(data)
+
+
+def receive_bytes(
+    command: list[str],
+    environment: Mapping[str, str],
+    destination: IO[bytes],
+    *,
+    limit: int,
+    timeout: float,
+    label: str,
+    stdin: bytes | None = None,
+    progress: Callable[[bytes], None] | None = None,
+) -> tuple[int, bytes]:
+    with (
+        subprocess.Popen(
+            _native_command(command[0], command[1:]),
+            stdin=subprocess.PIPE if stdin is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            env=environment,
+            start_new_session=sys.platform != "win32",
+            creationflags=hidden_creation_flags() | (_CREATE_SUSPENDED if sys.platform == "win32" else 0),
+        ) as process,
+        ThreadPoolExecutor(max_workers=2 if stdin is not None else 1) as executor,
+    ):
+        assert process.stdout is not None
+        assert process.stderr is not None
+        try:
+            job = _windows_job(process.pid) if sys.platform == "win32" else None
+        except OSError:
+            process.kill()
+            raise
+        timed_out = Event()
+
+        def kill() -> None:
+            with suppress(OSError):
+                _kill_tree(process, job)
+
+        def expire() -> None:
+            timed_out.set()
+            kill()
+
+        timer = Timer(timeout, expire)
+        timer.start()
+        complete = False
+        try:
+            diagnostic = executor.submit(_read_diagnostic, process.stderr)
+            writer = None
+            if stdin is not None:
+                assert process.stdin is not None
+                writer = executor.submit(_write_input, process.stdin, stdin)
+            remaining = limit
+            read = process.stdout.readline if progress is not None else process.stdout.read
+            while chunk := read(min(remaining + 1, 65536) if progress is None else remaining + 1):
+                if len(chunk) > remaining:
+                    raise TransferLimitError(f"{label} exceeds the transfer limit")
+                destination.write(chunk)
+                remaining -= len(chunk)
+                if progress is not None and chunk.endswith(b"\n"):
+                    progress(chunk)
+            code = process.wait()
+            stderr = diagnostic.result()
+            if timed_out.is_set():
+                raise subprocess.TimeoutExpired(command, timeout)
+            if writer is not None:
+                writer.result()
+            complete = True
+            return code, stderr
+        finally:
+            timer.cancel()
+            timer.join()
+            if not complete:
+                kill()
+            process.stdout.close()
+            if job is not None:
+                _close_job(job)
+
+
 # cmd.exe reads the whole line: quotes keep & | < > ^ literal, /v:off keeps !, and %cd:~,% (an empty
 # slice of a variable that always exists) stops %NAME% expansion. Backslashes before a quote are doubled for the C runtime.
 def _cmd_line(parts: Sequence[str]) -> str:
@@ -238,9 +374,17 @@ def _kill_tree(process: subprocess.Popen[bytes], job: Optional[int]) -> None:
     except ProcessLookupError:
         pass
     except PermissionError:
-        # macOS answers EPERM for a group of only zombies when the exit races the timeout; a live leader is a real denial.
-        if process.poll() is None:
-            raise
+        if sys.platform == "darwin":
+            # Darwin may refuse the signal before an exiting leader can be reaped.
+            # Its exit alone does not tell us whether the group still has descendants.
+            try:
+                process.wait(timeout=DRAIN_SECONDS)
+                os.killpg(process.pid, 0)
+            except ProcessLookupError:
+                return
+            except (PermissionError, subprocess.TimeoutExpired):
+                pass
+        raise
 
 
 _CREATE_SUSPENDED = 0x00000004

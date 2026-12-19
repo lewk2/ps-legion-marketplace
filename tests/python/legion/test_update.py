@@ -14,8 +14,9 @@ from typing import Any
 import pytest
 from cli_runner import run
 
-from legion.core import _plugin
+from legion.core import _plugin, _stop_event
 from legion.services.installation import _update
+from legion.services.lifecycle import _lifecycle
 
 SOURCE = "BlackGad/ps-legion-marketplace"
 URL = f"https://raw.githubusercontent.com/{SOURCE}/stable/plugins/legion/plugin.json"
@@ -161,6 +162,41 @@ def test_check_output(remote: dict[str, Any], tmp_path: Path, capsys: pytest.Cap
     assert capsys.readouterr().out == CHECKING + "Legion 0.3.0 is installed. Stable release 0.3.0 is available.\n"
 
 
+@pytest.mark.usefixtures("plugin", "remote")
+def test_check_json(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert run(["--home", str(tmp_path), "update", "--check", "--json"]) == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {"ok": True, "data": {"installed": "0.3.0", "available": "0.4.0", "newer": True}, "warnings": [], "error": None}
+    assert captured.err == CHECKING
+
+
+@pytest.mark.usefixtures("plugin")
+def test_check_json_failure(remote: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    remote["fail"] = True
+    assert run(["--home", str(tmp_path), "update", "--check", "--json"]) == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {"ok": False, "data": None, "warnings": [], "error": {"code": "failed", "message": FAILURE.strip()}}
+    assert captured.err == CHECKING
+
+
+def test_update_json_requires_check(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    def refuse(_home: Path) -> None:
+        pytest.fail("update started before rejecting --json")
+
+    monkeypatch.setattr(_lifecycle, "first_run", refuse)
+    assert run(["--home", str(tmp_path), "update", "--json", "--dry-run"]) == 2
+    captured = capsys.readouterr()
+    assert captured.out == ""
+    assert captured.err.endswith("Error: --json requires --check\n")
+
+
+@pytest.mark.usefixtures("plugin", "remote")
+def test_check_with_a_running_member_reports_only_availability(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    with _stop_event.registered(tmp_path, account=("claude-a", "claude", "member")):
+        assert run(["--home", str(tmp_path), "update", "--check"]) == 0
+    assert capsys.readouterr().out == CHECKING + AVAILABLE
+
+
 @pytest.mark.parametrize("blocker", ["file as the parent", "folder at the destination", "cleanup refused"])
 @pytest.mark.usefixtures("plugin")
 def test_unsavable_cache_keeps_the_check_result(remote: dict[str, Any], tmp_path: Path, capsys: pytest.CaptureFixture[str], blocker: str) -> None:
@@ -212,7 +248,7 @@ def test_concurrent_writers_never_show_a_reader_a_partial_cache(plugin: Path, re
     workers = [threading.Thread(target=write, args=(fail,)) for fail in (False, True)] + [threading.Thread(target=read) for _ in range(2)]
     for worker in workers:
         worker.start()
-    time.sleep(3)
+    time.sleep(3)  # wait-ok: give concurrent readers and writers a fixed stress-test window
     stop.set()
     for worker in workers:
         worker.join()

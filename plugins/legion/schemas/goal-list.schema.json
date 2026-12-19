@@ -210,6 +210,35 @@
           ],
           "type": "string"
         },
+        "stage": {
+          "anyOf": [
+            {
+              "enum": [
+                "Research",
+                "Design questions",
+                "Spec",
+                "Plan draft",
+                "Plan dry-run",
+                "Rulings",
+                "Tasks",
+                "Milestone gate",
+                "Gate fixes",
+                "Performance check",
+                "Playground",
+                "Rethink",
+                "Simplify",
+                "Judge",
+                "Reflect",
+                "Close-out"
+              ],
+              "type": "string"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null
+        },
         "waitingOn": {
           "anyOf": [
             {
@@ -361,6 +390,31 @@
   },
   "additionalProperties": false,
   "properties": {
+    "tags": {
+      "additionalProperties": {
+        "anyOf": [
+          {
+            "pattern": "^[0-9a-z]{10}$",
+            "type": "string"
+          },
+          {
+            "const": "none",
+            "type": "string"
+          }
+        ]
+      },
+      "type": "object"
+    },
+    "interrupted": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "goals": {
       "items": {
         "$ref": "#/$defs/Goal"
@@ -394,6 +448,8 @@
     }
   },
   "required": [
+    "tags",
+    "interrupted",
     "goals",
     "goalOrder",
     "counts",

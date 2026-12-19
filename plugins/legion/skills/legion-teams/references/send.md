@@ -1,20 +1,13 @@
 # Reply in Teams
 
-Read Teams messages with `legion inbox read --repo <root>`. A message headed `from: teams` came from the verified personal chat.
+In Claude, acknowledge and answer incoming Teams channel events. In Codex, read verified Teams messages with `channel`.
 
-From the active Codex Guardian in that repository, run `legion teams send --channel <id>` with the connected ID from the hook. Pipe the plain UTF-8 message on standard input. The command gives a usage error if standard input is a terminal.
+From the active Claude or Codex Guardian, reply with `channel_write` using `action: send` and `text`. Legion selects the verified chat from the launch. The shell form is
 
 ```sh
-printf '%s\n' 'Hello from Codex.' | legion teams send --channel my-teams
+legion mcp channel_write -p action send -p text "Hello from your Guardian."
 ```
 
-In PowerShell, set `$OutputEncoding` to UTF-8 for the text pipe.
+Use the message’s `id` in Codex or the first line’s `teams message_id` in Claude. Pass a numeric ID as `reply_to` to quote the DM or as `message` with `action: react` and an `emoji` such as 👍. Teams accepts text or Markdown and no files.
 
-```powershell
-& {
-    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-    'Hello from Codex.' | legion teams send --channel my-teams
-}
-```
-
-The command uses the verified personal chat and succeeds only after Teams confirms. You can send before a new DM arrives. If delivery fails, report it in the console.
+The tool returns the sent activity ID after Teams confirms. You can send before the first DM. If delivery fails or is unconfirmed, report it in the console and leave any resend to the owner.

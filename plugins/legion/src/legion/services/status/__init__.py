@@ -10,9 +10,8 @@ from pydantic import (
     ValidationError,
 )
 
-from legion.services.dispatch import DispatchError, read_dispatches
-from legion.services.channels import _teams
-from legion.services.repository import _lease
+from legion.services.channels import _channel
+from legion.services.dispatch import DispatchError, read_dispatches, read_recent_dispatches
 from legion.services.repository._repository import (
     PROJECT_FILE,
     RepositoryError,
@@ -22,18 +21,23 @@ from legion.services.repository._repository import (
     repository_mode,
 )
 from legion.services.installation import _knowledge_hub, _uv_tool
-from legion.services.strategy import StrategySummary, summary
+from legion.services.strategy import (
+    StrategyError,
+    StrategySummary,
+    newest_tag,
+    summary,
+)
 from legion.services.lifecycle import _targets
-from legion.core._plugin import DEFAULT_SOURCE
+from legion.core._plugin import DEFAULT_SOURCE, PackagedToolsError
 from legion.services.lifecycle._catalog import load_catalog
 from legion.core._home import (
+    handoff_path,
     legion_home,
     owner_path_safe,
-    same_path,
     scan_guardians,
     settings_path,
 )
-from legion.core._launch_record import launch_path, read_guardian_launch
+from legion.core._launch_record import read_registered_guardian_launch
 from legion.core._stop_event import awake_launches
 from legion.core._settings_models import (
     REMOVED_SECURITY_LEVEL,
@@ -84,6 +88,9 @@ class OutlanderStatus(BaseModel):
     legion_version: Optional[str]
 
 
+type HealthState = Literal["starting", "ready", "disconnected", "stale", "stopped"]
+
+
 class TeamsReadiness(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -91,7 +98,7 @@ class TeamsReadiness(BaseModel):
     extra: Literal["installed", "missing"]
     vault: Literal["unchecked"] = "unchecked"
     receiver_running: bool
-    socket: _teams.HealthState
+    socket: HealthState
 
 
 class ChannelStatus(BaseModel):
@@ -100,28 +107,21 @@ class ChannelStatus(BaseModel):
     id: str
     kind: str
     guardian: str
+    tools: list[str]
     teams: TeamsReadiness | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-def _channel_status(home: Path, channel: Channel, launch_id: str | None) -> ChannelStatus:
-    status = ChannelStatus(id=channel.id, kind=channel.kind, guardian=channel.guardian)
-    if channel.kind != "teams":
-        return status
-    binding: Literal["ready", "unavailable"] = "ready"
-    try:
-        _teams.read_binding(home, channel)
-    except _teams.TeamsError:
-        binding = "unavailable"
-    running, socket = _teams.receiver_status(home, channel.id, launch_id)
-    readiness = TeamsReadiness(binding=binding, extra="installed" if _teams.installed() else "missing", receiver_running=running, socket=socket)
-    return status.model_copy(update={"teams": readiness})
+def _channel_status(home: Path, channel: Channel, tools: list[str], launch_id: str | None) -> ChannelStatus:
+    provider = _channel.vault_provider(channel.kind)
+    readiness = provider.readiness(home, channel, launch_id) if provider and hasattr(provider, "readiness") else None
+    return ChannelStatus(id=channel.id, kind=channel.kind, guardian=channel.guardian, tools=tools, teams=readiness)
 
 
 class RepositoryStatus(BaseModel):
     model_config = ConfigDict(frozen=True)
 
     mode: RepositoryMode = "none"
-    lease: Optional[_lease.State] = None
+    newest_tag: Optional[str] = None
     handoff: Optional[bool] = None
     guardian: Optional[str] = None
 
@@ -148,11 +148,16 @@ class DispatchStatus(BaseModel):
 
     id: str
     task: str | None
+    intent: str | None
     account: str
     mode: str
     state: str
     started: str | None
     report: str
+
+
+class RecentDispatchStatus(DispatchStatus):
+    ended: str
 
 
 class StatusReport(BaseModel):
@@ -167,6 +172,7 @@ class StatusReport(BaseModel):
     knowledge: KnowledgeStatus
     strategy: Optional[StrategySummary] = None
     dispatches: list[DispatchStatus]
+    recent_dispatches: list[RecentDispatchStatus]
     warnings: list[str]
 
 
@@ -174,7 +180,17 @@ def repository_status(repo: Path) -> RepositoryStatus:
     mode = repository_mode(repo)
     if mode == "none":
         return RepositoryStatus()
-    return RepositoryStatus(mode=mode, lease=_lease.state(repo).state, handoff=(repo / ".legion/state/handoff.md").is_file())
+    return RepositoryStatus(mode=mode)
+
+
+def _newest_tag(repo: Path, warnings: list[str]) -> Optional[str]:
+    try:
+        return newest_tag(repo)
+    except (OSError, StrategyError) as error:
+        warnings.append(str(error))
+    except UnicodeDecodeError:
+        warnings.append("The newest tag is unavailable: the .git marker file is not readable text.")
+    return None
 
 
 def channel_token_warnings(home: Path, settings: PersonalisationSettings | None) -> list[str]:
@@ -193,7 +209,7 @@ def channel_token_warnings(home: Path, settings: PersonalisationSettings | None)
     seen: set[str] = set()
     warnings = []
     for channel in channels:
-        for tool_id, state in (channel.state or {}).items():
+        for tool_id, state in channel.states.items():
             if state.token_file is None:
                 continue
             for config in config_dirs.get(tool_id, []):
@@ -211,7 +227,16 @@ def dispatch_status(repo: Path, home: Path, warnings: list[str]) -> list[Dispatc
     except (OSError, ValueError, DispatchError) as error:
         warnings.append(str(error))
         return []
-    return [DispatchStatus(id=row.id, task=row.task, account=row.account, mode=row.mode, state=row.state, started=row.started, report=row.report) for row in rows]
+    return [DispatchStatus.model_validate(row, from_attributes=True) for row in rows]
+
+
+def _recent_dispatch_status(repo: Path, home: Path, warnings: list[str]) -> list[RecentDispatchStatus]:
+    try:
+        return [RecentDispatchStatus.model_validate(row, from_attributes=True) for row in read_recent_dispatches(home, repo)]
+    except (OSError, ValueError, DispatchError) as error:
+        if str(error) not in warnings:
+            warnings.append(str(error))
+        return []
 
 
 def _has_removed_setting(error: ValidationError) -> bool:
@@ -270,26 +295,36 @@ def _account_placement(settings: PersonalisationSettings, agent: Agent) -> tuple
 
 
 def _guardian_status(home: Path, guardians: list[str]) -> tuple[list[GuardianStatus], dict[tuple[str, str], str]]:
-    awake = {guardian: (repo, launch_id) for guardian, repo, launch_id in awake_launches(home)} if guardians else {}
+    awake = {guardian: (key, launch_id) for guardian, key, launch_id in awake_launches(home)} if guardians else {}
     rows = []
-    codex_channels = {}
+    active_channels = {}
     for guardian in guardians:
-        location, launch_id = awake.get(guardian, (None, ""))
-        receipt = read_guardian_launch(home, launch_id) if launch_id and owner_path_safe(launch_path(home, launch_id), home) else None
-        channel = None
-        if receipt is not None and receipt.guardian == guardian and location and same_path(receipt.repo, Path(location)):
-            channel = receipt.channel
-            if channel and receipt.lease.tool == "codex":
-                codex_channels[guardian, channel] = launch_id
-        rows.append(GuardianStatus(id=guardian, awake_in=location, channel=channel))
-    return rows, codex_channels
+        key, launch_id = awake.get(guardian, ("", ""))
+        receipt = read_registered_guardian_launch(home, launch_id, guardian, key) if launch_id else None
+        if receipt and receipt.channel:
+            active_channels[guardian, receipt.channel] = launch_id
+        rows.append(GuardianStatus(id=guardian, awake_in=str(receipt.repo) if receipt else None, channel=receipt.channel if receipt else None))
+    return rows, active_channels
+
+
+def _container_login_file(home: Path, agent: Agent, settings: PersonalisationSettings, tool: ToolDescriptor | None) -> bool | None:
+    if tool is None or (filename := tool.login_files.get("ready")) is None:
+        return None
+    try:
+        return login_file_present(container_folder(home, agent, settings), filename)
+    except (SecurityError, OSError):
+        return False
 
 
 def status(repo: Path, home: Optional[Path] = None) -> StatusReport:
     home = legion_home(home)
     settings_state, settings = read_settings_state(home)
+    warnings = []
     try:
         tools = load_descriptors(ToolDescriptor, "tool.json")
+    except PackagedToolsError as error:
+        tools = []
+        warnings.append(str(error))
     except (OSError, ValueError):
         tools = []
     accounts = []
@@ -302,16 +337,12 @@ def status(repo: Path, home: Optional[Path] = None) -> StatusReport:
             if destination == "ssh":
                 accounts.append(AccountStatus(id=agent.id, tool=agent.tool, placement=destination, worker=alias))
                 continue
-            if destination == "container":
-                try:
-                    folder = container_folder(home, agent, settings)
-                    ready = login_file_present(folder, agent)
-                except (SecurityError, OSError):
-                    ready = False
-                accounts.append(AccountStatus(id=agent.id, tool=agent.tool, placement=destination, config_dir=agent.config_dir, login_file_present=ready))
-                continue
             matches = [tool for tool in tools if tool.id == agent.tool]
             tool = matches[0] if len(matches) == 1 else None
+            if destination == "container":
+                ready = _container_login_file(home, agent, settings, tool)
+                accounts.append(AccountStatus(id=agent.id, tool=agent.tool, placement=destination, config_dir=agent.config_dir, login_file_present=ready))
+                continue
             config = _targets.account_folder(home, agent)
             version = _targets.installed_version(config, tool) if tool else None
             if knowledge and (tool is None or (not _targets.is_default_folder(home, tool, config) and (pin is None or _targets.installed_version(config, tool, pin) is None))):
@@ -320,7 +351,7 @@ def status(repo: Path, home: Optional[Path] = None) -> StatusReport:
     outlanders = [
         OutlanderStatus(tool=tool.id, config_dir=str(target[0]), legion_version=_targets.installed_version(target[0], tool)) for tool in tools if (target := _targets.outlander(home, tool)) is not None
     ]
-    warnings = channel_token_warnings(home, settings)
+    warnings.extend(channel_token_warnings(home, settings))
     handover_failure = _uv_tool.handover_failure(home)
     if handover_failure:
         warnings.append(handover_failure)
@@ -333,22 +364,28 @@ def status(repo: Path, home: Optional[Path] = None) -> StatusReport:
     except (OSError, ValueError) as error:
         guardians = []
         warnings.append(str(error))
-    if guardians and repository.mode != "none":
+    if repository.mode != "none":
+        guardian = None
         try:
-            repository = repository.model_copy(update={"guardian": read_guardian(repo, home)})
+            guardian = read_guardian(repo, home) if guardians else None
         except (OSError, RepositoryError) as error:
             warnings.append(str(error))
-    guardian_status, codex_channels = _guardian_status(home, guardians)
+        own = handoff_path(repo, guardian) if guardian is not None else None
+        repository = repository.model_copy(update={"newest_tag": _newest_tag(repo, warnings), "guardian": guardian, "handoff": own is not None and owner_path_safe(own, repo) and own.is_file()})
+    guardian_status, active_channels = _guardian_status(home, guardians)
     dispatch_repo = repo
     if shutil.which("git") is not None:
         with suppress(OSError, RepositoryError):
             dispatch_repo = code_root(repo)
     warnings.extend(_project_warnings(dispatch_repo))
+    support = {}
+    with suppress(OSError, ValueError):
+        support = {kind.id: list(kind.tools) for kind in load_descriptors(ChannelDescriptor, "channel.json")}
     return StatusReport(
         settings=settings_state,
         accounts=accounts,
         outlanders=outlanders,
-        channels=[_channel_status(home, channel, codex_channels.get((channel.guardian, channel.id))) for channel in settings.channels] if settings else [],
+        channels=[_channel_status(home, channel, support.get(channel.kind, []), active_channels.get((channel.guardian, channel.id))) for channel in settings.channels] if settings else [],
         guardians=guardian_status,
         repository=repository,
         knowledge=KnowledgeStatus(
@@ -359,5 +396,6 @@ def status(repo: Path, home: Optional[Path] = None) -> StatusReport:
         ),
         strategy=summary(repo) if repository.mode != "none" else None,
         dispatches=dispatch_status(dispatch_repo, home, warnings),
+        recent_dispatches=_recent_dispatch_status(dispatch_repo, home, warnings),
         warnings=warnings,
     )

@@ -16,6 +16,7 @@ __all__ = ["Call", "Failure", "Reply", "WorkerError", "binding", "check_config",
 
 # A read-only account lookup before the worker has an enrolled identity.
 UNENROLLED = "0" * 32
+ADMIN_REFUSAL = "Legion does not run as an administrator on a worker; use a dedicated login."
 
 
 def binding(identity: str, agent: Agent) -> str:

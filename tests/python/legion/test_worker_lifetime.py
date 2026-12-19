@@ -16,17 +16,14 @@ import pytest
 from detach_job import kill_on_close_job
 from legion.core import _lifetime
 from legion.core._run import hidden_creation_flags
+from waiting import eventually
 
 SCRIPT = str(Path(__file__).resolve())
 
 
 def await_file(path: Path) -> str:
-    deadline = time.monotonic() + 30
-    while time.monotonic() < deadline:
-        with suppress(FileNotFoundError):
-            return path.read_text(encoding="ascii")
-        time.sleep(0.02)
-    pytest.fail(f"{path.name} was never written")
+    eventually(path.is_file, f"worker marker {path.name}")
+    return path.read_text(encoding="ascii")
 
 
 def mark(root: Path, name: str, value: object = "") -> None:
@@ -73,7 +70,7 @@ def exercise(root: Path, mode: str) -> None:
         if mode == "detached-writer" and sys.platform != "win32":
             assert os.getsid(0) == os.getpid()
         mark(root, "writer", os.getpid())
-        time.sleep(30)
+        time.sleep(30)  # wait-ok: keep the fixture writer alive for the supervisor to terminate
         return
 
     mark(root, "supervisor", os.getpid())

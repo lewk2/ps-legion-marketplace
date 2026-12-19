@@ -1,10 +1,21 @@
 {
   "schemaVersion": 1,
   "id": "codex", "command": "codex", "configEnv": "CODEX_HOME",
-  "foundry": {"deploymentPrefix": "gpt", "aliases": []},
+  "signinArgs": ["login", "--device-auth"], "loginFiles": {"ready": "auth.json"},
+  "versionBanner": "codex-cli {version}(?:\\r?\\n)?",
+  "foundry": {"deploymentPrefix": "gpt", "aliases": [], "preferredToken": "sol"},
+  "roles": ["overseer", "member"],
   "overseerArgs": [],
+  "inboxQueueArgs": ["queue", "--thread", "{session}", "--message", "{pointer}"],
+  "identityEnvironment": {
+    "localPresenceOnly": true,
+    "prefixes": ["CODEX_", "OPENAI_", "AZURE_OPENAI_"],
+    "reserved": ["OPENAI_BASE_URL"],
+    "clearOnLaunch": ["CODEX_THREAD_ID"]
+  },
   "plugin": {
     "defaultConfigDir": "~/.codex",
+    "rootEnv": "PLUGIN_ROOT",
     "installedRoot": "plugins/cache/ps-legion-marketplace/legion",
     "marketplaceAddRef": ["plugin", "marketplace", "add", "{source}", "--ref", "{ref}"],
     "marketplaceAdd": ["plugin", "marketplace", "add", "{source}"],
@@ -15,12 +26,20 @@
     "update": ["plugin", "add", "legion@ps-legion-marketplace"],
     "marketplaceList": ["plugin", "marketplace", "list", "--json"],
     "marketplaceListing": {"format": "json", "collectionField": "marketplaces", "nameField": "name", "rootField": "root"},
-    "list": ["plugin", "list"],
-    "listing": {"format": "lines", "rejectPattern": "not installed|disabled"}
+    "list": ["plugin", "list", "--json", "--marketplace", "{marketplace}"],
+    "listing": {"format": "json", "collectionField": "installed", "idField": "pluginId", "enabledField": "enabled"}
   },
-  "hooks": {"hint": "Codex: approve the legion hooks once with /hooks in a Codex session."},
+  "hooks": {
+    "hint": "Codex: approve the legion hooks once with /hooks in a Codex session.",
+    "rulesFile": "AGENTS.md",
+    "importPrefix": "@",
+    "threadEvidence": ["hook_event_name", "SessionStart", "session_id"],
+    "turnEnd": ["hook_event_name", "Stop"]
+  },
   "install": {
-    "check": ["codex", "--version"], "hint": "npm install -g @openai/codex",
+    "container": true,
+    "sshSystems": ["windows", "linux", "macos"],
+    "check": ["codex", "--version"], "hint": "irm https://chatgpt.com/codex/install.ps1 | iex",
     "windows": {
       "wingetId": "OpenAI.Codex", "portableCommand": "codex.exe",
       "download": {
@@ -28,7 +47,7 @@
         "zip": {"kind": "script", "url": "https://chatgpt.com/codex/install.ps1"}
       }
     },
-    "macos": {"needs": ["node"], "commands": [["npm", "install", "-g", "@openai/codex"]], "docs": ""},
-    "linux": {"needs": ["node"], "commands": [["npm", "install", "-g", "@openai/codex"]], "docs": ""}
+    "macos": {"needs": [], "commands": [["bash", "-c", "exec </dev/null; set -o pipefail; curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh"]], "docs": ""},
+    "linux": {"needs": [], "commands": [["bash", "-c", "exec </dev/null; set -o pipefail; curl -fsSL https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh"]], "docs": ""}
   }
 }

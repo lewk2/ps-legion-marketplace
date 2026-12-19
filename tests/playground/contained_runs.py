@@ -11,8 +11,7 @@ from pathlib import Path
 from time import monotonic, sleep
 
 import pytest
-from cli_runner import run
-from lease_fakes import register_launch
+from launch_fakes import register_launch
 from play import docker, docker_mode
 from test_contained import configure_guest
 from test_dispatch import SESSION, DispatchBench, git
@@ -155,6 +154,15 @@ def test_real_linux_default_tool_isolation(qualification_home: Path) -> None:
     assert len(bases) == 1
 
 
+def test_real_linux_copilot_image(qualification_home: Path) -> None:
+    image = _contained.preflight(home=qualification_home, tool="copilot")
+    inspected = BaseEngine().inspect(image.image)
+    assert inspected is not None
+    version = inspected["Config"]["Labels"]["io.legion.container.version"]
+    output = docker("run", "--rm", "--pull=never", "--network=none", "--entrypoint", "/bin/sh", image.image, "-ec", 'if command -v node; then exit 1; fi; test "$(id -u)" = 1000; copilot --version')
+    assert f"GitHub Copilot CLI {version}." in output
+
+
 @pytest.fixture
 def qualification_dispatch(qualification_home: Path, monkeypatch: pytest.MonkeyPatch) -> DispatchBench:
     home = qualification_home
@@ -174,7 +182,6 @@ def qualification_dispatch(qualification_home: Path, monkeypatch: pytest.MonkeyP
     monkeypatch.delenv("LEGION_TASK", raising=False)
     monkeypatch.setenv("LEGION_LAUNCH_ID", launch)
     monkeypatch.setenv("CODEX_THREAD_ID", SESSION)
-    assert run(["--home", str(home), "lease", "take", "--repo", str(repo)]) == 0
     bench = DispatchBench(home, repo, worktree, launch)
     bench.temp.mkdir(parents=True)
     (bench.temp / "brief-é.md").write_text("Fixture only.\n", encoding="utf-8")

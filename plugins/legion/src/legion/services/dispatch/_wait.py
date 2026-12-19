@@ -85,13 +85,17 @@ def _result(row: _journal.Row, now: float) -> WaitResult:
             lines.append(reason)
     lines.append(f"report: {_presence(request['report'])}")
     lines.append(f"fallback: {_presence(request['fallback'])}")
+    if state in ("failed", "stopped") and row["mode"] == "build" and launch.get("remote_outcome") == "collected":
+        bundle = _journal.unimported_bundle(Path(request["report"]), id)
+        if bundle.is_file():
+            lines.append(f"bundle: {bundle}")
     lines.append(f"log: {request['log']}")
     if row["session_id"]:
         lines.append(f"session: {row['session_id']}")
     if row["checkout"]:
         lines.append(f"checkout: {row['checkout']}")
     if launch.get("remote") == "cleanup" and state in _journal.TERMINAL:
-        lines.append(f"cleanup: run legion collect {id} to finish.")
+        lines.append(f"cleanup: run {_journal.COLLECT_COMMAND} {id} to finish.")
     return WaitResult(EXIT_CODES.get(state, PENDING_EXIT), lines)
 
 

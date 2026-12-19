@@ -1,31 +1,34 @@
 import codecs
 import os
 import stat
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel
 
 from legion.core._home import (
+    check_guardian_id,
     find_repo_root,
-    guardian_profile,
+    handoff_path,
+    is_reparse,
     legion_home,
     owner_path_safe,
     resolve_directory,
-    same_path,
-    settings_path,
 )
-from legion.core._knowledge_index import hub_block, knowledge_hub
-from legion.core._launch_record import GuardianLaunch, read_guardian_launch
 from legion.core._run import is_member
+from legion.core._settings_models import placement, resolve_worker
+from legion.services.channels import _queue
 from legion.services.channels._inbox import has_pending
-from legion.services.repository import _lease
+from legion.services.limits._summary import limit_summary
 from legion.services.repository._repository import (
     PROJECT_FILE,
     RepositoryError,
     RepositoryMode,
     code_root,
     repository_mode,
+    require_guardian,
 )
 from legion.services.status import (
     DispatchStatus,
@@ -33,13 +36,12 @@ from legion.services.status import (
     dispatch_status,
     read_settings_state,
 )
-from legion.services.strategy import StrategySummary, summary
+from legion.services.strategy import StrategySummary, _activity
 
 FILE_BYTES = 16 * 1024
 MAX_ITEMS = 50
 FULL_STATUS = "legion status --json"
 WORKFLOW = Path(".legion/configuration/workflow.md")
-KNOWLEDGE_CANDIDATES = Path(".legion/knowledge-candidates.md")
 
 
 class BriefRepository(BaseModel):
@@ -75,12 +77,8 @@ class BriefCollection[Item](BaseModel):
 class BriefStrategy(StrategySummary):
     partial: bool
     full_read: str | None
-
-
-class BriefKnowledge(BaseModel):
-    index: str
-    text: str
-    partial: bool
+    tags: dict[str, str]
+    interrupted: str | None
 
 
 class TakeoverBrief(BaseModel):
@@ -88,11 +86,13 @@ class TakeoverBrief(BaseModel):
     launch: BriefLaunch
     settings: SettingsState
     accounts: BriefCollection[BriefAccount]
+    limits: list[str]
     files: dict[str, BriefFile]
     strategy: BriefStrategy
     dispatches: BriefCollection[DispatchStatus]
-    knowledge: BriefKnowledge | None
+    handoff_peers: list[str]
     inbox_pending: bool
+    channel_pending: bool
     warnings: list[str]
 
 
@@ -112,13 +112,34 @@ def _read_file(path: Path, root: Path) -> BriefFile:
         return BriefFile(path=str(path), state="unreadable")
 
 
+# Other Guardians' handoffs: regular files named <guardian>.md, read only to learn their work.
+def _handoff_peers(repo: Path, own: Path) -> list[str]:
+    folder = own.parent
+    if not folder.is_dir() or not owner_path_safe(folder, repo):
+        return []
+    try:
+        paths = sorted(folder.iterdir())
+    except OSError:
+        return []
+    peers = []
+    for path in paths:
+        if path.suffix != ".md" or path == own or is_reparse(path) or not path.is_file():
+            continue
+        try:
+            check_guardian_id(path.stem)
+        except ValueError:
+            continue
+        peers.append(path.relative_to(repo).as_posix())
+    return peers
+
+
 def _collection[T](items: list[T], *, read_failed: bool = False) -> BriefCollection[T]:
     partial = len(items) > MAX_ITEMS or read_failed
     return BriefCollection(items=items[:MAX_ITEMS], partial=partial, full_read=FULL_STATUS if partial else None)
 
 
 def _strategy(repo: Path) -> BriefStrategy:
-    current = summary(repo)
+    current, tags, interrupted = _activity.strategy_brief(repo)
     partial = max(len(current.tasks), len(current.waiting)) > MAX_ITEMS
     return BriefStrategy(
         goal=current.goal,
@@ -128,70 +149,52 @@ def _strategy(repo: Path) -> BriefStrategy:
         backlog=current.backlog,
         partial=partial,
         full_read=FULL_STATUS if partial else None,
+        tags=tags,
+        interrupted=interrupted,
     )
 
 
 def overseer_repository(folder: Path, action: str) -> Path:
     if is_member(os.environ):
-        raise _lease.LeaseError(f"Legion members cannot {action}.")
+        raise RepositoryError(f"Legion members cannot {action}.")
     try:
         return resolve_directory(code_root(folder))
     except (OSError, RepositoryError):
         return find_repo_root(resolve_directory(folder))
 
 
-def overseer_authority(repo: Path, home: Path, operation: str) -> tuple[_lease.LeaseState, GuardianLaunch]:
-    current = _lease.state(repo)
-    lease = current.lease
-    if current.state != "yours" or lease is None:
-        raise _lease.LeaseError(f"{operation} requires the overseer lease ({current.state}). Run `legion lease take` from the appropriate session.")
-    receipt = read_guardian_launch(home, lease.launch_id)
-    if receipt is None or not same_path(receipt.repo, repo) or (receipt.lease.tool, receipt.lease.account) != (lease.tool, lease.account):
-        raise _lease.LeaseError(f"{operation} requires the lease holder's launch receipt for this repository. Open it with Legion.")
-    return current, receipt
-
-
-def takeover_brief(folder: Path, home: Path | None) -> TakeoverBrief:
+def takeover_brief(folder: Path, home: Path | None, *, progress: Callable[[str], None] | None = None) -> TakeoverBrief:
     repo = overseer_repository(folder, "read a takeover brief")
     home = resolve_directory(legion_home(home))
-    current, receipt = overseer_authority(repo, home, "Takeover brief")
-    launch = BriefLaunch(guardian=receipt.guardian, account=receipt.lease.account, tool=receipt.lease.tool, channel=receipt.channel)
+    receipt = require_guardian(repo, home)
+    launch = BriefLaunch(guardian=receipt.guardian, account=receipt.account, tool=receipt.tool, channel=receipt.channel)
     settings_state, settings = read_settings_state(home)
     accounts = [BriefAccount(id=agent.id, tool=agent.tool) for agent in settings.agents] if settings else []
-    try:
-        profile = _read_file(guardian_profile(home, launch.guardian), home)
-    except ValueError:
-        profile = BriefFile(path=None, state="unreadable")
-    files = {
-        "notes": _read_file(settings_path(home).with_name("notes.md"), home),
-        "profile": profile,
-        "knowledge_candidates": _read_file(home / KNOWLEDGE_CANDIDATES, home),
-    }
+    limits: list[str] = []
+    local_accounts = [(agent, resolve_worker(settings, agent.worker)) for agent in settings.agents if placement(agent) == "local"] if settings else []
+    if local_accounts:
+        with ThreadPoolExecutor(max_workers=len(local_accounts)) as executor:
+            limits = list(executor.map(lambda account: limit_summary(home, *account, progress=progress), local_accounts))
+    own_handoff = handoff_path(repo, receipt.guardian)
     repo_files = {
-        "project": PROJECT_FILE,
-        "workflow": WORKFLOW,
-        "scripts": Path(".legion/scripts/index.md"),
-        "handoff": Path(".legion/state/handoff.md"),
+        "project": repo / PROJECT_FILE,
+        "scripts": repo / ".legion/scripts/index.md",
+        "handoff": own_handoff,
     }
-    files.update({key: _read_file(repo / path, repo) for key, path in repo_files.items()})
-    knowledge = None
-    if (hub := knowledge_hub(str(home))) is not None:
-        block = hub_block(hub)
-        knowledge = BriefKnowledge(index=str(hub / "_index.md"), text=block.text, partial=block.partial)
+    files = {key: _read_file(path, repo) for key, path in repo_files.items()}
     dispatch_warnings: list[str] = []
     dispatches = dispatch_status(repo, home, dispatch_warnings)
-    brief = TakeoverBrief(
+    return TakeoverBrief(
         repository=BriefRepository(root=str(repo), mode=repository_mode(repo)),
         launch=launch,
         settings=settings_state,
         accounts=_collection(accounts),
+        limits=limits,
         files=files,
         strategy=_strategy(repo),
         dispatches=_collection(dispatches, read_failed=bool(dispatch_warnings)),
-        knowledge=knowledge,
-        inbox_pending=has_pending(repo, home),
+        handoff_peers=_handoff_peers(repo, own_handoff),
+        inbox_pending=has_pending(receipt.guardian, home),
+        channel_pending=_queue.has_pending(home, receipt.guardian, receipt.channel),
         warnings=dispatch_warnings,
     )
-    if _lease.state(repo) != current:
-        raise _lease.LeaseError("The overseer lease changed while reading the takeover brief. Check the lease before continuing.")
-    return brief

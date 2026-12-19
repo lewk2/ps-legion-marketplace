@@ -1,7 +1,6 @@
 # Standard placement: the named run on this host, in a private folder under the Legion home.
 
 import sys
-import tempfile
 from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
@@ -15,25 +14,26 @@ from legion.core._attachment_inbox import INBOX
 from legion.core._run import _native_command, launch_environment
 from legion.core._settings_models import Agent
 from legion.services.accounts._account_command import account_command
+from legion.services.accounts._accounts import get_tool
 from legion.services.accounts._launchers import LauncherError
 from legion.services.dispatch._admit import member_environment, selected_account
 from legion.services.dispatch._exchange import CollectError, local_run_base
+from legion.services.foundry import provider_file
 from legion.services.foundry._az import AzAccessToken, check_token
-from legion.services.foundry.copilot import write_provider
-from legion.services.limits.limit_probes import Measurement, probe
 from legion.services.runs._entry import (
     RunContext,
     RunRefusalError,
     run_entry,
     supervise,
 )
-from legion.services.runs._named_run import Launch, MemberCommand
+from legion.services.runs._named_run import Launch, MemberCommand, require_session
 
 
 @dataclass(frozen=True)
 class LocalRun:
     home: Path
     token: str
+    resume_session: str | None = None
 
     owes_cleanup_from_probe = False
     cleanup_label = "local cleanup"
@@ -48,21 +48,25 @@ class LocalRun:
         except RunRefusalError as error:
             raise CollectError(str(error)) from None
         except OSError as error:
-            raise CollectError(f"local run: {error.strerror or error}") from None
+            path = error.filename or local_run_base(self.home) / self.token
+            raise CollectError(f"local run: {path}: {error.strerror or error}") from None
         return reply.getvalue()
 
     def prepare(self, agent: Agent, repo: Path, worktree: Path) -> None:
-        pass
+        self._require_resume_session(agent)
 
-    def probe(self, agent: Agent, cwd: Path, deadline: float) -> Measurement:
-        with tempfile.TemporaryDirectory(prefix="legion-limits-") as folder:
-            return probe(agent.tool, account_command(agent, self.home), Path(folder), deadline)
+    def _require_resume_session(self, agent: Agent) -> None:
+        if self.resume_session is None:
+            return
+        account_home = _home.resolve_directory(_home.home_path(agent.config_dir, self.home))
+        require_session(account_home, agent.id, get_tool(agent.tool), self.resume_session)
 
     def stage(self, home: Path, commit: str, archive: IO[bytes]) -> None:
         self._send("stage", commit, source=archive)
 
-    def start(self, account: str) -> None:
-        self._send("start", account)
+    def start(self, agent: Agent) -> None:
+        self._require_resume_session(agent)
+        self._send("start", agent.id)
 
     def state(self, *, deadline: float | None = None) -> str:
         return self._send("state").decode("ascii").removesuffix("\n")
@@ -103,17 +107,14 @@ def _member_scope(home: Path, directory: Path, account: str) -> Iterator[Callabl
     with ExitStack() as scope:
 
         def prepare(launch: Launch) -> MemberCommand:
+            inbox = directory / INBOX
             try:
                 command = account_command(agent, home, token_check=foundry_token)
+                environment = command.environment(member_environment(directory / _exchange_archive.INPUT_BRIEF, inbox if inbox.is_dir() and _home.owner_path_safe(inbox, directory) else None))
             except (LauncherError, FoundrySignInError) as error:
                 raise ValueError("could not prepare the member") from error
-            inbox = directory / INBOX
-            environment = command.environment(member_environment(directory / _exchange_archive.INPUT_BRIEF, inbox if inbox.is_dir() and _home.owner_path_safe(inbox, directory) else None))
             environment["LEGION_PRIVATE_CHECKOUT"] = "1"
-            if command.provider_file:
-                path, content = command.provider_file
-                write_provider(path, content)
-                scope.callback(path.unlink, missing_ok=True)
+            scope.enter_context(provider_file(command.provider_file))
             words = command.words(launch.args)
             return MemberCommand(agent.tool, _native_command(words[0], words[1:]), environment, eligible=agent.provider is None, zone=None)
 

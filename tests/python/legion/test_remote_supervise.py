@@ -3,18 +3,18 @@ import io
 import json
 import os
 import shlex
+import shutil
 import subprocess
 import sys
 import tarfile
-import time
-from collections.abc import Callable, Iterator
+from collections.abc import Iterator
 from contextlib import suppress
 from pathlib import Path
 
 import psutil
 import pytest
 from detach_job import kill_on_close_job
-from ssh_fake import windows_executable
+from ssh_fake import seed_worker_identity, windows_executable
 from test_remote_side import (
     ACCOUNT,
     PROTOCOL,
@@ -24,9 +24,11 @@ from test_remote_side import (
 )
 
 from legion.core import _lifetime
+from legion.services.installation import _user_path
+from waiting import eventually
 
 MEMBER = """
-import json, os, subprocess, sys, time
+import json, os, shutil, subprocess, sys, time
 from pathlib import Path
 root = Path(os.environ['LEGION_TASK']).parent
 out = root / 'out'
@@ -37,6 +39,11 @@ assert os.environ['TZ'] == 'UTC'
 assert 'TEST_HOST_SECRET' not in os.environ
 assert Path(os.environ['CODEX_HOME']).name == 'worker-account'
 assert Path(os.environ['LEGION_INBOX'], 'file.txt').read_text() == 'attachment'
+own_bin = Path(os.environ['HOME']) / '.local/bin'
+assert Path(os.environ['PATH'].split(os.pathsep)[0]) == own_bin
+assert Path(shutil.which('legion')).parent == own_bin
+assert Path(shutil.which('claude')).parent == own_bin
+assert shutil.which('git')
 if sys.platform == 'win32':
     expected = json.loads((Path(os.environ['HOME']) / 'member-env.json').read_text())
     assert {name: os.environ.get(name) for name in expected} == expected
@@ -61,43 +68,49 @@ sys.exit(3 if sys.argv[1] == 'fail' else 0)
 """
 
 
-def eventually[T](check: Callable[[], T], *, timeout: float = 30) -> T:
-    deadline = time.monotonic() + timeout
-    while time.monotonic() < deadline:
-        value = check()
-        if value:
-            return value
-        time.sleep(0.07)
-    pytest.fail("worker did not reach the expected state")
-
-
 @pytest.fixture
 def worker(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Path, str, Path]]:
-    if _lifetime.administrator():
-        pytest.skip("worker success requires an unelevated login")
-    identity = remote(tmp_path, "enroll").stdout.strip()
+    monkeypatch.setattr(_lifetime, "administrator", lambda: False)
+    git = shutil.which("git")
+    assert git is not None
+    path = [str(Path(git).parent)]
+    if sys.platform == "win32":
+        path.append(str(Path(os.environ["SYSTEMROOT"]) / "System32"))
+        monkeypatch.setattr(_user_path, "persistent_folders", lambda: [folder for folder in _user_path.user_path().split(";") if folder])
+    monkeypatch.setenv("PATH", os.pathsep.join(path))
+    identity = seed_worker_identity(tmp_path)
     settings = tmp_path / ".legion/configuration/personalisation.json"
     settings.parent.mkdir(parents=True)
     settings.write_text(json.dumps({"schemaVersion": 1, "agents": [{"id": ACCOUNT, "tool": "codex", "configDir": f"~/.legion/agents/{ACCOUNT}"}], "channels": []}), encoding="utf-8")
     (tmp_path / ".legion/agents" / ACCOUNT).mkdir(parents=True)
-    binary = tmp_path / "bin"
-    binary.mkdir()
+    own_bin = tmp_path / ".local/bin"
+    own_bin.mkdir(parents=True)
+    suffix = ".exe" if sys.platform == "win32" else ""
+    for name in ("legion", "claude"):
+        (own_bin / f"{name}{suffix}").touch(mode=0o700)
+    monkeypatch.setattr(sys, "argv", [str(own_bin / f"legion{suffix}")])
+    binary = own_bin
     script = tmp_path / "member.py"
     script.write_text(MEMBER, encoding="utf-8")
     if sys.platform == "win32":
+        binary = tmp_path / "vendor"
+        binary.mkdir()
+        path_file = tmp_path / "user-path"
+        path_file.write_text(str(binary), encoding="utf-8")
+        monkeypatch.setenv("LEGION_TEST_USER_PATH_FILE", str(path_file))
         windows_executable(binary / "codex.exe", [sys.executable, str(script)])
-        expected = {name: str(tmp_path / name.lower()) for name in ("TEMP", "TMP", "APPDATA", "LOCALAPPDATA")}
+        expected = {name: str(tmp_path / name.lower()) for name in ("APPDATA", "LOCALAPPDATA")}
         for path in expected.values():
             Path(path).mkdir()
         expected.update(PATHEXT=".COM;.EXE;.BAT;.CMD", COMSPEC=str(Path(os.environ["SYSTEMROOT"]) / "System32" / "cmd.exe"))
-        (tmp_path / "member-env.json").write_text(json.dumps(expected), encoding="utf-8")
         for name, value in expected.items():
             monkeypatch.setenv(name, value)
+        temp = {name: os.environ.get(name) for name in ("TEMP", "TMP")}
+        (tmp_path / "member-env.json").write_text(json.dumps({**expected, **temp}), encoding="utf-8")
     else:
         executable = binary / "codex"
         executable.write_text(f'#!/bin/sh\nexec {shlex.join([sys.executable, str(script)])} "$@"\n', encoding="utf-8")
         executable.chmod(0o700)
-    monkeypatch.setenv("PATH", str(binary) + os.pathsep + os.environ["PATH"])
     monkeypatch.setenv("TEST_HOST_SECRET", "test-secret-marker")
     root = tmp_path / ".legion/run/remote" / TOKEN
     yield tmp_path, identity, root
@@ -127,7 +140,7 @@ def stage(worker: tuple[Path, str, Path], mode: str, action: str) -> None:
 
 
 def sealed(home: Path, identity: str) -> tuple[dict[str, object], dict[str, bytes]]:
-    eventually(lambda: remote(home, "state", identity, TOKEN).stdout.strip() == "finished")
+    eventually(lambda: remote(home, "state", identity, TOKEN).stdout.strip() == "finished", "worker to finish")
     reply = remote(home, "result", identity, TOKEN)
     assert reply.exit_code == 0, reply.output_bytes
     assert remote(home, "result", identity, TOKEN).stdout_bytes == reply.stdout_bytes
@@ -146,7 +159,7 @@ def sealed(home: Path, identity: str) -> tuple[dict[str, object], dict[str, byte
 @pytest.mark.integration
 @pytest.mark.parametrize(
     ("mode", "action", "code", "bundle"),
-    [("build", "pass", 0, True), ("review", "pass", 0, False), ("build", "fail", 3, False), ("build", "quota", 0, False), ("build", "noise", 0, True), ("build", "unchanged", 0, False)],
+    [("build", "pass", 0, True), ("review", "pass", 0, False), ("build", "fail", 3, True), ("build", "quota", 0, True), ("build", "noise", 0, True), ("build", "unchanged", 0, False)],
 )
 def test_worker_seals_repeatable_results(worker: tuple[Path, str, Path], mode: str, action: str, code: int, bundle: bool) -> None:
     home, identity, _ = worker
@@ -179,14 +192,14 @@ def test_worker_starts_once_reports_progress_and_stops(worker: tuple[Path, str, 
         content = reply.stdout_bytes.decode()
         return content if "live stderr" in content and "finished output" in content else ""
 
-    live = eventually(progress)
+    live = eventually(progress, "worker's live stdout and stderr")
     assert live.count("x") < 64 * 1024
     assert "\ufffdfinished output" in live
     header, _, body = live.partition("\n")
     assert int(header.split()[1]) > 0
     assert len(body.encode()) == 64 * 1024 + 2  # UTF-8 replacement expands the one invalid byte.
     assert remote(home, "state", identity, TOKEN).stdout.strip() == "running 1"
-    eventually(lambda: remote(home, "state", identity, TOKEN).stdout.strip() == "running 2", timeout=70)
+    eventually(lambda: remote(home, "state", identity, TOKEN).stdout.strip() == "running 2", "worker's second heartbeat", timeout=70)
     assert remote(home, "stop", identity, TOKEN).stdout.strip() == "sealed"
     manifest, entries = sealed(home, identity)
     assert manifest["stopped"] is True
@@ -206,7 +219,10 @@ def test_worker_state_requires_a_live_supervisor_before_the_first_beat(worker: t
         discarded = remote(home, "discard", identity, TOKEN)
         process.kill()
         supervisor.wait(timeout=5)
+    # Release Popen's handle so Windows can retire the process ID.
+    del supervisor
     assert (discarded.exit_code, discarded.stdout.strip()) == (2, "the member is still running; stop it first")
+    eventually(lambda: not process.is_running(), "worker supervisor PID to retire", timeout=5)
     assert remote(home, "state", identity, TOKEN).stdout.strip() == "unknown"
     assert remote(home, "stop", identity, TOKEN).stdout.strip() == "unknown"
     assert remote(home, "result", identity, TOKEN).exit_code == 2
@@ -217,12 +233,13 @@ def test_worker_does_not_seal_if_the_supervisor_dies_during_the_run(worker: tupl
     home, identity, root = worker
     stage(worker, "build", "wait")
     assert remote(home, "start", identity, TOKEN, ACCOUNT).stdout.strip() == "started"
-    eventually(lambda: (root / "member.pid").exists() and remote(home, "state", identity, TOKEN).stdout.strip() == "running 1")
+    eventually(lambda: (root / "member.pid").exists() and remote(home, "state", identity, TOKEN).stdout.strip() == "running 1", "member PID and first heartbeat")
     pid, created = json.loads((root / "supervisor").read_bytes())
     supervisor = psutil.Process(pid)
     assert supervisor.create_time() == created
     supervisor.kill()
-    eventually(lambda: remote(home, "state", identity, TOKEN).stdout.strip() == "unknown")
+    # This supervisor is not a child of the test. The kill request can return before the worker observes its exit.
+    eventually(lambda: remote(home, "state", identity, TOKEN).stdout.strip() == "unknown", "worker supervisor exit to become visible", timeout=5)
     assert remote(home, "stop", identity, TOKEN).stdout.strip() == "unknown"
     assert remote(home, "result", identity, TOKEN).exit_code == 2
     assert not (root / "result.partial").exists()
@@ -266,7 +283,9 @@ else:
 with unavailable:
     runpy.run_module('legion.services.workers._remote', run_name='__main__')
 """
-    subprocess.run([sys.executable, "-I", "-c", script, str(home), TOKEN, ACCOUNT], check=True, timeout=30)
+    # This test enters the supervisor directly, so supply the PATH the SSH entry normally passes.
+    inherited = os.environ | {"PATH": os.pathsep.join([str(home / ".local/bin"), str(home / "vendor"), os.environ["PATH"]])}
+    subprocess.run([sys.executable, "-I", "-c", script, str(home), TOKEN, ACCOUNT], env=inherited, check=True, timeout=30)
     assert (root / "out/report.md").read_bytes() == b"brief"
     assert (root / "unknown").read_text(encoding="utf-8").strip() == "writer shutdown could not be confirmed"
     assert not (root / "result").exists()
@@ -280,7 +299,16 @@ with unavailable:
 def test_worker_seals_windows_breakaway_refusal(worker: tuple[Path, str, Path]) -> None:
     home, identity, _ = worker
     stage(worker, "build", "pass")
-    script = "import os; from legion.cli import main; print(os.getpid(), flush=True); input(); main()"
+    script = """
+import os
+from legion.cli import main
+from legion.core import _lifetime
+
+_lifetime.administrator = lambda: False
+print(os.getpid(), flush=True)
+input()
+main()
+"""
     command = [sys.executable, "-I", "-c", script, "--home", str(home), "_remote", "start", PROTOCOL, identity, TOKEN, ACCOUNT]
     with subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE) as launcher:
         assert launcher.stdout is not None

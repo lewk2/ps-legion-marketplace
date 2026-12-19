@@ -1,12 +1,26 @@
 {
   "schemaVersion": 1,
   "id": "claude", "command": "claude", "configEnv": "CLAUDE_CONFIG_DIR",
-  "foundry": {"deploymentPrefix": "claude", "aliases": ["opus", "sonnet", "haiku", "fable"]},
+  "signinArgs": [], "loginFiles": {"ready": ".credentials.json"},
+  "versionBanner": "{version} \\(Claude Code\\)(?:\\r?\\n)?",
+  "foundry": {"deploymentPrefix": "claude", "aliases": ["opus", "sonnet", "haiku", "fable"], "preferredToken": "sonnet"},
+  "roles": ["overseer", "member"],
   "overseerArgs": [],
+  "overseerNameArgs": {"arguments": ["--name", "{name}"], "onResume": true},
   "allowRules": ["Bash(LEGION_ROLE=member *)"],
   "accountSettings": {"attribution": {"commit": "", "pr": ""}},
+  "identityEnvironment": {
+    "localPresenceOnly": true,
+    "prefixes": ["ANTHROPIC_"],
+    "reserved": ["ANTHROPIC_BASE_URL", "CLAUDE_ENV_FILE"],
+    "grantPrefixes": ["CLAUDE_CODE_"],
+    "clearOnLaunch": ["CLAUDECODE", "CLAUDE_CODE_OAUTH_TOKEN"],
+    "probeDefaults": {"DISABLE_AUTOUPDATER": "1", "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC": "1"},
+    "guestDefaults": {"DISABLE_AUTOUPDATER": "1", "DISABLE_TELEMETRY": "1"}
+  },
   "plugin": {
     "defaultConfigDir": "~/.claude",
+    "rootEnv": "CLAUDE_PLUGIN_ROOT",
     "installedRoot": "plugins/cache/ps-legion-marketplace/legion",
     "marketplaceAddRef": ["plugin", "marketplace", "add", "{source}#{ref}"],
     "marketplaceAdd": ["plugin", "marketplace", "add", "{source}"],
@@ -21,8 +35,10 @@
     "list": ["plugin", "list", "--json"],
     "listing": {"format": "json", "idField": "id", "enabledField": "enabled"}
   },
-  "hooks": {"hint": ""},
+  "hooks": {"hint": "", "rulesFile": "CLAUDE.md", "importPrefix": "@", "turnEnd": ["hook_event_name", "Stop"]},
   "install": {
+    "container": true,
+    "sshSystems": ["windows", "linux", "macos"],
     "check": ["claude", "--version"], "hint": "irm https://claude.ai/install.ps1 | iex",
     "windows": {
       "wingetId": "Anthropic.ClaudeCode", "portableCommand": "claude.exe",
@@ -31,7 +47,7 @@
         "zip": {"kind": "script", "url": "https://claude.ai/install.ps1"}
       }
     },
-    "macos": {"needs": [], "commands": [["bash", "-c", "curl -fsSL https://claude.ai/install.sh | bash"]], "docs": ""},
-    "linux": {"needs": [], "commands": [["bash", "-c", "curl -fsSL https://claude.ai/install.sh | bash"]], "docs": ""}
+    "macos": {"needs": [], "commands": [["bash", "-c", "exec </dev/null; set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash"]], "docs": ""},
+    "linux": {"needs": [], "commands": [["bash", "-c", "exec </dev/null; set -o pipefail; curl -fsSL https://claude.ai/install.sh | bash"]], "docs": ""}
   }
 }

@@ -14,6 +14,7 @@
       "configEnv": "CLAUDE_CONFIG_DIR",
       "plugin": {
         "defaultConfigDir": "~/.claude",
+        "rootEnv": "CLAUDE_PLUGIN_ROOT",
         "installedRoot": "plugins/cache/ps-legion-marketplace/legion",
         "marketplaceAddRef": [
           "plugin",
@@ -79,7 +80,13 @@
         }
       },
       "hooks": {
-        "hint": ""
+        "hint": "",
+        "rulesFile": "CLAUDE.md",
+        "importPrefix": "@",
+        "turnEnd": [
+          "hook_event_name",
+          "Stop"
+        ]
       },
       "installHint": "irm https://claude.ai/install.ps1 | iex"
     },
@@ -89,6 +96,7 @@
       "configEnv": "CODEX_HOME",
       "plugin": {
         "defaultConfigDir": "~/.codex",
+        "rootEnv": "PLUGIN_ROOT",
         "installedRoot": "plugins/cache/ps-legion-marketplace/legion",
         "marketplaceAddRef": [
           "plugin",
@@ -144,17 +152,33 @@
         },
         "list": [
           "plugin",
-          "list"
+          "list",
+          "--json",
+          "--marketplace",
+          "{marketplace}"
         ],
         "listing": {
-          "format": "lines",
-          "rejectPattern": "not installed|disabled"
+          "format": "json",
+          "collectionField": "installed",
+          "idField": "pluginId",
+          "enabledField": "enabled"
         }
       },
       "hooks": {
-        "hint": "Codex: approve the legion hooks once with /hooks in a Codex session."
+        "hint": "Codex: approve the legion hooks once with /hooks in a Codex session.",
+        "rulesFile": "AGENTS.md",
+        "importPrefix": "@",
+        "threadEvidence": [
+          "hook_event_name",
+          "SessionStart",
+          "session_id"
+        ],
+        "turnEnd": [
+          "hook_event_name",
+          "Stop"
+        ]
       },
-      "installHint": "npm install -g @openai/codex"
+      "installHint": "irm https://chatgpt.com/codex/install.ps1 | iex"
     },
     {
       "id": "copilot",
@@ -162,6 +186,7 @@
       "configEnv": "COPILOT_HOME",
       "plugin": {
         "defaultConfigDir": "~/.copilot",
+        "rootEnv": "COPILOT_PLUGIN_ROOT",
         "installedRoot": "installed-plugins/ps-legion-marketplace/legion",
         "marketplaceAddRef": [
           "plugin",
@@ -215,15 +240,24 @@
         },
         "list": [
           "plugin",
-          "list"
+          "list",
+          "--json"
         ],
         "listing": {
-          "format": "lines",
-          "rejectPattern": "not installed|disabled"
+          "format": "json",
+          "idField": "name",
+          "marketplaceField": "marketplace",
+          "enabledField": "enabled"
         }
       },
       "hooks": {
-        "hint": ""
+        "hint": "",
+        "rulesFile": "AGENTS.md",
+        "importPrefix": "@",
+        "turnEnd": [
+          "stopReason",
+          "end_turn"
+        ]
       },
       "installHint": "npm install -g @github/copilot"
     }

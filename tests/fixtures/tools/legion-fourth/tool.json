@@ -3,12 +3,15 @@
   "id": "fourth",
   "command": "fourth-cli",
   "configEnv": "FOURTH_HOME",
+  "signinArgs": [],
+  "loginFiles": {},
   "foundry": {
     "deploymentPrefix": "model[1]",
     "aliases": [
       "alpha"
     ]
   },
+  "roles": ["overseer", "member"],
   "overseerArgs": [
     "--interactive",
     "space value"
@@ -38,11 +41,13 @@
     ],
     "list": [
       "plugin",
-      "list"
+      "list",
+      "--json"
     ],
     "listing": {
-      "format": "lines",
-      "rejectPattern": "not installed|disabled"
+      "format": "json",
+      "idField": "id",
+      "enabledField": "enabled"
     }
   },
   "hooks": {

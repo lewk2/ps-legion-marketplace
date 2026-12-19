@@ -37,15 +37,15 @@ and expected line or exit code. Lifecycle tests go in
 | Accounts | | |
 | Account pings | | |
 | Overseer launch | | |
-| Lease taken and held before dispatch | | |
 | Handoff written and member dispatched | | |
 | Member commit | | |
 | Member report | | |
 | Gate and empty remotes | | |
 | Review verdict and running row cleared | | |
-| Lease released | | |
 
 ## Cost and safety (usage runs only)
+
+Unattended oversight is unsupported. For a usage run record the refusal probe result (`oversee: unsupported ... refusal probe ok`, exit 2) instead of scoring the oversight stages above.
 
 For the usage loop, record the token and cost fields printed by each CLI.
 The judge records the exact container name and gives the host overseer the

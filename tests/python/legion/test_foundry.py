@@ -2,7 +2,7 @@ import json
 import os
 import stat
 import sys
-from types import ModuleType, SimpleNamespace
+from collections.abc import Callable
 from typing import Any, Optional
 from contextlib import AbstractContextManager
 from pathlib import Path
@@ -23,10 +23,14 @@ from legion.core._settings_models import (
 from legion.core._settings_io import SettingsError
 from legion.core._validate import load_descriptors
 from legion.services.accounts import _launch
-from legion.services.foundry import _discovery, claude, codex
+from legion.services.foundry import (
+    _az,
+    _discovery,
+    configure,
+    provider_file,
+    recipe,
+)
 from legion.services.foundry._az import AzAccessToken
-from legion.services.foundry import _az, copilot
-from legion.services.foundry._types import ProviderFile
 from legion.services.foundry._discovery import (
     DiscoveredDeployment,
     FoundryDiscovery,
@@ -44,8 +48,8 @@ def claude_agent(folder: Path) -> Agent:
     return Agent.model_validate({"id": "claude-a", "tool": "claude", "configDir": str(folder), "provider": provider.model_dump(by_alias=True, exclude_none=True)})
 
 
-@pytest.mark.parametrize(("recipe", "filename", "original"), [(codex, "config.toml", b'theme = "dark"\n'), (claude, "settings.json", b'{"theme":"dark"}\n')])
-def test_config_write_preserves_symlink_and_updates_target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, recipe: ModuleType, filename: str, original: bytes) -> None:
+@pytest.mark.parametrize(("tool", "filename", "original"), [("codex", "config.toml", b'theme = "dark"\n'), ("claude", "settings.json", b'{"theme":"dark"}\n')])
+def test_config_write_preserves_symlink_and_updates_target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str, filename: str, original: bytes) -> None:
     folder = tmp_path / "account"
     folder.mkdir()
     target = tmp_path / "owner-config"
@@ -62,9 +66,9 @@ def test_config_write_preserves_symlink_and_updates_target(tmp_path: Path, monke
             return target if candidate == link else original_resolve(candidate, *args, **kwargs)
 
         monkeypatch.setattr(Path, "resolve", resolve)
-    monkeypatch.setattr(codex, "az", lambda: Path("/fake/az"))
-    agent = codex_agent(folder) if recipe is codex else claude_agent(folder)
-    assert recipe.configure(agent, tmp_path)
+    monkeypatch.setattr(_az, "az", lambda: Path("fixture-az"))
+    agent = codex_agent(folder) if tool == "codex" else claude_agent(folder)
+    assert configure(agent, tmp_path, recipe(tool))
     if linked:
         assert link.is_symlink()
     assert target.read_bytes() != original
@@ -90,7 +94,6 @@ def test_foundry_add_discovers_before_settings_lock(tmp_path: Path, monkeypatch:
     monkeypatch.setattr(_discovery, "discover", discover)
     monkeypatch.setattr(_settings_io, "writer", writer)
     monkeypatch.setattr(_accounts, "check_new_id", lambda *_args: None)
-    monkeypatch.setattr("legion.services.foundry.claude.configure", lambda *_args: False)
     _accounts.add_foundry(home, "claude-a", "claude", "https://example.test", ["gpt-4"], "gpt-4", [], False, False)
     assert events[:2] == ["discover", "lock"]
 
@@ -138,9 +141,9 @@ def test_codex_toml_preserves_unmanaged_text(tmp_path: Path, content: bytes, mon
     folder.mkdir(parents=True)
     config = folder / "config.toml"
     config.write_bytes(content)
-    monkeypatch.setattr(codex, "az", lambda: Path("/fake/az"))
+    monkeypatch.setattr(_az, "az", lambda: Path("fixture-az"))
     agent = codex_agent(folder)
-    assert codex.configure(agent, home)
+    assert configure(agent, home, recipe(agent.tool))
     result = config.read_bytes()
     if b"prompt" in content:
         assert b"[model_providers.legion-foundry]" in result
@@ -149,20 +152,42 @@ def test_codex_toml_preserves_unmanaged_text(tmp_path: Path, content: bytes, mon
         assert b"model =" in result
     assert result.startswith(b"\xef\xbb\xbf") == content.startswith(b"\xef\xbb\xbf")
     assert (b"\r\n" in result) == (b"\r\n" in content)
-    assert not codex.configure(agent, home)
+    assert not configure(agent, home, recipe(agent.tool))
     assert config.read_bytes() == result
 
 
-def test_invalid_toml_refused(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_invalid_toml_refused(tmp_path: Path) -> None:
 
     home = tmp_path / "home"
     folder = home / "config"
     folder.mkdir(parents=True)
     (folder / "config.toml").write_text("broken = [", encoding="utf-8")
-    monkeypatch.setattr(codex, "az", lambda: Path("/fake/az"))
     agent = codex_agent(folder)
     with pytest.raises(ValueError, match=r"config\.toml is not valid TOML"):
-        codex.configure(agent, home)
+        configure(agent, home, recipe(agent.tool))
+
+
+@pytest.mark.parametrize(
+    ("make_agent", "filename", "expected"),
+    [
+        (claude_agent, "settings.json", b'{\n  "modelPicker": {\n    "replaceBuiltInOptions": true,\n    "options": [\n      {\n        "model": "m",\n        "label": "m"\n      }\n    ]\n  }\n}\n'),
+        (
+            codex_agent,
+            "config.toml",
+            (
+                b'model = "gpt-4"\nmodel_provider = "legion-foundry"\n\n[model_providers.legion-foundry]\n'
+                b'base_url = "https://example.test/openai/v1"\nwire_api = "responses"\n\n[model_providers.legion-foundry.auth]\n'
+                b'command = "fixture-az"\nargs = ["account", "get-access-token", "--resource", "https://cognitiveservices.azure.com", "--query", "accessToken", "-o", "tsv"]\n'
+                b"refresh_interval_ms = 1800000\n"
+            ),
+        ),
+    ],
+)
+def test_foundry_account_config_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, make_agent: Callable[[Path], Agent], filename: str, expected: bytes) -> None:
+    monkeypatch.setattr(_az, "az", lambda: Path("fixture-az"))
+    agent = make_agent(tmp_path)
+    assert configure(agent, tmp_path, recipe(agent.tool))
+    assert (tmp_path / filename).read_bytes() == expected
 
 
 @pytest.mark.parametrize("argument", ["--help", "--version", "--account", "--"])
@@ -242,44 +267,19 @@ def test_invalid_foundry_alias_does_not_write_tool_config(tmp_path: Path, monkey
     assert not (home / ".legion" / "agents" / "claude-a" / "settings.json").exists()
 
 
-def test_copilot_provider_file_is_exclusive_and_expiry_uses_injected_time(tmp_path: Path) -> None:
-    folder = tmp_path / "temp"
-    folder.mkdir()
-    expired = folder / "copilot-providers-100-00000000-0000-0000-0000-000000000001.json"
-    fresh = folder / "copilot-providers-200-00000000-0000-0000-0000-000000000002.json"
-    expired.write_text("old", encoding="utf-8")
-    fresh.write_text("new", encoding="utf-8")
-    copilot.cleanup(folder, now=150)
-    assert not expired.exists()
-    assert fresh.read_text(encoding="utf-8") == "new"
-    with pytest.raises(FileExistsError):
-        copilot.write_provider(fresh, ProviderFile(providers=[], models=[]))
-    assert fresh.read_text(encoding="utf-8") == "new"
-
-
-def test_copilot_provider_json_uses_typed_camel_case_model(tmp_path: Path) -> None:
-    agent = Agent.model_validate(
-        {
-            "id": "copilot-a",
-            "tool": "copilot",
-            "configDir": str(tmp_path / "config"),
-            "provider": {"kind": "foundry", "endpoint": "https://example.test", "default": "claude-a", "deployments": [{"name": "claude-a"}]},
-        }
-    )
-    token = AzAccessToken.model_validate({"accessToken": "secret", "expires_on": 4102444800})
-    launch = copilot.launch(agent, tmp_path, token, now=1)
-    assert launch.provider_file is not None
-    assert isinstance(launch.provider_file[1], ProviderFile)
-    data = json.loads(launch.provider_file[1].model_dump_json(by_alias=True))
-    assert data["providers"][0]["bearerToken"] == "secret"
-    assert data["models"][0]["wireModel"] == "claude-a"
+def test_provider_file_is_exclusive(tmp_path: Path) -> None:
+    fresh = tmp_path / "provider.json"
+    fresh.write_bytes(b"existing")
+    with pytest.raises(FileExistsError), provider_file((fresh, b"fixture")):
+        pytest.fail("opened an existing provider file")
+    assert fresh.read_bytes() == b"existing"
 
 
 @pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits")
-def test_copilot_provider_file_starts_private(tmp_path: Path) -> None:
+def test_provider_file_starts_private(tmp_path: Path) -> None:
     path = tmp_path / "provider.json"
-    copilot.write_provider(path, ProviderFile(providers=[], models=[]))
-    assert stat.S_IMODE(path.stat().st_mode) == 0o600
+    with provider_file((path, b"fixture")):
+        assert stat.S_IMODE(path.stat().st_mode) == 0o600
 
 
 def test_run_missing_settings_is_one_line(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -382,19 +382,12 @@ def test_models_uses_fresh_settings_after_discovery(tmp_path: Path, monkeypatch:
         return FoundryDiscovery(source="management", error="", deployments=[DiscoveredDeployment(name="claude-a", model="claude-a")])
 
     monkeypatch.setattr(_discovery, "discover", discover)
-    monkeypatch.setattr(_accounts, "recipe", lambda _agent: SimpleNamespace(configure=lambda *_args: False))
     _accounts.models(home, "claude-a", ["claude-a"], "claude-a", None, False, False)
     assert json.loads(path.read_text(encoding="utf-8"))["agents"][0]["provider"]["deployments"][0]["alias"] == "sonnet"
 
 
-def test_copilot_cleanup_survives_a_file_that_another_launch_just_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    gone = tmp_path / "copilot-providers-100-00000000-0000-0000-0000-000000000001.json"
-    monkeypatch.setattr(Path, "glob", lambda _self, _pattern: [gone])
-    copilot.cleanup(tmp_path, now=150)
-
-
-def test_tool_with_foundry_descriptor_but_no_recipe_is_refused_in_one_line_before_az(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    fourth = next(item for item in load_descriptors(ToolDescriptor, "tool.json") if item.id == "codex").model_copy(update={"id": "fourth"})
+def test_tool_without_foundry_support_is_refused_before_az(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    fourth = next(item for item in load_descriptors(ToolDescriptor, "tool.json") if item.id == "codex").model_copy(update={"id": "fourth", "foundry": None})
     monkeypatch.setattr(_accounts, "get_tool", lambda _tool_id: fourth)
     monkeypatch.setattr(_discovery, "discover", lambda *_args: pytest.fail("az ran"))
     with pytest.raises(_accounts.AccountError, match="tool 'fourth' does not support Foundry"):
@@ -405,9 +398,9 @@ def test_codex_config_that_already_says_the_same_is_left_alone_in_any_quote_styl
     home = tmp_path / "home"
     folder = home / "config"
     folder.mkdir(parents=True)
-    monkeypatch.setattr(codex, "az", lambda: Path("/fake/az"))
+    monkeypatch.setattr(_az, "az", lambda: Path("fixture-az"))
     agent = codex_agent(folder)
-    assert codex.configure(agent, home)
+    assert configure(agent, home, recipe(agent.tool))
     config = folder / "config.toml"
     text = config.read_text(encoding="utf-8")
     text = text.replace('model = "gpt-4"', "model = 'gpt-4'")
@@ -415,7 +408,7 @@ def test_codex_config_that_already_says_the_same_is_left_alone_in_any_quote_styl
     end = text.index("]", start) + 1
     text = text[:start] + 'args = [\n  "account",\n  "get-access-token",\n  "--resource",\n  "https://cognitiveservices.azure.com",\n  "--query",\n  "accessToken",\n  "-o",\n  "tsv",\n]' + text[end:]
     config.write_bytes(text.encode("utf-8"))
-    assert not codex.configure(agent, home)
+    assert not configure(agent, home, recipe(agent.tool))
     assert config.read_bytes() == text.encode("utf-8")
 
 
@@ -427,11 +420,11 @@ def test_claude_settings_with_a_byte_order_mark_keep_it_and_are_not_rewritten_wh
     agent = claude_agent(folder)
     path = folder / "settings.json"
     path.write_bytes(b"\xef\xbb\xbf" + b'{"theme": "dark"}' + newline.encode())
-    assert claude.configure(agent, home)
+    assert configure(agent, home, recipe(agent.tool))
     written = path.read_bytes()
     assert written.startswith(b"\xef\xbb\xbf")
     assert (b"\r\n" in written) == (newline == "\r\n")
-    assert not claude.configure(agent, home)
+    assert not configure(agent, home, recipe(agent.tool))
     assert path.read_bytes() == written
 
 
@@ -441,5 +434,5 @@ def test_claude_settings_that_are_not_json_are_refused_and_left_as_they_are(tmp_
     (folder / "settings.json").write_text("[1]", encoding="utf-8")
     agent = claude_agent(folder)
     with pytest.raises(ValueError, match=r"settings\.json is not valid JSON; fix or remove it"):
-        claude.configure(agent, tmp_path)
+        configure(agent, tmp_path, recipe(agent.tool))
     assert (folder / "settings.json").read_text(encoding="utf-8") == "[1]"

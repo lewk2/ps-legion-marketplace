@@ -1,5 +1,6 @@
 # Exercise the lifecycle through Click, executable CLIs, and the files they leave.
 
+import hashlib
 import io
 import json
 import os
@@ -7,7 +8,9 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
+import zipfile
 from collections.abc import (
     Callable,
     Iterator,
@@ -15,12 +18,12 @@ from collections.abc import (
     Sequence,
 )
 from contextlib import redirect_stderr, redirect_stdout, suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import partialmethod
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
-from typing import Any
+from typing import Any, Literal
 
 import psutil
 import pytest
@@ -36,19 +39,28 @@ from fake_cli import (
     plugin_root,
     write_shim,
 )
-from launcher_fakes import agent, only_on_path
+from launcher_fakes import agent, only_on_path, recording_cli
 from legion.cli import main
-from legion.core import _process, _stop_event
-from legion.core._apply import apply
+from legion.core import _process, _stop_event, _validate
+from legion.core import _lifetime
+from legion.core._exchange_archive import EXCHANGE_PROTOCOL
+from legion.core._apply import (
+    Plan,
+    Step,
+    StepResult,
+    apply,
+)
 from legion.core._home import create_guardian
-from legion.core._run import RunResult
-from settings_fakes import settings_for
+from legion.core._run import CommandTimeoutError, RunResult
+from settings_fakes import save_settings, settings_for
+from ssh_fake import seed_worker_identity
 
 from legion.core._settings_models import Agent, Worker
-from legion.services.dispatch import _contained, _journal
+from legion.services.dispatch import _contained, _journal, _tool_version
 from legion.services.installation import (
     _constraints,
     _knowledge_hub,
+    _tool_install,
     _user_path,
     _uv_tool,
 )
@@ -60,13 +72,15 @@ from legion.services.lifecycle import (
 )
 from legion.services.repository._repository import write_guardian
 from legion.services.workers import _container
+from waiting import WaitTimeoutError, eventually
 
 REPO = Path(__file__).resolve().parents[3]
 TEST_GIT = shutil.which("git")
 WAITING = "Waiting for running Legion sessions to exit..."
 REMOVAL = "legion command removal scheduled." if sys.platform == "win32" else "legion command removed."
 PURGE = "legion command removal scheduled, followed by Legion data removal." if sys.platform == "win32" else "legion command removed and Legion data purged."
-NO_CLI = "No coding CLI is installed. Run legion setup to install one."
+NO_CLI = "No coding CLI that can host a Legion Guardian was found."
+NEXT_CLI = NO_CLI + "\nNext: open a new terminal and run `legion tool install --tool claude` to preview.\nAdd `--yes` to install the CLI.\nThen run `legion install` again to install the plugin.\n"
 QUESTION = "Apply? [y/N]"
 UPDATED = "987.6.5"
 OLD_CHANNEL_ROWS = "Replace accounts in each channel row with its guardian in personalisation.json, then run legion validate."
@@ -147,13 +161,12 @@ class Lifecycle:
 
     def await_removal(self, *paths: Path) -> None:
         pending = (self.uv, self.home / ".legion/run/stop", *paths)
-        deadline = time.monotonic() + 15
-        while any(path.exists() for path in pending):
-            if time.monotonic() > deadline:
-                log = self.home / ".legion/temp/uv-tool.log"
-                detail = log.read_text(encoding="utf-8") if log.exists() else ""
-                pytest.fail(f"Handover left {[path for path in pending if path.exists()]}\n{detail}")
-            time.sleep(0.05)
+        try:
+            eventually(lambda: not any(path.exists() for path in pending), "handover to remove its pending files")
+        except WaitTimeoutError as error:
+            log = self.home / ".legion/temp/uv-tool.log"
+            detail = log.read_text(encoding="utf-8") if log.exists() else ""
+            pytest.fail(f"{error}: {[path for path in pending if path.exists()]}\n{detail}")
 
 
 @pytest.fixture
@@ -162,7 +175,7 @@ def lifecycle(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Lifecycle:
     home.mkdir()
     for name in ("HOME", "USERPROFILE"):
         monkeypatch.setenv(name, str(home))
-    for name in (*CONFIG.values(), "FAKE_CLI_FAIL", "FAKE_CLI_FAIL_FOLDER", "FAKE_UV_FAIL", "FAKE_UV_EXTRAS_LISTING", "LEGION_BOOTSTRAP_POWERSHELL"):
+    for name in (*CONFIG.values(), "FAKE_CLI_FAIL", "FAKE_CLI_FAIL_FOLDER", "FAKE_UV_FAIL", "FAKE_UV_EXTRAS_LISTING", "LEGION_BOOTSTRAP_POWERSHELL", "LEGION_BOOTSTRAP_PATH"):
         monkeypatch.delenv(name, raising=False)
     bin_dir = tmp_path.resolve() / "bin with spaces"
     write_shim(bin_dir, "uv", Path(__file__).with_name("fake_uv.py"))
@@ -192,17 +205,22 @@ def recorded_tool_commands(monkeypatch: pytest.MonkeyPatch) -> None:
         cwd: Path | None = None,
         *,
         progress: Callable[[str], None] | None = None,
+        stdout_limit: int | None = None,
     ) -> RunResult:
         assert timeout is None or timeout > 0
+        assert stdout_limit is None or stdout_limit > 0
         tool = Path(command).stem
         out, err = io.StringIO(), io.StringIO()
         with monkeypatch.context() as invocation, redirect_stdout(out), redirect_stderr(err):
             if cwd is not None:
                 invocation.chdir(cwd)
             if env is not None:
-                for name in (*CONFIG.values(), "NO_COLOR"):
-                    if name in env:
-                        invocation.setenv(name, env[name])
+                if tool == "uv":
+                    assert env["HOME"] == os.environ["HOME"]
+                    assert env["UV_TOOL_BIN_DIR"] == os.environ["UV_TOOL_BIN_DIR"]
+                    assert "LEGION_BOOTSTRAP_PATH" not in env
+                    assert "UV_PROJECT_ENVIRONMENT" not in env
+                invocation.setattr(os, "environ", dict(env))
             if tool == "uv":
                 code = fake_uv.main(list(arguments))
             else:
@@ -214,9 +232,351 @@ def recorded_tool_commands(monkeypatch: pytest.MonkeyPatch) -> None:
                 progress(line)
         return RunResult(exit_code=code, output=output, error=err.getvalue(), timed_out=False)
 
+    monkeypatch.setattr(_tool_version, "run_command", invoke)
     monkeypatch.setattr(_plugins, "run_command", invoke)
     monkeypatch.setattr(_uv_tool, "run_command", invoke)
     monkeypatch.setattr(_constraints, "run_command", invoke)
+
+
+def test_copilot_plugin_commands_use_an_isolated_account_environment(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    entry = _catalog.catalog_tool(_catalog.load_catalog(REPO, "main"), "copilot")
+    folder = tmp_path / "account"
+    folder.mkdir()
+    tokens = ("GH_TOKEN", "GITHUB_TOKEN", "COPILOT_GITHUB_TOKEN")
+    for name in (*tokens, "GH_CONFIG_DIR", "COPILOT_HOME"):
+        monkeypatch.setenv(name, "fixture-ambient")
+
+    def run(_command: str, arguments: list[str], *, env: dict[str, str], **_kwargs: object) -> RunResult:
+        assert arguments[-3:] == ["plugin", "list", "--json"]
+        assert not {key.upper() for key in env}.intersection(tokens)
+        assert env["COPILOT_HOME"] == str(folder)
+        config = Path(env["GH_CONFIG_DIR"])
+        assert config.is_dir()
+        assert list(config.iterdir()) == []
+        return RunResult(exit_code=0, output="[]", error="", timed_out=False)
+
+    monkeypatch.setattr(_plugins, "run_command", run)
+    assert _plugins.registered_copy(entry, folder, source=_plugins.Source("BlackGad/ps-legion-marketplace", "release")) is None
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_account_add_repeats_with_an_explicit_fork(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+    lifecycle.enable("codex")
+    catalog = _catalog.load_catalog(lifecycle.source, "release")
+    monkeypatch.setattr(_lifecycle, "load_catalog", lambda *_args: catalog)
+    args = ("account", "add", "codex", "codex1", "--source", "sample/fork", "--yes")
+    folder = lifecycle.account("codex")
+    monkeypatch.setenv("FAKE_CLI_MARKETPLACE_CHECKOUT", str(lifecycle.source))
+    monkeypatch.setenv("FAKE_CLI_MARKETPLACE_REPO", "sample/fork")
+
+    lifecycle.invoke(*args)
+    previous = calls(folder / "fake-cli.log")
+    result = lifecycle.invoke(*args)
+    assert "skip: account codex1 (already done)" in result.output
+    assert all("list" in call for call in calls(folder / "fake-cli.log")[len(previous) :])
+
+
+@pytest.mark.parametrize("selection", ["checkout", "fork", "main", "default", "default-wrong-root"])
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_unverified_marketplace_repair(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, selection: str) -> None:
+    lifecycle.enable("claude")
+    lifecycle.install()
+    folder = lifecycle.outlander("claude")
+    state_file = folder / "fake-cli.json"
+    state = read_json(state_file)
+    unverified = {"root": str(lifecycle.home)} if selection == "default-wrong-root" else {"source": "unknown"}
+    state["marketplaces"] = {"ps-legion-marketplace": unverified}
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+    entry = _catalog.catalog_tool(_catalog.load_catalog(lifecycle.source, "release"), "claude")
+
+    locations = {"checkout": lifecycle.source, "fork": "sample/fork"}
+    source = _plugins.Source.resolve(locations.get(selection, "BlackGad/ps-legion-marketplace"), "main" if selection == "main" else "release", selection in locations)
+    if selection.startswith("default"):
+        with pytest.raises(_plugins.PluginError, match="origin could not be verified"):
+            _plugins.install(entry, folder, source, False, lambda _line: None)
+    else:
+        lines: list[str] = []
+        monkeypatch.setenv("FAKE_CLI_MARKETPLACE_CHECKOUT", str(lifecycle.source))
+        if selection == "fork":
+            monkeypatch.setenv("FAKE_CLI_MARKETPLACE_REPO", "sample/fork")
+        _plugins.install(entry, folder, source, False, lines.append)
+        ordered("\n".join(lines), f"claude plugin uninstall {PLUGIN}", "claude plugin marketplace remove", "claude plugin marketplace add")
+        lifecycle.assert_plugin("claude", folder, lifecycle.version)
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_codex_refuses_ambiguous_plugin_listing(lifecycle: Lifecycle) -> None:
+    lifecycle.enable("codex")
+    lifecycle.install()
+    folder = lifecycle.outlander("codex")
+    state_file = folder / "fake-cli.json"
+    state = read_json(state_file)
+    state["plugins"].append(PLUGIN)
+    state_file.write_text(json.dumps(state), encoding="utf-8")
+
+    result = lifecycle.install(code=1)
+    assert "codex plugin listing is ambiguous" in result.output
+    assert read_json(state_file) == state
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_worker_apply_installs_then_skips_without_asking(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_lifetime, "administrator", lambda: False)
+    monkeypatch.chdir(lifecycle.home)
+    (lifecycle.home / "BlackGad/ps-legion-marketplace").mkdir(parents=True)
+    git = lifecycle.bin_dir / ("git.exe" if sys.platform == "win32" else "git")
+    git.touch(mode=0o700)
+    monkeypatch.setenv("UV_TOOL_BIN_DIR", str(lifecycle.home / ".local/bin"))
+    monkeypatch.setattr(_tool_install, "run_command", lambda *_args, **_kwargs: RunResult(exit_code=0, output="git version 2.43.0\n", error="", timed_out=False))
+
+    initial = lifecycle.invoke("_worker-apply").stdout.splitlines()
+    assert f"legion-step legion installed {lifecycle.version}" in initial
+    assert not any(line.startswith("legion-step plugin ") for line in initial)
+    assert "legion-step git skip 2.43.0" in initial
+    assert QUESTION not in initial
+
+    repeated = lifecycle.invoke("_worker-apply").stdout.splitlines()
+    assert f"legion-step legion skip {lifecycle.version}" in repeated
+    assert not any(line.startswith("legion-step plugin ") for line in repeated)
+    assert QUESTION not in repeated
+
+    lifecycle.invoke("_worker-apply", "--ref", "main")
+    assert (lifecycle.home / _uv_tool.SOURCE_RECEIPT).read_text(encoding="utf-8") == "worker main\n"
+    launcher = shutil.which("legion", path=str(lifecycle.home / ".local/bin"))
+    assert launcher is not None
+    Path(launcher).unlink()
+    lifecycle.invoke("_worker-apply", "--ref", "main")
+    assert Path(launcher).is_file()
+    monkeypatch.setenv("FAKE_CLI_MARKETPLACE_CHECKOUT", str(lifecycle.source))
+    lifecycle.enable("codex")
+    protocol = str(EXCHANGE_PROTOCOL)
+    identity = seed_worker_identity(lifecycle.home)
+    lifecycle.invoke("_remote", "account-add", protocol, identity, "codex1", "codex")
+    with monkeypatch.context() as query:
+        listing = Mock(side_effect=AssertionError("account should read plugin files without listing tools"))
+        query.setattr(_plugins, "registered_copy", listing)
+        result = lifecycle.invoke("_remote", "account", protocol, identity, "codex1")
+        assert json.loads(result.stdout) == {"state": "ok", "tool": "codex"}
+        listing.assert_not_called()
+    registration = read_json(lifecycle.account("codex") / "fake-cli.json")["marketplaces"]["ps-legion-marketplace"]
+    assert registration["source"]["ref"] == "main"
+    lifecycle.publish_update()
+    updated = lifecycle.invoke("_worker-apply", "--ref", "main").stdout.splitlines()
+    assert f"legion-step plugin updated {UPDATED}" in updated
+    assert f"legion-step legion skip {lifecycle.version}" in updated
+    assert not lifecycle.outlander("codex").exists()
+    assert "legion-step plugin skip" in lifecycle.invoke("_worker-apply", "--ref", "main").stdout.splitlines()
+    # Same version, new files: the installer's change result decides, not the version string.
+    (lifecycle.source / "plugins/legion/skills").mkdir()
+    (lifecycle.source / "plugins/legion/skills/changed.md").write_text("changed", encoding="utf-8")
+    same_version = lifecycle.invoke("_worker-apply", "--ref", "main").stdout.splitlines()
+    assert f"legion-step plugin updated {UPDATED}" in same_version
+    assert "legion-step plugin skip" in lifecycle.invoke("_worker-apply", "--ref", "main").stdout.splitlines()
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+@pytest.mark.parametrize("missing", [False, True], ids=["present", "missing"])
+def test_worker_apply_keeps_a_newer_legion_only_with_its_launcher(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, missing: bool) -> None:
+    monkeypatch.setattr(_lifetime, "administrator", lambda: False)
+    git = lifecycle.bin_dir / ("git.exe" if sys.platform == "win32" else "git")
+    git.touch(mode=0o700)
+    monkeypatch.setenv("UV_TOOL_BIN_DIR", str(lifecycle.home / ".local/bin"))
+    monkeypatch.setattr(_tool_install, "run_command", lambda *_args, **_kwargs: RunResult(exit_code=0, output="git version 2.43.0\n", error="", timed_out=False))
+    lifecycle.invoke("_worker-apply")
+    state = read_json(lifecycle.uv)
+    state["version"] = UPDATED
+    lifecycle.uv.write_text(json.dumps(state), encoding="utf-8")
+    receipt = lifecycle.home / _uv_tool.SOURCE_RECEIPT
+    launcher = shutil.which("legion", path=str(lifecycle.home / ".local/bin"))
+    assert launcher is not None
+    if missing:
+        Path(launcher).unlink()
+    output = lifecycle.invoke("_worker-apply", "--ref", "main").stdout.splitlines()
+    assert Path(launcher).is_file()
+    if missing:
+        assert f"legion-step legion updated {lifecycle.version}" in output
+        assert read_json(lifecycle.uv)["version"] == lifecycle.version
+        assert receipt.read_text(encoding="utf-8") == "worker main\n"
+        return
+    assert f"legion-step legion skip {UPDATED}" in output
+    assert read_json(lifecycle.uv) == state
+    assert receipt.read_text(encoding="utf-8") == "worker release\n"
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_worker_apply_installs_missing_git_only_on_windows(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_lifetime, "administrator", lambda: False)
+    monkeypatch.chdir(lifecycle.home)
+    monkeypatch.setenv("UV_TOOL_BIN_DIR", str(lifecycle.home / ".local/bin"))
+    monkeypatch.setattr(_user_path, "persistent_folders", lambda: [folder for folder in _user_path.user_path().split(";") if folder])
+
+    requests: list[str] = []
+    archive = lifecycle.home / "MinGit.zip"
+    with zipfile.ZipFile(archive, "w") as contents:
+        contents.writestr("cmd/git.exe", b"fixture git")
+    url = "https://fixture.invalid/MinGit.zip"
+    metadata = {"assets": [{"name": "MinGit-2.43.0-64-bit.zip", "digest": "sha256:" + hashlib.sha256(archive.read_bytes()).hexdigest(), "browser_download_url": url}]}
+
+    def download(address: str, target: Path, _timeout: int) -> None:
+        requests.append(address)
+        assert address == url
+        shutil.copyfile(archive, target)
+
+    def version(command: str, arguments: Sequence[str], **_kwargs: object) -> RunResult:
+        assert Path(command).read_bytes() == b"fixture git"
+        assert arguments == ["--version"]
+        return RunResult(exit_code=0, output="git version 2.43.0.windows.1", error="", timed_out=False)
+
+    monkeypatch.setattr(_tool_install, "download", download)
+    monkeypatch.setattr(_tool_install, "get_bytes", lambda *_args: json.dumps(metadata).encode())
+    monkeypatch.setattr(_tool_install, "run_command", version)
+    if sys.platform == "win32":
+        assert "legion-step git installed 2.43.0.windows.1" in lifecycle.invoke("_worker-apply").stdout
+        assert "legion-step git skip 2.43.0.windows.1" in lifecycle.invoke("_worker-apply").stdout
+        assert requests == [url]
+    else:
+        assert lifecycle.invoke("_worker-apply", code=1).stdout.strip() == "legion-step git failed"
+        assert not requests
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+@pytest.mark.parametrize("platform", ["windows", "linux", "macos"])
+def test_worker_apply_reruns_official_vendor_recipes_and_compares_versions(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, platform: str) -> None:
+    monkeypatch.setattr(_lifetime, "administrator", lambda: False)
+    monkeypatch.setattr(_tool_install, "current_platform", lambda: platform)
+    monkeypatch.chdir(lifecycle.home)
+    monkeypatch.setenv("UV_TOOL_BIN_DIR", str(lifecycle.home / ".local/bin"))
+    lifecycle.enable("claude", "codex")
+    git = lifecycle.bin_dir / ("git.exe" if sys.platform == "win32" else "git")
+    git.touch(mode=0o700)
+    versions = {"git": "2.43.0", "claude": "1.2.3", "codex": "4.5.6"}
+    vendor_runs: list[str] = []
+    fail = False
+
+    def download(url: str, target: Path, _timeout: int) -> None:
+        tool = "claude" if url == "https://claude.ai/install.ps1" else "codex"
+        assert url in ("https://claude.ai/install.ps1", "https://chatgpt.com/codex/install.ps1")
+        target.write_text(tool, encoding="ascii")
+
+    def run_vendor(command: str, arguments: Sequence[str], **_kwargs: object) -> RunResult:
+        tool = Path(command).stem
+        if arguments == ["--version"]:
+            return RunResult(exit_code=0, output=f"{tool} {versions[tool]}", error="", timed_out=False)
+        if platform == "windows":
+            assert tool == "powershell"
+            assert "-NonInteractive" in arguments
+            tool = Path(arguments[-1]).read_text(encoding="ascii")
+        else:
+            assert tool == "bash"
+            assert arguments[0] == "-c"
+            assert arguments[1].startswith("exec </dev/null; set -o pipefail; curl ")
+            tool = "claude" if "https://claude.ai/install.sh" in arguments[1] else "codex"
+            assert tool == "claude" or "https://chatgpt.com/codex/install.sh" in arguments[1]
+        vendor_runs.append(tool)
+        if fail:
+            return RunResult(exit_code=1, output="", error="", timed_out=False)
+        if tool == "claude":
+            versions[tool] = "1.2.4"
+        return RunResult(exit_code=0, output="", error="", timed_out=False)
+
+    monkeypatch.setattr(_tool_install, "download", download)
+    monkeypatch.setattr(_tool_install, "run_command", run_vendor)
+    outputs = lifecycle.invoke("_worker-apply", "claude", "codex").stdout.splitlines()
+    assert "legion-step claude updated 1.2.4" in outputs
+    assert "legion-step codex refreshed 4.5.6" in outputs
+    outputs = lifecycle.invoke("_worker-apply", "claude", "codex").stdout.splitlines()
+    assert "legion-step claude refreshed 1.2.4" in outputs
+    assert "legion-step codex refreshed 4.5.6" in outputs
+    assert vendor_runs == ["claude", "codex", "claude", "codex"]
+    fail = True
+    outputs = lifecycle.invoke("_worker-apply", "claude", "codex", code=1).stdout.splitlines()
+    assert outputs[-1] == "legion-step claude failed"
+    assert vendor_runs[-1] == "claude"
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+@pytest.mark.parametrize("platform", ["windows", "linux"])
+def test_worker_apply_uses_the_copilot_recipe_for_its_platform(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, platform: str) -> None:
+    monkeypatch.setattr(_lifetime, "administrator", lambda: False)
+    monkeypatch.setattr(_tool_install, "current_platform", lambda: platform)
+    monkeypatch.chdir(lifecycle.home)
+    monkeypatch.setenv("UV_TOOL_BIN_DIR", str(lifecycle.home / ".local/bin"))
+    suffix = ".exe" if sys.platform == "win32" else ""
+    for tool in ("git", "node", "npm"):
+        (lifecycle.bin_dir / f"{tool}{suffix}").touch(mode=0o700)
+    asset = b"fixture MSI"
+    url = "https://fixture.invalid/copilot-x64.msi"
+    metadata = {"assets": [{"name": "copilot-x64.msi", "digest": "sha256:" + hashlib.sha256(asset).hexdigest(), "browser_download_url": url}]}
+    installs: list[str] = []
+
+    def download(address: str, target: Path, _timeout: int) -> None:
+        assert address == url
+        target.write_bytes(asset)
+
+    def command(executable: str, arguments: Sequence[str], **_kwargs: object) -> RunResult:
+        tool = Path(executable).stem
+        if list(arguments) == ["--version"]:
+            version = {"git": "2.43.0", "node": "v22.0.0", "copilot": "1.0.125"}[tool]
+            return RunResult(exit_code=0, output=version, error="", timed_out=False)
+        if tool == "msiexec":
+            assert Path(arguments[1]).read_bytes() == asset
+            assert list(arguments[2:]) == ["/qn", "/norestart", 'ALLUSERS=""']
+        else:
+            assert tool == "npm"
+            assert list(arguments) == ["install", "-g", "@github/copilot"]
+        installs.append(tool)
+        (lifecycle.bin_dir / f"copilot{suffix}").touch(mode=0o700)
+        return RunResult(exit_code=0, output="", error="", timed_out=False)
+
+    monkeypatch.setattr(_tool_install, "get_bytes", lambda *_args: json.dumps(metadata).encode())
+    monkeypatch.setattr(_tool_install, "download", download)
+    monkeypatch.setattr(_tool_install, "run_command", command)
+    output = lifecycle.invoke("_worker-apply", "copilot").stdout
+    assert "legion-step copilot installed 1.0.125" in output
+    assert installs == ["msiexec" if platform == "windows" else "npm"]
+    assert not lifecycle.settings.exists()
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+@pytest.mark.parametrize("tool", ["claude", "codex"])
+def test_worker_account_add_retries_plugin_install(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, tool: str) -> None:
+    monkeypatch.setattr(_lifetime, "administrator", lambda: False)
+    monkeypatch.setenv("FAKE_CLI_MARKETPLACE_CHECKOUT", str(lifecycle.source))
+    lifecycle.enable(tool)
+    protocol = str(EXCHANGE_PROTOCOL)
+    identity = seed_worker_identity(lifecycle.home)
+    query = ["_remote", "account", protocol, identity, f"{tool}1"]
+    add = ["_remote", "account-add", protocol, identity, f"{tool}1", tool]
+    with monkeypatch.context() as failing:
+        failing.setenv("FAKE_CLI_FAIL", "add" if tool == "codex" else "install")
+        assert lifecycle.invoke(*add, code=2).stdout.strip() == "could not complete the worker request"
+    assert json.loads(lifecycle.invoke(*query).stdout) == {"state": "absent", "tool": tool}
+    assert lifecycle.invoke(*add).stdout.strip() == "added"
+    lifecycle.assert_plugin(tool, lifecycle.account(tool), lifecycle.version)
+    assert lifecycle.invoke(*add).stdout.strip() == f"skip: account {tool}1 (already done)"
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+@pytest.mark.parametrize("contents", [b"", b'cli_auth_credentials_store = "file"\nother = true\n', b"other = true\n"])
+def test_worker_codex_add_preserves_filled_config(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, contents: bytes) -> None:
+    monkeypatch.setattr(_lifetime, "administrator", lambda: False)
+    monkeypatch.setenv("FAKE_CLI_MARKETPLACE_CHECKOUT", str(lifecycle.source))
+    lifecycle.enable("codex")
+    protocol = str(EXCHANGE_PROTOCOL)
+    identity = seed_worker_identity(lifecycle.home)
+    add = ["_remote", "account-add", protocol, identity, "codex1", "codex"]
+    # Leave a profile that the worker has saved but whose plugin install did not finish.
+    with monkeypatch.context() as failing:
+        failing.setenv("FAKE_CLI_FAIL", "add")
+        lifecycle.invoke(*add, code=2)
+    config = lifecycle.account("codex") / "config.toml"
+    config.write_bytes(contents)
+    if contents == b"other = true\n":
+        assert "Set cli_auth_credentials_store" in lifecycle.invoke(*add, code=2).stdout
+        assert not (plugin_root("codex", config.parent) / "plugin.json").exists()
+    else:
+        assert lifecycle.invoke(*add).stdout.strip() == "added"
+    assert config.read_bytes() == (contents or b'cli_auth_credentials_store = "file"\n')
 
 
 @pytest.mark.usefixtures("recorded_tool_commands")
@@ -261,7 +621,7 @@ def test_update_scans_the_plugin_cache_once_after_the_announced_probes(lifecycle
 
 
 @pytest.mark.usefixtures("recorded_tool_commands")
-def test_update_displays_the_id_of_a_custom_catalog_tool(lifecycle: Lifecycle) -> None:
+def test_update_and_install_use_a_custom_catalog_tool(lifecycle: Lifecycle) -> None:
     lifecycle.enable("codex")
     lifecycle.outlander("codex").mkdir()
     path = lifecycle.source / "plugins/legion/tools.json"
@@ -273,6 +633,10 @@ def test_update_displays_the_id_of_a_custom_catalog_tool(lifecycle: Lifecycle) -
     output = lifecycle.invoke("update", "--source", str(lifecycle.source), "--dry-run").output
 
     ordered(output, "Checking custom marketplaces", "Checking custom plugins", "Preview complete. Nothing changed.")
+
+    output = lifecycle.install().output
+    ordered(output, "Install legion for custom", f"installed legion {lifecycle.version}", NEXT_CLI)
+    lifecycle.assert_plugin("codex", lifecycle.outlander("codex"), lifecycle.version)
 
 
 @pytest.mark.usefixtures("recorded_tool_commands")
@@ -314,7 +678,8 @@ def test_update_reports_one_result_when_planning_raises_unexpectedly(lifecycle: 
 @pytest.mark.usefixtures("recorded_tool_commands")
 def test_update_repairs_interrupted_hub_initialization(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, interrupted: str | None) -> None:
     monkeypatch.setattr(_user_path, "persistent_folders", list)
-    lifecycle.settings.parent.mkdir(parents=True)
+    lifecycle.install()
+    lifecycle.settings.parent.mkdir(parents=True, exist_ok=True)
     lifecycle.settings.write_text('{"schemaVersion":1,"agents":[],"channels":[],"knowledgeEnabled":true}', encoding="utf-8")
     _knowledge_hub.initialize(lifecycle.home, [])
     hub = lifecycle.home / ".legion/knowledge"
@@ -356,8 +721,9 @@ def test_update_repairs_interrupted_hub_initialization(lifecycle: Lifecycle, mon
     if interrupted == "initial-commit":
         assert not head.exists()
 
-    lifecycle.invoke(*arguments, "--yes")
+    result = lifecycle.invoke(*arguments, "--yes")
 
+    assert "Relaunch" not in result.output
     assert read_json(pointer)["hub_path"] == ("~/.legion/knowledge" if interrupted == "pointer" else "~/other-hub")
     if interrupted == "initial-commit":
         assert head.exists()
@@ -405,8 +771,263 @@ def test_lifecycle_targets_keep_stock_and_host_accounts_and_skip_guests(lifecycl
     ]
 
     settings = settings_for(*agents)
-    settings.workers = [Worker(id="build-box", identity="a" * 32)]
+    settings.workers = [Worker(id="build-box", identity="a" * 32, os="linux")]
     assert _targets.folders(lifecycle.home, entry, settings) == [(outlander, tool), (managed, tool)]
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("with_codex", [False, True])
+def test_install_skips_copilot_stand_in_and_installs_legion(lifecycle: Lifecycle, with_codex: bool) -> None:
+    stand_in = lifecycle.bin_dir / "stand-in.py"
+    stand_in.write_text("import sys\nprint('GitHub Copilot CLI was not found.' * 100, file=sys.stderr)\nsys.exit(127)\n", encoding="utf-8")
+    write_shim(lifecycle.bin_dir, "copilot", stand_in)
+    if with_codex:
+        lifecycle.enable("codex")
+
+    output = lifecycle.install().output
+
+    ordered(output, "skip: copilot (could not verify the Copilot CLI version on PATH)\nnpm install -g @github/copilot", "Refresh the legion command", f"legion command {lifecycle.version} installed")
+    assert "GitHub Copilot CLI was not found" not in output
+    assert "Install legion for copilot" not in output
+    assert "Install failed." not in output
+    assert read_json(lifecycle.uv)["version"] == lifecycle.version
+    if with_codex:
+        lifecycle.assert_plugin("codex", lifecycle.outlander("codex"), lifecycle.version)
+        assert NO_CLI not in output
+    else:
+        assert output.endswith(NEXT_CLI)
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+@pytest.mark.parametrize("rejected", [("claude",), tuple(CONFIG)])
+def test_install_avoids_rejected_guardian_tools(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, rejected: tuple[str, ...]) -> None:
+    lifecycle.enable(*rejected)
+    for tool in rejected:
+        monkeypatch.setitem(fake_cli.BANNERS, tool, "Other CLI 2.1.0")
+
+    output = lifecycle.install().output
+
+    assert "skip: claude (could not verify the Claude Code version on PATH)" in output
+    if len(rejected) == 1:
+        assert output.endswith(NEXT_CLI.replace("--tool claude", "--tool codex"))
+    else:
+        ordered(output, NO_CLI, "command on PATH is not the real CLI")
+        assert "legion tool install" not in output
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+@pytest.mark.parametrize("scenario", ["recipe", "hints", "partial-failure", "linux", "macos"])
+def test_install_with_a_member_cli(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, scenario: str) -> None:
+    plugin = lifecycle.source / "plugins/legion"
+    if scenario == "hints":
+        monkeypatch.setattr(_tool_install, "sys", SimpleNamespace(platform="linux"))
+    elif scenario in ("linux", "macos"):
+        monkeypatch.setattr(_tool_install, "current_platform", lambda: scenario)
+    for tool in CONFIG:
+        skill = Path("skills") / f"legion-{tool}"
+        (plugin / skill).mkdir(parents=True)
+        (plugin / skill / "SKILL.md").touch()
+        descriptor = read_json(REPO / "plugins/legion" / skill / "tool.json")
+        if tool == "claude":
+            descriptor["roles"] = ["member"]
+        elif scenario == "hints":
+            descriptor["install"]["linux"]["commands"] = []
+            descriptor["install"]["linux"]["docs"] = f"Linux instructions for {tool}"
+        elif scenario in ("linux", "macos"):
+            descriptor["install"][scenario]["commands"] = [] if tool == "codex" else [["prepare", "copilot"], ["install", "copilot"]]
+            descriptor["install"][scenario]["docs"] = ""
+        (plugin / skill / "tool.json").write_text(json.dumps(descriptor), encoding="utf-8")
+    monkeypatch.setattr(_validate, "PLUGIN_ROOT", plugin)
+    lifecycle.enable("claude")
+
+    if scenario == "partial-failure":
+        lifecycle.enable("codex")
+        monkeypatch.setenv("FAKE_CLI_FAIL", "plugin add")
+        output = lifecycle.install(code=1).output
+        ordered(output, "failed: codex exited 1", f"installed ({lifecycle.version})", "Install failed.")
+        assert NO_CLI not in output
+    else:
+        output = lifecycle.install().output
+
+    lifecycle.assert_plugin("claude", lifecycle.outlander("claude"), lifecycle.version)
+    if scenario == "recipe":
+        assert output.endswith(NEXT_CLI.replace("--tool claude", "--tool codex"))
+    elif scenario == "hints":
+        assert output.endswith(f"{NO_CLI}\nNext: follow the CLI install hints.\nLinux instructions for codex\nLinux instructions for copilot\nThen run `legion install` again to install the plugin.\n")
+        assert "install.ps1" not in output
+        assert "legion tool install" not in output
+    elif scenario in ("linux", "macos"):
+        assert "skip: copilot (not installed)\nprepare copilot\ninstall copilot\n" in output
+        assert "install.ps1" not in output
+
+
+@pytest.mark.parametrize("member_only", [True, False])
+def test_guardian_without_an_install_hint(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, member_only: bool) -> None:
+    lifecycle.enable("legion")
+    monkeypatch.setattr(_tool_install, "current_platform", lambda: "windows")
+    tool = _tool_install.load_tools()[0]
+    if member_only:
+        tool.roles = ["member"]
+    else:
+        tool.install.windows = None
+        tool.install.hint = ""
+    assert _lifecycle.guardian_hint([tool], {"legion command"}, set()) == [NO_CLI]
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+@pytest.mark.parametrize("verb", ["install", "update"])
+def test_version_probe_reports_timeout(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, verb: str) -> None:
+    lifecycle.enable("codex")
+    probe = Mock(return_value=RunResult(exit_code=-1, output="", error="", timed_out=True))
+    if verb == "update":
+        probe.side_effect = CommandTimeoutError("Child command timed out")
+    monkeypatch.setattr(_tool_version, "run_command", probe)
+    output = lifecycle.invoke(verb, "--source", str(lifecycle.source), "--dry-run").output
+    assert "skip: codex (timed out verifying the Codex version on PATH)" in output
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_declined_install_without_a_cli_omits_guardian_hint(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_tool_install, "current_platform", lambda: "macos")
+    output = lifecycle.install(answer="n\n").output
+    assert "skip: codex (not installed)\nbash -c " in output
+    assert "https://chatgpt.com/codex/install.sh" in output
+    assert "install.ps1" not in output
+    ordered(output, QUESTION, "Nothing changed.")
+    assert NO_CLI not in output
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_scheduled_replacement_omits_guardian_hint(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_uv_tool, "install", Mock(return_value=_uv_tool.Result("scheduled", ("Replacement pending.",))))
+    output = lifecycle.install().output
+    ordered(output, "replacement scheduled", "Replacement pending.")
+    assert NO_CLI not in output
+
+
+@pytest.mark.parametrize("dry_run", [False, True])
+def test_empty_install_plan_ready_targets(dry_run: bool) -> None:
+    changes = Plan("install", dry_run=dry_run, current_targets={"legion command"})
+    results = apply(changes)
+    assert results.ready_targets == (set() if dry_run else {"legion command"})
+    results.ready_targets.clear()
+    assert changes.current_targets == {"legion command"}
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_stock_command_without_a_version_banner_skips_the_probe(lifecycle: Lifecycle, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    lifecycle.enable("codex")
+    entry = _catalog.catalog_tool(_catalog.load_catalog(lifecycle.source, "release"), "codex")
+    skill = Path("skills/legion-codex")
+    (tmp_path / skill).mkdir(parents=True)
+    (tmp_path / skill / "SKILL.md").touch()
+    (tmp_path / "tools.json").write_text('{"schemaVersion":1,"tools":[{"id":"codex"}]}', encoding="utf-8")
+    descriptor = read_json(REPO / "plugins/legion" / skill / "tool.json")
+    del descriptor["versionBanner"]
+    (tmp_path / skill / "tool.json").write_text(json.dumps(descriptor), encoding="utf-8")
+    monkeypatch.setattr(_validate, "PLUGIN_ROOT", tmp_path)
+    progress: list[str] = []
+    assert _targets.stock_problem(entry, progress.append) is None
+    assert not progress
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_install_omits_guardian_hint_when_plugin_failure_skips_command(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+    lifecycle.enable("codex")
+    monkeypatch.setenv("FAKE_CLI_FAIL", "plugin add")
+    output = lifecycle.install(code=1).output
+    ordered(output, "failed: codex exited 1", "skipped (no successful plugin copy)", "Install failed.")
+    assert NO_CLI not in output
+    assert "legion tool install" not in output
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+@pytest.mark.parametrize(
+    ("banner", "reason"),
+    [
+        ("Other CLI 1.0.125.", "could not verify the Copilot CLI version on PATH"),
+        ("GitHub Copilot CLI 1.0.124.", "version 1.0.124 is older than 1.0.125. Update it"),
+    ],
+)
+def test_install_skips_unusable_copilot_on_every_run(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, banner: str, reason: str) -> None:
+    lifecycle.enable("copilot")
+    monkeypatch.setitem(fake_cli.BANNERS, "copilot", banner)
+    for attempt in range(2):
+        output = lifecycle.install().output
+        if attempt:
+            assert "Nothing to do." in output
+        ordered(output, "Checking the Copilot CLI version on PATH...", f"skip: copilot ({reason})\nnpm install -g @github/copilot")
+        assert output.endswith(NEXT_CLI)
+        assert not lifecycle.outlander("copilot").exists()
+        assert read_json(lifecycle.uv)["version"] == lifecycle.version
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_install_fails_accounts_using_rejected_path_command(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+    lifecycle.enable("copilot")
+    monkeypatch.setitem(fake_cli.BANNERS, "copilot", "GitHub Copilot CLI 1.0.124.")
+    folders = [lifecycle.account("copilot"), lifecycle.account("copilot").with_name("copilot2")]
+    save_settings(lifecycle.home, settings_for(*(agent(folder.name, folder, "copilot") for folder in folders)))
+
+    output = lifecycle.install(code=1).output
+
+    for folder in folders:
+        assert f"{folder}  failed: version 1.0.124 is older than 1.0.125" in output
+        assert not folder.exists()
+    assert "skipped (no successful plugin copy)" in output
+    assert not lifecycle.outlander("copilot").exists()
+    assert not lifecycle.uv.exists()
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+@pytest.mark.parametrize("platform", ["linux", "windows"])
+def test_update_fails_account_without_using_rejected_command_for_plugins_or_knowledge(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, platform: str) -> None:
+    monkeypatch.setattr(_tool_install, "current_platform", lambda: platform)
+    lifecycle.enable("copilot", "codex")
+    monkeypatch.setitem(fake_cli.BANNERS, "codex", "Other CLI 0.172.0")
+    folder = lifecycle.account("codex")
+    folder.mkdir(parents=True)
+    private_bin = lifecycle.home / "registered bin"
+    write_shim(private_bin, "codex", Path(fake_cli.__file__))
+    [command] = private_bin.iterdir()
+    explicit = folder.with_name("codex2")
+    settings = settings_for(agent("codex1", folder), agent("codex2", explicit, command=str(command)))
+    settings.knowledge_enabled = True
+    save_settings(lifecycle.home, settings)
+
+    output = lifecycle.invoke("update", "--source", str(lifecycle.source), "--dry-run", code=1).output
+
+    notice = "skip: codex (could not verify the Codex version on PATH)"
+    if platform == "windows":
+        assert f"{notice}\nirm https://chatgpt.com/codex/install.ps1 | iex" in output
+    else:
+        assert "install.ps1" not in output
+        assert f"{notice}\nbash -c " in output
+        assert "https://chatgpt.com/codex/install.sh | CODEX_NON_INTERACTIVE=1 sh" in output
+    assert "Checking the Codex version on PATH..." in output
+    assert "Checking Codex marketplaces for codex1" not in output
+    assert f"Ensure llm-wiki for codex2 in {explicit}" in output
+    assert f"Codex for codex1 ({folder}) check failed. could not verify the Codex version on PATH." in output
+    assert not (folder / "fake-cli.log").exists()
+    assert "Install the Copilot plugin" in output
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_install_keeps_an_explicit_command_when_stock_fails(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+    lifecycle.enable("claude")
+    monkeypatch.setitem(fake_cli.BANNERS, "claude", "Other CLI 2.1.0")
+    private_bin = lifecycle.home / "registered bin"
+    write_shim(private_bin, "claude", Path(fake_cli.__file__))
+    [command] = private_bin.iterdir()
+    folder = lifecycle.account("claude")
+    save_settings(lifecycle.home, settings_for(agent("claude1", folder, "claude", str(command))))
+
+    output = lifecycle.install().output
+
+    assert "skip: claude (could not verify the Claude Code version on PATH)" in output
+    assert NO_CLI not in output
+    assert not lifecycle.outlander("claude").exists()
+    lifecycle.assert_plugin("claude", folder, lifecycle.version)
 
 
 @pytest.mark.integration
@@ -414,7 +1035,6 @@ def test_fresh_install_without_a_cli(lifecycle: Lifecycle) -> None:
     result = lifecycle.install()
     ordered(
         result.output,
-        NO_CLI,
         *(f"skip: {tool} (not installed)" for tool in CONFIG),
         "Install plan:",
         QUESTION + "\n",
@@ -422,6 +1042,7 @@ def test_fresh_install_without_a_cli(lifecycle: Lifecycle) -> None:
         f"Preparing locked dependencies for legion {lifecycle.version}...",
         f"Installing legion {lifecycle.version} with uv...",
         f"legion command {lifecycle.version} installed",
+        NEXT_CLI,
     )
     state = read_json(lifecycle.uv)
     assert state["version"] == lifecycle.version
@@ -576,14 +1197,15 @@ with _stop_event.registered(Path(sys.argv[1])):
     runner = subprocess.Popen([sys.executable, "-c", script, str(home), str(ready), str(observed), scenario])
     dispatch_process = child = None
     try:
-        deadline = time.monotonic() + 15
-        while True:
+
+        def read_ready() -> str:
             with suppress(FileNotFoundError, PermissionError):
                 if content := ready.read_text(encoding="utf-8"):
-                    break
-            assert runner.poll() is None
-            assert time.monotonic() < deadline
-            time.sleep(0.01)
+                    return content
+            assert runner.poll() is None, "runner exited before publishing PIDs"
+            return ""
+
+        content = eventually(read_ready, "runner and child PIDs")
         pid, child_pid = map(int, content.split())
         dispatch_process = psutil.Process(pid)
         child = psutil.Process(child_pid)
@@ -641,6 +1263,7 @@ with _stop_event.registered(Path(sys.argv[1])):
 def test_install_previews_uv_and_changes_nothing(lifecycle: Lifecycle) -> None:
     result = lifecycle.invoke("install", "--source", str(lifecycle.source), "--dry-run")
     ordered(result.output, "running legion sessions", "tool install", "--constraints", "--reinstall", "tool update-shell", "Nothing changed (dry run).")
+    assert NO_CLI not in result.output
     assert not lifecycle.uv.exists()
 
 
@@ -784,7 +1407,7 @@ def test_update_retains_teams_without_fetching_the_remote_project(lifecycle: Lif
     lifecycle.publish_update()
     source = "example/fork"
     monkeypatch.setenv("FAKE_CLI_MARKETPLACE_CHECKOUT", str(lifecycle.source))
-    monkeypatch.setenv("FAKE_CLI_MARKETPLACE_LOCATION", f"{source}#stable")
+    monkeypatch.setenv("FAKE_CLI_MARKETPLACE_REPO", source)
     monkeypatch.setenv("FORCE_COLOR", "1")
     monkeypatch.setitem(sys.modules, "keyring", None)
     monkeypatch.setitem(sys.modules, "microsoft_teams", None)
@@ -838,7 +1461,9 @@ def test_invalid_marketplace_source_is_redacted(lifecycle: Lifecycle) -> None:
 def test_install_requires_uv_to_apply(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
     only_on_path(monkeypatch, lifecycle.bin_dir / "empty")
     assert "uv is missing" in lifecycle.invoke("install", "--dry-run").output
-    assert "failed: uv is missing" in lifecycle.install(code=1).output
+    output = lifecycle.install(code=1).output
+    assert "failed: uv is missing" in output
+    assert NO_CLI not in output
     assert not lifecycle.uv.exists()
 
 
@@ -867,10 +1492,12 @@ def test_update_from_the_installed_tool_waits_until_it_exits(lifecycle: Lifecycl
     assert output.splitlines()[-1] == f"Legion command replacement scheduled. Check {lifecycle.home / _uv_tool.HANDOVER_LOG} before restarting."
     receipt = lifecycle.home / ".legion/uv-source"
     stop = lifecycle.home / ".legion/run/stop"
-    deadline = time.monotonic() + 15
-    while not receipt.is_file() or stop.exists():
-        assert time.monotonic() < deadline, (lifecycle.home / ".legion/temp/uv-tool.log").read_text(encoding="utf-8")
-        time.sleep(0.05)
+    try:
+        eventually(lambda: receipt.is_file() and not stop.exists(), "handover receipt and cleared stop marker")
+    except WaitTimeoutError as error:
+        log = lifecycle.home / ".legion/temp/uv-tool.log"
+        detail = log.read_text(encoding="utf-8") if log.exists() else ""
+        pytest.fail(f"{error}\n{detail}")
     assert read_json(lifecycle.uv)["version"] == UPDATED
     commands = calls(lifecycle.uv.with_suffix(".log"))
     assert [command for command in commands if command[:2] == ["tool", "install"]][-1][2].endswith("[mcp,teams]")
@@ -882,6 +1509,7 @@ def test_fresh_install_with_clis(lifecycle: Lifecycle) -> None:
     result = lifecycle.install()
     ordered(
         result.output,
+        "Checking the Codex version on PATH...",
         "Install plan:",
         *(f"Install legion for {tool} in {lifecycle.outlander(tool)}" for tool in CONFIG),
         QUESTION + "\n",
@@ -950,7 +1578,7 @@ def test_status_and_install_use_stock_default_folders(lifecycle: Lifecycle, monk
     after = [calls(log) for log in logs]
     assert after[0][len(before[0]) :] == [["plugin", "list", "--json"], ["plugin", "marketplace", "list", "--json"]]
     assert after[1:] == before[1:]
-    report = json.loads(lifecycle.invoke("status", "--json").output)
+    report = json.loads(lifecycle.invoke("status", "--json").output)["data"]
     assert [row["tool"] for row in report["outlanders"]] == ["claude", "codex"]
     assert [calls(log) for log in logs] == after
     assert not any(folder.exists() for folder in overrides.values())
@@ -981,12 +1609,18 @@ def test_install_enables_a_disabled_plugin_with_a_cached_version(lifecycle: Life
     state_file = folder / "fake-cli.json"
     state = read_json(state_file)
     state["disabled"] = [PLUGIN]
+    if tool == "copilot":
+        state["plugins"].insert(0, "legion@other")
     state_file.write_text(json.dumps(state), encoding="utf-8")
     assert f"{tool}  {folder}  legion {lifecycle.version}" in lifecycle.invoke("status").output
     result = lifecycle.install()
     assert f"{tool} plugin {'add' if tool == 'codex' else 'install'} {PLUGIN}" in result.output
     assert "plugin marketplace add" not in result.output
     assert read_json(state_file)["disabled"] == []
+    args = ["plugin", "list", "--json"]
+    if tool == "codex":
+        args += ["--marketplace", "ps-legion-marketplace"]
+    assert args in calls(folder / "fake-cli.log")
 
 
 @pytest.mark.parametrize("fault", ["disabled", "orphaned"])
@@ -1025,7 +1659,7 @@ def test_account_command_off_path_does_not_create_an_outlander(lifecycle: Lifecy
     lifecycle.settings.write_text(json.dumps(settings), encoding="utf-8")
     lifecycle.install()
     lifecycle.assert_plugin("claude", folder, lifecycle.version)
-    report = json.loads(lifecycle.invoke("status", "--json").output)
+    report = json.loads(lifecycle.invoke("status", "--json").output)["data"]
     assert report["outlanders"] == []
     assert not lifecycle.outlander("claude").exists()
 
@@ -1199,11 +1833,14 @@ with _stop_event.registered(home):
 """
     with subprocess.Popen([sys.executable, "-c", code, str(lifecycle.home)]) as session:
         try:
-            deadline = time.monotonic() + 10
-            while not (lifecycle.home / "registered").exists():
-                assert session.poll() is None
-                assert time.monotonic() < deadline, "Session did not register"
-                time.sleep(0.02)
+
+            def registered() -> bool:
+                if (lifecycle.home / "registered").exists():
+                    return True
+                assert session.poll() is None, "session exited before registering"
+                return False
+
+            eventually(registered, "session to register")
             result = lifecycle.invoke("account", "add", "claude", "--source", str(lifecycle.source), answer="y\n")
             assert session.poll() is None
             assert not (lifecycle.home / "stopped").exists()
@@ -1357,6 +1994,54 @@ def test_container_add_uses_only_approved_prerequisites_and_profile(lifecycle: L
         assert not actions
         assert not lifecycle.settings.exists()
         assert not folder.exists()
+
+
+@pytest.mark.parametrize("system", ["linux", "windows", "macos"])
+def test_copilot_add_refuses_an_unproven_worker(lifecycle: Lifecycle, system: str) -> None:
+    lifecycle.settings.parent.mkdir(parents=True)
+    lifecycle.settings.write_text(
+        json.dumps({"schemaVersion": 1, "channels": [], "agents": [], "workers": [{"id": "build-box", "os": system, "identity": "a" * 32}]}),
+        encoding="utf-8",
+    )
+    outcome = lifecycle.invoke("account", "add", "copilot", "copilot-a", "--remote", "build-box", "--yes", code=1)
+    assert f"Copilot CLI does not support SSH workers running {system}; its skill lists: none." in outcome.stderr
+    assert read_json(lifecycle.settings)["agents"] == []
+
+
+def test_copilot_add_prepares_a_dedicated_container_profile(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.chdir(lifecycle.home.anchor)
+    monkeypatch.setattr(_container, "container_prerequisites", list)
+    monkeypatch.setattr(_container, "apply_prerequisites", lambda _steps: None)
+    monkeypatch.setattr(_container, "check_profile_access", lambda _folder: None)
+    account = "fixture-copilot-profile"
+    args = ("account", "add", "copilot", account, "--container", "default", "--yes")
+    outcome = lifecycle.invoke(*args)
+    [agent] = read_json(lifecycle.settings)["agents"]
+    assert (agent["tool"], agent["worker"]) == ("copilot", "container")
+    folder = Path(agent["configDir"])
+    assert list(folder.iterdir()) == []
+    assert outcome.output.splitlines()[-1].endswith(f"account signin {account}")
+    assert f"skip: account {account} (already done)" in lifecycle.invoke(*args).output
+    assert list(folder.iterdir()) == []
+
+
+def test_container_add_works_from_a_home_that_holds_legion_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Outside the checkout: the test folders live inside a Git repository.
+    with tempfile.TemporaryDirectory() as name:
+        home = Path(name).resolve()
+        (home / ".legion/state").mkdir(parents=True)
+        monkeypatch.chdir(home)
+        monkeypatch.setattr(_container, "container_prerequisites", list)
+        monkeypatch.setattr(_container, "apply_prerequisites", lambda _steps: None)
+        monkeypatch.setattr(_container, "check_profile_access", lambda _folder: None)
+
+        result = CliRunner().invoke(main, ["--home", str(home), "account", "add", "codex", "codex-box", "--container", "default", "--yes"])
+        monkeypatch.chdir(home.anchor)
+
+        assert result.exit_code == 0, result.output
+        assert "overlaps" not in result.output
+        assert (home / ".legion/agents/codex-box/config.toml").is_file()
+        assert result.output.splitlines()[-1].endswith("account signin codex-box")
 
 
 @pytest.mark.parametrize("name", ["default", "analysis", "analysis-2"])
@@ -1527,18 +2212,24 @@ def test_setup_with_nothing_to_do(lifecycle: Lifecycle) -> None:
 @pytest.mark.usefixtures("recorded_tool_commands")
 def test_setup_fills_missing_claude_attribution(lifecycle: Lifecycle, existing: dict[str, str] | None) -> None:
     lifecycle.enable("claude")
-    lifecycle.add("claude")
-    folder = lifecycle.account("claude")
+    account = "fixture-claude-merge"
+    lifecycle.invoke("account", "add", "claude", account, "--source", str(lifecycle.source), "--yes")
+    folder = lifecycle.home / ".legion/agents" / account
     settings_file = folder / "settings.json"
     expected = {"commit": "", "pr": ""}
     if existing is not None:
-        settings = read_json(settings_file)
-        settings["attribution"] = existing
-        settings["permissions"]["allow"].append("Read")
-        settings_file.write_text(json.dumps(settings), encoding="utf-8")
+        permissions = {"allow": "Read", "deny": ["Write"], "ask": ["Edit"]}
+        original = json.dumps({"permissions": permissions, "attribution": existing, "other": True}).encode("utf-16")
+        settings_file.write_bytes(original)
         expected.update(existing)
+        preview = lifecycle.invoke("setup", answer="n\n")
+        assert "Allow Bash(LEGION_ROLE=member *)" in preview.output
+        assert "Set defaults for attribution" in preview.output
+        assert settings_file.read_bytes() == original
         lifecycle.invoke("setup", "--yes")
-        assert "Read" in read_json(settings_file)["permissions"]["allow"]
+        permissions["allow"] = ["Read", "Bash(LEGION_ROLE=member *)"]
+        merged = {"permissions": permissions, "attribution": expected, "other": True}
+        assert settings_file.read_bytes() == (json.dumps(merged, indent=2) + "\n").encode()
     assert read_json(settings_file)["attribution"] == expected
     before = settings_file.read_bytes()
     written = settings_file.stat().st_mtime_ns
@@ -1546,6 +2237,56 @@ def test_setup_fills_missing_claude_attribution(lifecycle: Lifecycle, existing: 
     assert f"skip: attribution in {folder} (already done)" in result.output
     assert settings_file.read_bytes() == before
     assert settings_file.stat().st_mtime_ns == written
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_setup_refuses_shared_account_settings(lifecycle: Lifecycle) -> None:
+    lifecycle.enable("claude")
+    account = "fixture-claude-hardlink"
+    lifecycle.invoke("account", "add", "claude", account, "--source", str(lifecycle.source), "--yes")
+    shared = lifecycle.home / "shared.json"
+    original = b'{"permissions":{"allow":["Read"]}}'
+    shared.write_bytes(original)
+    settings_file = lifecycle.home / ".legion/agents" / account / "settings.json"
+    settings_file.unlink()
+    settings_file.hardlink_to(shared)
+
+    result = lifecycle.invoke("setup", "--yes", code=1)
+    assert f"{settings_file} is linked. Replace the link with a regular file." in result.output
+    assert settings_file.samefile(shared)
+    assert shared.read_bytes() == original
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+@pytest.mark.parametrize("inside_home", [True, False], ids=["inside-home", "outside-home"])
+def test_setup_checks_linked_ancestors_within_home(lifecycle: Lifecycle, inside_home: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    lifecycle.enable("claude")
+    monkeypatch.setenv("FAKE_CLI_MARKETPLACE_CHECKOUT", str(lifecycle.source))
+    account = "fixture-claude-ancestor"
+    if not inside_home:
+        alias = lifecycle.home.parent / "alias"
+        physical = lifecycle.home.parent / "physical"
+        physical.mkdir()
+        home = lifecycle.home.rename(physical / lifecycle.home.name)
+        make_link(alias, physical)
+        lifecycle = replace(lifecycle, home=alias / home.name)
+    folder = lifecycle.home / ".legion/agents" / account
+    # Put the lexical path in the saved account so it reaches the profile check.
+    folder.mkdir(parents=True)
+    lifecycle.settings.parent.mkdir(parents=True)
+    settings = {"schemaVersion": 1, "channels": [], "agents": [{"id": account, "tool": "claude", "configDir": str(folder)}]}
+    lifecycle.settings.write_text(json.dumps(settings), encoding="utf-8")
+    if inside_home:
+        moved = folder.parent.rename(lifecycle.home / "profiles")
+        make_link(folder.parent, moved)
+    result = CliRunner().invoke(main, ["--home", str(lifecycle.home), "setup", "--yes"])
+    if result.exit_code != int(inside_home):
+        pytest.fail(result.output)
+    if inside_home:
+        assert f"{folder / 'settings.json'} has a linked parent folder" in result.output
+        assert not (folder / "settings.json").exists()
+    else:
+        assert read_json(folder / "settings.json")["attribution"] == {"commit": "", "pr": ""}
 
 
 @pytest.mark.integration
@@ -1597,9 +2338,39 @@ def test_first_run_preserves_machine_output(lifecycle: Lifecycle, args: tuple[st
     if args[0] == "validate":
         assert result.output == ""
     else:
-        assert json.loads(result.output)["accounts"] == []
+        assert json.loads(result.output)["data"]["accounts"] == []
     assert stamp.read_text(encoding="utf-8").strip() == "0.0.1"
     assert not lifecycle.settings.with_name("notes.md").exists()
+
+
+@pytest.fixture
+def account_missing_from_catalog(lifecycle: Lifecycle) -> Path:
+    path = lifecycle.source / "plugins/legion/tools.json"
+    catalog = read_json(path)
+    catalog["tools"] = [tool for tool in catalog["tools"] if tool["id"] != "claude"]
+    path.write_text(json.dumps(catalog), encoding="utf-8")
+    log = lifecycle.home / "launch.json"
+    command = recording_cli(lifecycle.bin_dir, log)
+    save_settings(lifecycle.home, settings_for(agent("claude-a", lifecycle.account("claude"), "claude", command=str(command))))
+    return log
+
+
+@pytest.mark.usefixtures("account_missing_from_catalog")
+def test_setup_plan_reports_an_account_missing_from_the_selected_catalog(lifecycle: Lifecycle) -> None:
+    with pytest.raises(_catalog.CatalogError, match=r"^unknown tool 'claude'$"):
+        _lifecycle.plan(lifecycle.home, "setup", source=lifecycle.source)
+
+
+@pytest.mark.integration
+def test_first_run_reports_unknown_catalog_tool_and_continues_launch(lifecycle: Lifecycle, launch_repo: Path, account_missing_from_catalog: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_catalog, "PLUGIN_ROOT", lifecycle.source / "plugins/legion")
+    monkeypatch.chdir(launch_repo)
+    (lifecycle.home / ".legion/version").write_text("0.0.1\n", encoding="utf-8")
+
+    result = lifecycle.invoke("--account", "claude-a", "--no-channel")
+
+    assert result.stderr == "First-run check: unknown tool 'claude'\n"
+    assert read_json(account_missing_from_catalog)["receipt"]["account"] == "claude-a"
 
 
 @pytest.mark.usefixtures("recorded_tool_commands")
@@ -1788,7 +2559,7 @@ def test_old_rows_from_legion_and_pick_print_one_line_for_zero_one_and_several_g
     status = lifecycle.invoke("status")
     assert status.stderr == ""
     assert status.stdout.splitlines().count(OLD_CHANNEL_ROWS) == 1
-    assert json.loads(lifecycle.invoke("status", "--json").stdout)["settings"]["state"] == "outdated"
+    assert json.loads(lifecycle.invoke("status", "--json").stdout)["data"]["settings"]["state"] == "outdated"
     assert_owner_data_unchanged(old_channel_rows)
     assert not (configured_repo / ".legion/guardian").exists()
     assert not (lifecycle.home / ".legion/state/overseer-launches.json").exists()
@@ -1814,12 +2585,13 @@ def test_update_across_accounts_and_outlanders(installed_accounts: Lifecycle) ->
     ordered(
         result.output,
         "Warning: dispatch working (claude-a, started pending)",
-        "Settle any outstanding result with legion collect working before reusing its worktree.",
+        "In the Guardian session for the dispatch's repository, run legion mcp dispatch -p action collect -p id working before reusing its worktree.",
         "Planned changes",
         *(f"Update the {tool.capitalize()} plugin for " for tool, _ in targets),
         QUESTION + "\n",
         WAITING,
         f"Installing Legion {UPDATED}...",
+        RELAUNCH,
         "Legion updated.",
     )
     assert "Results:" not in result.output
@@ -1829,6 +2601,106 @@ def test_update_across_accounts_and_outlanders(installed_accounts: Lifecycle) ->
     assert read_json(env.uv)["version"] == UPDATED
     assert [args[:2] for args in calls(env.uv.with_suffix(".log"))[count:]].count(["tool", "install"]) == 1
     assert {agent["id"] for agent in read_json(env.settings)["agents"]} == {"claude1", "codex1"}
+
+
+RELAUNCH = "Relaunch open Legion sessions to load the new skills."
+RELAUNCH_SCHEDULED = "After the command replacement succeeds, relaunch open Legion sessions to load the new skills."
+RELAUNCH_UPDATED = "Relaunch open Legion sessions for the updated targets to load the new skills."
+
+
+def update_step(target: str, outcome: str | StepResult | Exception) -> Step:
+    def run(_say: Callable[[str], None]) -> str | StepResult:
+        if isinstance(outcome, Exception):
+            raise outcome
+        return outcome
+
+    return Step(f"Update {target}", target, Path(target), run)
+
+
+@pytest.mark.parametrize(
+    ("outcomes", "last", "reminder"),
+    [
+        (["updated"], "Legion updated.", RELAUNCH),
+        (["updated", OSError("boom")], "Update incomplete. Earlier steps may have succeeded. Run legion update again.", RELAUNCH_UPDATED),
+        ([OSError("boom")], "Update incomplete. Earlier steps may have succeeded. Run legion update again.", None),
+        (["already done", "off", "skipped (no successful plugin copy)"], "Legion is already up to date.", None),
+        ([StepResult("scheduled", "Legion command replacement scheduled.")], "Legion command replacement scheduled.", RELAUNCH_SCHEDULED),
+    ],
+    ids=["changed", "partial", "failed", "no-change", "scheduled"],
+)
+def test_update_reminds_to_relaunch_sessions(outcomes: list[str | StepResult | Exception], last: str, reminder: str | None) -> None:
+    lines: list[str] = []
+    steps = [update_step(f"target{number}", outcome) for number, outcome in enumerate(outcomes)]
+    apply(Plan("update", steps), yes=True, say=lines.append)
+    assert lines[-1] == last
+    assert (reminder in lines) is bool(reminder)
+    if reminder:
+        assert lines.index(reminder) == len(lines) - 2
+    assert not any(line.startswith("Relaunch") for line in lines if line != reminder)
+
+
+@pytest.mark.parametrize(("dry_run", "answer", "last"), [(True, "", "Preview complete. Nothing changed."), (False, "n\n", "Update declined. Nothing changed.")], ids=["preview", "declined"])
+def test_update_that_changes_nothing_does_not_remind(dry_run: bool, answer: str, last: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(sys, "stdin", io.StringIO(answer))
+    lines: list[str] = []
+    apply(Plan("update", [update_step("target", "updated")], dry_run=dry_run), say=lines.append)
+    assert lines[-1] == last
+    assert not any(line.startswith("Relaunch") for line in lines)
+
+
+MEMBERS_WARNING = "Running members keep their current plugin until they exit. Let them finish before updating."
+
+
+@pytest.mark.parametrize(
+    ("account", "flags", "answer", "warned"),
+    [
+        (("claude-a", "claude", "member"), (), "n\n", True),
+        (("claude-a", "claude", "member"), ("--yes",), None, True),
+        (("claude-a", "claude", "member"), ("--dry-run",), None, True),
+        (None, (), "n\n", False),
+    ],
+    ids=["declined", "yes", "preview", "nonmember"],
+)
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_update_warns_once_about_running_members(lifecycle: Lifecycle, account: tuple[str, str, Literal["member"]] | None, flags: tuple[str, ...], answer: str | None, warned: bool) -> None:
+    lifecycle.install()
+    lifecycle.publish_update()
+    with _stop_event.registered(lifecycle.home, account=account):
+        result = lifecycle.invoke("update", "--source", str(lifecycle.source), *flags, answer=answer)
+    assert NO_CLI not in result.output
+    assert result.output.count(MEMBERS_WARNING) == int(warned)
+    if warned and not flags:
+        assert result.output.index(MEMBERS_WARNING) < result.output.index(QUESTION)
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_update_ignores_stale_member_registrations(lifecycle: Lifecycle) -> None:
+    lifecycle.install()
+    lifecycle.publish_update()
+    run = lifecycle.home / ".legion/run"
+    run.mkdir(parents=True, exist_ok=True)
+    (run / "999999999.pid").write_text("999999999\nclaude-a\nclaude\nmember", encoding="utf-8")
+    assert MEMBERS_WARNING not in lifecycle.invoke("update", "--source", str(lifecycle.source), answer="n\n").output
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_update_warns_about_members_without_a_new_version(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_user_path, "persistent_folders", list)
+    lifecycle.install()
+    lifecycle.settings.write_text('{"schemaVersion":1,"agents":[],"channels":[],"knowledgeEnabled":true}', encoding="utf-8")
+    _knowledge_hub.initialize(lifecycle.home, [])
+    (lifecycle.home / ".config/llm-wiki/config.json").unlink()
+    with _stop_event.registered(lifecycle.home, account=("claude-a", "claude", "member")):
+        output = lifecycle.invoke("update", "--source", str(lifecycle.source), "--dry-run").output
+    ordered(output, MEMBERS_WARNING, "Prepare the knowledge hub")
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_update_with_no_changes_does_not_warn_about_members(lifecycle: Lifecycle) -> None:
+    lifecycle.install()
+    with _stop_event.registered(lifecycle.home, account=("claude-a", "claude", "member")):
+        result = lifecycle.invoke("update", "--source", str(lifecycle.source))
+    assert MEMBERS_WARNING not in result.output
 
 
 @pytest.mark.parametrize("dry_run", [False, True])
@@ -2082,11 +2954,14 @@ registration.unlink()
 """
     with subprocess.Popen([sys.executable, "-c", code, str(run), str(cli_log), str(observed)]) as child:
         try:
-            deadline = time.monotonic() + 10
-            while not any(registration.stat().st_size for registration in run.glob("*.pid")):
-                assert child.poll() is None, "Session exited before registering"
-                assert time.monotonic() < deadline, "Session did not register"
-                time.sleep(0.02)
+
+            def registered() -> bool:
+                if any(registration.stat().st_size for registration in run.glob("*.pid")):
+                    return True
+                assert child.poll() is None, "session exited before registering"
+                return False
+
+            eventually(registered, "session to write its registration")
             output = lifecycle.invoke_in_child("uninstall", "--yes", answer="")
             ordered(output, f"\n{WAITING}\n", f"codex plugin remove {PLUGIN}", "Results:", REMOVAL)
             assert child.wait(timeout=5) == 0
@@ -2134,6 +3009,7 @@ def test_uninstall_removes_managed_wiki_and_keeps_the_hub(lifecycle: Lifecycle) 
     lifecycle.await_removal()
     assert read_json(state_file) == {"marketplaces": {}, "plugins": []}
     assert hub.is_dir()
+    assert ["plugin", "list", "--json", "--marketplace", "llm-wiki"] in calls(folder / "fake-cli.log")
 
 
 @pytest.mark.integration
@@ -2160,10 +3036,10 @@ def test_purge_keeps_legion_files_after_uv_failure(lifecycle: Lifecycle, monkeyp
     if windows:
         log = lifecycle.home / ".legion/temp/uv-tool.log"
         stop = lifecycle.home / ".legion/run/stop"
-        deadline = time.monotonic() + 15
-        while not log.is_file() or "uv tool command exited 1" not in log.read_text(encoding="utf-8") or stop.exists():
-            assert time.monotonic() < deadline, "Failed handover did not finish"
-            time.sleep(0.05)
+        eventually(
+            lambda: log.is_file() and "uv tool command exited 1" in log.read_text(encoding="utf-8") and not stop.exists(),
+            "failed handover to report its error and clear the stop marker",
+        )
     assert lifecycle.uv.is_file()
     assert lifecycle.settings.is_file()
     monkeypatch.delenv("FAKE_UV_FAIL")
@@ -2211,21 +3087,80 @@ def test_repeat_needs_no_approval(lifecycle: Lifecycle, verb: str) -> None:
     assert "Results:" not in result.output
 
 
-@pytest.mark.parametrize("reachable", [True, False])
+@pytest.mark.skipif(sys.platform == "win32", reason="install.sh runs on macOS and Linux")
+@pytest.mark.integration
+def test_first_install_repairs_the_original_shell_path(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LEGION_BOOTSTRAP_PATH", str(lifecycle.home))
+    result = lifecycle.install()
+    ordered(result.output, QUESTION, "not on PATH in this terminal.", "Open a new terminal.")
+    assert calls(lifecycle.uv.with_suffix(".log")).count(["tool", "update-shell"]) == 1
+    assert lifecycle.uv.with_suffix(".path").read_text(encoding="utf-8") == str(lifecycle.home)
+
+
 @pytest.mark.usefixtures("recorded_tool_commands")
-def test_install_reports_whether_legion_is_on_path(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, reachable: bool) -> None:
+def test_windows_ignores_bootstrap_path(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(_uv_tool, "sys", SimpleNamespace(platform="win32"))
+    monkeypatch.setenv("LEGION_BOOTSTRAP_PATH", "")
+    write_shim(lifecycle.bin_dir, "legion", Path(__file__))
+    monkeypatch.setattr(_user_path, "persistent_folders", list)
+    assert not _uv_tool.path_repair_needed("uv")
+    monkeypatch.setattr(_user_path, "persistent_folders", lambda: [str(lifecycle.bin_dir)])
+    assert not _uv_tool.path_missing("uv")
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="install.sh runs on macOS and Linux")
+@pytest.mark.parametrize("empty_path", [False, True])
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_repeat_install_repairs_only_the_original_shell_path(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, empty_path: bool) -> None:
+    lifecycle.install()
+    log = lifecycle.uv.with_suffix(".log")
+    log.unlink()
+    original_path = "" if empty_path else str(lifecycle.home)
+    monkeypatch.setenv("LEGION_BOOTSTRAP_PATH", original_path)
+    preview = lifecycle.invoke("install", "--source", str(lifecycle.source), "--dry-run")
+    ordered(preview.output, "tool update-shell", "Nothing changed (dry run).")
+    declined = lifecycle.install(answer="n\n")
+    ordered(declined.output, "Install plan:", "put uv's tool folder on your PATH", QUESTION, "Nothing changed.")
+    assert ["tool", "update-shell"] not in calls(log)
+
+    approved = lifecycle.install()
+    ordered(approved.output, QUESTION, "not on PATH in this terminal.", "Open a new terminal.")
+    assert calls(log).count(["tool", "update-shell"]) == 1
+    assert lifecycle.uv.with_suffix(".path").read_text(encoding="utf-8") == original_path
+
+    monkeypatch.setenv("LEGION_BOOTSTRAP_PATH", str(lifecycle.bin_dir))
+    assert lifecycle.install().output == "Nothing to do. Legion is already installed for the available targets.\n" + NEXT_CLI
+    assert calls(log).count(["tool", "update-shell"]) == 1
+    assert all(command[:2] != ["tool", "install"] for command in calls(log))
+
+
+@pytest.mark.parametrize("location", ["current", "saved", "missing"])
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_install_reports_whether_legion_is_on_path(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch, location: str) -> None:
     monkeypatch.setenv("FAKE_UV_FAIL", "update-shell")
-    if reachable:
-        write_shim(lifecycle.bin_dir, "legion", Path(__file__))
-    else:
-        monkeypatch.setenv("UV_TOOL_BIN_DIR", str(lifecycle.home / "tool bin"))
+    folder = lifecycle.home / "tool bin"
+    if location != "current":
+        monkeypatch.setenv("UV_TOOL_BIN_DIR", str(folder))
+    if location == "saved":
+        monkeypatch.setattr(_uv_tool, "sys", SimpleNamespace(platform="win32", prefix=sys.prefix))
+        monkeypatch.setattr(_user_path, "persistent_folders", lambda: [str(folder)] if folder.exists() else [])
     result = lifecycle.install()
     assert "update-shell exited" not in result.output
-    last = result.output.splitlines()[-1]
-    if reachable:
-        assert last.endswith("installed")
+    if location == "missing":
+        ordered(result.output.splitlines()[-1], "not on PATH in this terminal.", "Open a new terminal.", f"If legion is still unavailable, add {folder} to your PATH.")
+        assert NO_CLI not in result.output
+        assert "legion tool install" not in result.output
     else:
-        ordered(last, "not on PATH in this terminal.", "Open a new terminal.", f"If legion is still unavailable, add {lifecycle.home / 'tool bin'} to your PATH.")
+        assert result.output.endswith(f"legion command {lifecycle.version} installed\n" + NEXT_CLI)
+
+
+@pytest.mark.usefixtures("recorded_tool_commands")
+def test_repeat_install_omits_guardian_hint_if_legion_disappeared(lifecycle: Lifecycle) -> None:
+    lifecycle.install()
+    (lifecycle.bin_dir / ("legion.cmd" if sys.platform == "win32" else "legion")).unlink()
+    output = lifecycle.install().output
+    assert NO_CLI not in output
+    assert "legion tool install" not in output
 
 
 @pytest.mark.integration
@@ -2294,9 +3229,12 @@ def configured_repo(lifecycle: Lifecycle, monkeypatch: pytest.MonkeyPatch) -> Pa
 @pytest.fixture
 def launch_repo(lifecycle: Lifecycle, configured_repo: Path) -> Path:
     repo = configured_repo
-    handoff = repo / ".legion/state/handoff.md"
+    handoff = repo / ".legion/state/handoff/fixture.md"
     handoff.parent.mkdir(parents=True)
     handoff.write_text("Continue the fake task.\n", encoding="utf-8")
+    for name in ("configuration/workflow.md", "scripts/index.md"):
+        (repo / ".legion" / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / ".legion" / name).write_text("fixture", encoding="utf-8")
     create_guardian(lifecycle.home, "fixture", "# Fixture\n")
     write_guardian(repo, "fixture")
     return repo

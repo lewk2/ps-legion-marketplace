@@ -4,15 +4,18 @@ import os
 import shutil
 import subprocess
 import sys
-import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import pytest
 from cli_runner import run
 from launcher_fakes import recording_cli
+from teams_fakes import _teams, patch_probe, write_teams_binding
 
-from legion.core import _validate
+from legion.core._home import REQUIRED_FILES
+from waiting import eventually
+
+from legion.core import _settings_io, _validate
 
 PROFILE = ".legion/guardians/first/profile.md"
 SETTINGS = ".legion/configuration/personalisation.json"
@@ -90,9 +93,10 @@ def configure(home: Path) -> Path:
 
 
 def prepared(repo: Path, guardian: str) -> None:
-    project = repo / ".legion/configuration/project.json"
-    project.parent.mkdir(parents=True)
-    project.write_text('{"schemaVersion":1}', encoding="utf-8")
+    for name in REQUIRED_FILES:
+        path = repo / ".legion" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"schemaVersion":1}' if name.endswith(".json") else "fixture", encoding="utf-8")
     (repo / ".legion/guardian").write_text(f"{guardian}\n", encoding="utf-8")
 
 
@@ -120,7 +124,6 @@ def test_launcher_help_describes_both_pairing_flows(capsys: pytest.CaptureFixtur
         ("no-channel", "--pair cannot be combined with --channel or --no-channel"),
         ("existing", "channel bot already exists"),
         ("owns-kind", "first already owns telegram channel other"),
-        ("owns-teams", "first already owns teams channel other"),
         ("linked-parent", "contains a link"),
         ("unattended", "pairing requires an interactive terminal"),
         ("codex-tool", "pairing requires a Claude account"),
@@ -146,7 +149,7 @@ def test_pair_refuses_before_any_mutation(
         args += ["--channel", "other"]
     elif case == "no-channel":
         args += ["--no-channel"]
-    elif case in ("existing", "owns-kind", "owns-teams", "foundry", "no-claude", "container", "explicit-container"):
+    elif case in ("existing", "owns-kind", "foundry", "no-claude", "container", "explicit-container"):
         data = json.loads((home / SETTINGS).read_text(encoding="utf-8"))
         if case == "foundry":
             del data["agents"][0]["command"]
@@ -160,7 +163,7 @@ def test_pair_refuses_before_any_mutation(
             if case == "explicit-container":
                 args += ["--account", "claude-a"]
         else:
-            data["channels"] = [{"id": "bot" if case == "existing" else "other", "kind": "teams" if case == "owns-teams" else "telegram", "target": "123", "guardian": "first"}]
+            data["channels"] = [{"id": "bot" if case == "existing" else "other", "kind": "telegram", "target": "123", "guardian": "first"}]
         (home / SETTINGS).write_text(json.dumps(data), encoding="utf-8")
     elif case == "linked-parent":
         link = (home / FOLDER).parent
@@ -197,9 +200,10 @@ def test_kind_without_pairing_refuses_in_one_line_and_leaves_nothing(
     home, repo, record = session
     plugin = tmp_path / "plugin"
     shutil.copytree(_validate.PLUGIN_ROOT / "skills", plugin / "skills")
+    shutil.copyfile(_validate.PLUGIN_ROOT / "tools.json", plugin / "tools.json")
     fixture = plugin / "skills/legion-fixture/channel.json"
     fixture.parent.mkdir()
-    fixture.write_text('{"schemaVersion":1,"id":"fixture","launch":{"codex":[]}}', encoding="utf-8")
+    fixture.write_text('{"schemaVersion":1,"id":"fixture"}', encoding="utf-8")
     monkeypatch.setattr(_validate, "PLUGIN_ROOT", plugin)
     input_text(monkeypatch, terminal=False)
     assert run([*words(home, repo), "--kind", "fixture"]) == 1
@@ -215,18 +219,141 @@ def test_first_run_creates_the_folder_exclusively_and_persists_a_new_guardian(
     capsys: pytest.CaptureFixture[str],
 ) -> None:
     home, repo, record = session
-    input_text(monkeypatch, "2\nsecond\nSecond\nPlain.\n2\nbot\ny\n")
+    input_text(monkeypatch, "2\nSecond\nPlain.\n9\n2\n9\n1\nBad id\n\nmaybe\ny\n")
     assert run(["--home", str(home)]) == 0
-    instruction = f"Put the bot token in {home / FOLDER / '.env'}, then run"
-    assert capsys.readouterr().out.splitlines()[-1] == f"{instruction} legion --pair bot"
-    assert list((home / FOLDER).iterdir()) == []
+    folder = (home / FOLDER).with_name("second-telegram")
+    output = capsys.readouterr().out
+    assert "2) Pair a Telegram channel" in output.splitlines()
+    assert output.count("How do you want to connect?") == 2
+    assert output.count("Which channel?") == 2
+    assert "1) Create a new channel\n" in output
+    assert output.count("Channel id [second-telegram]") == 2
+    assert "id 'Bad id' must match" in output
+    assert "Answer yes or no." in output
+    assert "BotFather" in output
+    assert "/newbot" in output
+    assert str(folder / ".env") in output
+    assert "legion --pair second-telegram --kind telegram" in output
+    assert list(folder.iterdir()) == []
     assert (repo / ".legion/configuration/project.json").is_file()
     assert (repo / ".legion/guardian").read_text(encoding="utf-8") == "second\n"
     assert (home / ".legion/guardians/second/profile.md").read_text(encoding="utf-8") == "# Second\n\n## Persona and tone\nPlain.\n"
     assert not (home / HISTORY).exists()
     assert not record.exists()
-    assert run(["--home", str(home), "--pair", "bot"]) == 0
-    assert f"{instruction} this again" in capsys.readouterr().out.splitlines()
+    assert run(["--home", str(home), "--pair", "second-telegram"]) == 0
+    assert str(folder / ".env") in capsys.readouterr().out
+
+
+@pytest.mark.integration
+def test_fast_start_lists_channel_owners_and_pairs_the_free_folder(
+    session: tuple[Path, Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home, repo, record = session
+    assert run(added(home)) == 0
+    (home / PROFILE).write_text("# First Guardian\n", encoding="utf-8")
+    free = (home / FOLDER).with_name("free")
+    free.mkdir(parents=True)
+    (free / ".env").write_text("TELEGRAM_BOT_TOKEN=fixture-secret\n", encoding="utf-8")
+    free.with_name(".none").mkdir()
+    input_text(monkeypatch, "2\nSecond\n\n2\n1\n3\nbot\nfree\nfree-new\ny\n")
+
+    # The create entry rejects both a binding and a prepared folder with the same ID.
+    assert run(["--home", str(home)]) == 0
+    output = capsys.readouterr().out
+    assert "1) bot (occupied by First Guardian)\n" in output
+    assert "2) free" in output.splitlines()
+    assert "3) Create a new channel" in output.splitlines()
+    assert ".none" not in output
+    assert "bot is occupied by First Guardian.\nWhich channel?" in output
+    assert "channel bot already exists" in output
+    assert "channel free already exists" in output
+    assert free.with_name("free-new").is_dir()
+    assert not record.exists()
+
+    # A different repository can reuse the unbound folder in an actual pairing session.
+    repo = make_repo(repo.with_name("other"))
+    (home / PROFILE).write_text("## Persona and tone\n\nUse short replies.\n", encoding="utf-8")
+    input_text(monkeypatch, "3\nThird\n\n2\n1\n2\ny\n")
+    assert run(["--home", str(home), "--repo", str(repo), "--account", "claude-a"]) == 0
+    output = capsys.readouterr().out
+    assert "1) bot (occupied by first)\n" in output
+    assert "bot is occupied by first.\nWhich channel?" in output
+    assert "fixture-secret" not in output
+    child = json.loads(record.read_bytes())
+    assert child["environment"]["TELEGRAM_STATE_DIR"] == str(free)
+    assert child["environment"]["LEGION_PAIRING"] == "free"
+    assert child["environment"]["LEGION_PAIRING_KIND"] == "telegram"
+    assert child["receipt"]["guardian"] == "third"
+    assert json.loads((home / SETTINGS).read_bytes())["channels"][0]["guardian"] == "first"
+
+
+@pytest.mark.integration
+def test_fast_start_uses_pairing_kind_and_steps_from_a_second_descriptor(
+    session: tuple[Path, Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home, _repo, record = session
+    plugin = tmp_path / "plugin"
+    shutil.copytree(_validate.PLUGIN_ROOT / "skills", plugin / "skills")
+    shutil.copyfile(_validate.PLUGIN_ROOT / "tools.json", plugin / "tools.json")
+    fixtures = Path(__file__).resolve().parents[2] / "fixtures/channels"
+    for kind in ("fixture-channel", "fixture-chat"):
+        shutil.copytree(fixtures / f"legion-{kind}", plugin / "skills" / f"legion-{kind}")
+    monkeypatch.setattr(_validate, "PLUGIN_ROOT", plugin)
+    input_text(monkeypatch, "2\nSecond\n\n2\n1\n\ny\n")
+
+    assert run(["--home", str(home)]) == 0
+    output = capsys.readouterr().out
+    assert "1) Console only" in output
+    assert "2) Pair a Fixture Chat channel" in output.splitlines()
+    assert "3) Pair a Telegram channel" in output.splitlines()
+    assert "1) Create a new channel\n" in output
+    assert "Fixture Chat setup starts here." in output
+    assert "Channel id [second-fixture-chat]" in output
+    folder = home / ".legion/channels/fixture-chat/second-fixture-chat"
+    assert f"Save the fixture credential privately in {folder / 'secret.txt'}." in output
+    assert "legion --pair second-fixture-chat --kind fixture-chat" in output
+    assert folder.is_dir()
+    assert not record.exists()
+
+    (folder / "secret.txt").touch()
+    assert run(["--home", str(home), "--pair", "second-fixture-chat", "--kind", "fixture-chat"]) == 0
+    child = json.loads(record.read_bytes())
+    assert child["environment"]["FIXTURE_CLAUDE_DIR"] == str(folder)
+    assert child["environment"]["LEGION_PAIRING_KIND"] == "fixture-chat"
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("interrupt", [False, True])
+def test_fast_start_can_abort_at_the_channel_id(
+    session: tuple[Path, Path, Path],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    interrupt: bool,
+) -> None:
+    home, repo, record = session
+
+    class Answers(io.StringIO):
+        def readline(self, size: int = -1, /) -> str:
+            line = super().readline(size)
+            if not line and interrupt:
+                raise KeyboardInterrupt
+            return line
+
+        def isatty(self) -> bool:
+            return True
+
+    monkeypatch.setattr(sys, "stdin", Answers("2\nSecond\n\n2\n1\n"))
+    assert run(["--home", str(home)]) == 1
+    output = capsys.readouterr()
+    assert "Channel id [second-telegram]" in output.out
+    assert output.err.strip() == "Aborted!"
+    assert_unprepared(home, repo, record)
+    assert not (home / ".legion/channels").exists()
 
 
 @pytest.mark.integration
@@ -255,7 +382,8 @@ def test_rerun_without_the_token_file_repeats_the_instruction(
     for _ in range(2):
         assert run(words(home, repo)) == 0
         output = capsys.readouterr()
-        assert output.out.splitlines() == [f"Put the bot token in {home / FOLDER / '.env'}, then run this again"]
+        assert f"Save the token privately in {home / FOLDER / '.env'}" in output.out
+        assert "run this again to open Claude for pairing." in output.out
         assert output.err == ""
     assert not record.exists()
 
@@ -278,6 +406,7 @@ def test_second_run_starts_claude_in_the_pairing_folder(
     assert child["argv"][index : index + 2] == ["--channels", "plugin:telegram@claude-plugins-official"]
     assert child["environment"]["TELEGRAM_STATE_DIR"] == str(folder)
     assert child["environment"]["LEGION_PAIRING"] == "bot"
+    assert child["environment"]["LEGION_PAIRING_KIND"] == "telegram"
     assert child["environment"]["TELEGRAM_BOT_TOKEN"] is False
     assert child["receipt"]["channel"] == ""
     assert child["receipt"]["guardian"] == "first"
@@ -294,7 +423,7 @@ def test_pairing_checks_both_receiver_pid_files(
     home, repo, record = session
     prepared(repo, "first")
     folder = configure(home)
-    for filename in ("bot.pid", "bridge.pid"):
+    for filename in ("bot.pid", "listener.pid"):
         path = folder / filename
         path.write_text(str(os.getpid()), encoding="utf-8")
         assert run(words(home, repo)) == 1
@@ -304,12 +433,7 @@ def test_pairing_checks_both_receiver_pid_files(
 
 
 def wait_for_record(record: Path) -> None:
-    deadline = time.monotonic() + 12
-    while time.monotonic() < deadline:
-        if record.is_file():
-            return
-        time.sleep(0.05)
-    pytest.fail("the fake Claude did not start")
+    eventually(record.is_file, "fake Claude to record its startup")
 
 
 def hold_receiver(record: Path) -> Path:
@@ -383,6 +507,7 @@ def test_channel_add_from_the_pairing_session_completes(
     child = json.loads(record.read_text(encoding="utf-8"))
     assert child["receipt"]["channel"] == "bot"
     assert "LEGION_PAIRING" not in child["environment"]
+    assert "LEGION_PAIRING_KIND" not in child["environment"]
 
 
 @pytest.mark.integration
@@ -463,29 +588,66 @@ def test_fast_start_offers_console_only_or_the_same_pairing_entry(
 ) -> None:
     home, _repo, record = session
     monkeypatch.setenv("LEGION_PAIRING", "inherited")
+    monkeypatch.setenv("LEGION_PAIRING_KIND", "inherited")
     input_text(monkeypatch, "1\n1\n1\ny\n")
     assert run(["--home", str(home)]) == 0
     output = capsys.readouterr().out
     assert "1) Console only" in output
-    assert "2) Pair a Telegram channel" in output
+    assert "2) Pair a Telegram channel" in output.splitlines()
     assert not (home / FOLDER).exists()
     child = json.loads(record.read_bytes())
     assert child["receipt"]["channel"] == ""
     assert "LEGION_PAIRING" not in child["environment"]
+    assert "LEGION_PAIRING_KIND" not in child["environment"]
 
 
 @pytest.mark.integration
-def test_fast_start_skips_pairing_for_a_guardian_with_teams(session: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+def test_fast_start_console_choice_keeps_the_owned_channel(
+    session: tuple[Path, Path, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    home, _repo, record = session
+    plugin = tmp_path / "plugin"
+    shutil.copytree(_validate.PLUGIN_ROOT / "skills", plugin / "skills")
+    shutil.copyfile(_validate.PLUGIN_ROOT / "tools.json", plugin / "tools.json")
+    fixture = Path(__file__).resolve().parents[2] / "fixtures/channels/legion-fixture-chat"
+    shutil.copytree(fixture, plugin / "skills" / fixture.name)
+    monkeypatch.setattr(_validate, "PLUGIN_ROOT", plugin)
+    assert run(added(home)) == 0
+    folder = configure(home)
+    input_text(monkeypatch, "1\n1\n1\ny\n")
+
+    assert run(["--home", str(home)]) == 0
+    output = capsys.readouterr().out
+    assert "1) Console only" in output
+    assert "2) Pair a Fixture Chat channel" in output.splitlines()
+    assert "starting overseer: claude-a, channel bot" in output
+    child = json.loads(record.read_bytes())
+    assert child["receipt"]["channel"] == "bot"
+    assert child["environment"]["TELEGRAM_STATE_DIR"] == str(folder)
+
+
+@pytest.mark.integration
+def test_fast_start_offers_telegram_and_preserves_the_owned_teams_channel(session: tuple[Path, Path, Path], monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     home, _repo, record = session
     path = home / SETTINGS
     data = json.loads(path.read_bytes())
     data["channels"] = [{"id": "chat", "kind": "teams", "target": "fixture-key", "guardian": "first"}]
     path.write_text(json.dumps(data), encoding="utf-8")
-    input_text(monkeypatch, "1\ny\n")
-    assert run(["--home", str(home), "--account", "claude-a"]) == 0
+    [row] = _settings_io.load(home).channels
+    write_teams_binding(home, row)
+    patch_probe(monkeypatch, lambda command, **_options: subprocess.CompletedProcess(command, _teams.CheckCode.READY))
+    input_text(monkeypatch, "1\n1\n1\ny\n")
+    assert run(["--home", str(home)]) == 0
     output = capsys.readouterr()
-    assert "Pair a Telegram channel" not in output.out
-    assert "Teams channel chat needs a local Codex account; starting console only" in output.err
+    assert "Pair a Telegram channel" in output.out
+    assert "Pair a Teams channel" not in output.out
+    assert output.err.splitlines() == ["Teams on Claude: look for 'Channel notifications registered' in Claude's MCP log for the Legion Teams server before sending a DM"]
     child = json.loads(record.read_bytes())
-    assert child["receipt"]["channel"] == ""
+    assert child["receipt"]["channel"] == "chat"
     assert (home / HISTORY).exists()
+    input_text(monkeypatch)
+    assert run(["--home", str(home), "--pair", "bot", "--kind", "telegram"]) == 0
+    assert (home / FOLDER).is_dir()

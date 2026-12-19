@@ -1,31 +1,13 @@
 {
   "schemaVersion": 1,
   "id": "telegram",
-  "launch": {
-    "claude": ["--channels", "plugin:telegram@claude-plugins-official"],
-    "codex": []
-  },
   "state": {
-    "claude": {
-      "variable": "TELEGRAM_STATE_DIR",
-      "folder": "channels/telegram",
-      "remove": ["TELEGRAM_BOT_TOKEN"],
-      "tokenFile": ".env",
-      "setup": "restore this bot's token privately. For a new binding, run legion --pair <id> to pair on Claude, save the token in the named file, then run it again"
-    },
-    "codex": {
-      "variable": "TELEGRAM_STATE_DIR",
-      "folder": "channels/telegram",
-      "remove": ["TELEGRAM_BOT_TOKEN"],
-      "tokenFile": ".env",
-      "setup": "restore this bot's token privately. For a new binding, run legion --pair <id> to pair on Claude, save the token in the named file, then run it again"
-    }
-  },
-  "receiverPidFiles": {"claude": "bot.pid", "codex": "bridge.pid"},
-  "ready": {
-    "command": "bun",
-    "pluginFolder": {
-      "claude": "plugins/cache/claude-plugins-official/telegram"
-    }
+    "variable": "TELEGRAM_STATE_DIR",
+    "folder": "channels/telegram",
+    "remove": [
+      "TELEGRAM_BOT_TOKEN"
+    ],
+    "tokenFile": ".env",
+    "setup": "restore this bot's token privately. For a new binding, run legion --pair <id> on an eligible pairing account, save the token in the named file, then run it again"
   }
 }

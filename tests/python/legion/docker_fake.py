@@ -1,5 +1,6 @@
 # The fake docker and devcontainer: they log each call and answer from files in FAKE_STATE.
 
+from contextlib import suppress
 import hashlib
 import json
 import os
@@ -9,6 +10,8 @@ import tarfile
 import time
 from collections.abc import Callable
 from pathlib import Path
+from fake_log import append_json_line
+from waiting import WaitTimeoutError, eventually
 
 state = Path(os.environ["FAKE_STATE"])
 name, *args = sys.argv[1:]
@@ -45,9 +48,8 @@ def tag_image(image: dict, tag: str) -> None:
 
 
 def wait_for_release(marker: str) -> None:
-    deadline = time.monotonic() + 45
-    while (state / marker).exists() and time.monotonic() < deadline:
-        time.sleep(0.02)
+    with suppress(WaitTimeoutError):
+        eventually(lambda: not (state / marker).exists(), f"release of Docker marker {marker}", timeout=45)
 
 
 def mount(text: str) -> dict:
@@ -61,7 +63,7 @@ def up() -> None:
     id = token * 2
     if (state / "hang-up").exists():
         (state / f"{id}.container").write_text(json.dumps({"Id": id, "Config": {"Labels": {label: token}}, "State": {"Running": True}}), encoding="utf-8")
-        time.sleep(5)
+        time.sleep(5)  # wait-ok: model a Docker command that hangs after creating its container
     config = json.loads(Path(value("--config")).read_text(encoding="utf-8"))
     assert "--pull=never" in config["runArgs"]
     labels = dict(args[index + 1].split("=", 1) for index, word in enumerate(args) if word == "--id-label")
@@ -121,8 +123,7 @@ def remove_readonly(function: Callable[[str], object], path: str, error: BaseExc
     function(path)
 
 
-with (state / "calls.jsonl").open("a", encoding="utf-8") as log:
-    log.write(json.dumps([name, *args]) + "\n")
+append_json_line(state / "calls.jsonl", [name, *args])
 if args[:1] == ["--host"]:
     args = args[2:]
 image = json.loads((state / "image.json").read_text(encoding="utf-8"))
@@ -262,12 +263,17 @@ elif args[:1] == ["run"] and args[-1:] == ["--version"]:
     assert candidate is not None
     mismatch = state / "version-mismatch"
     version = mismatch.read_text(encoding="utf-8") if mismatch.is_file() else candidate["Version"]
-    print(f"codex-cli {version}" if args[-2].endswith("/codex") else f"{version} (Claude Code)")
+    banners = {"codex": f"codex-cli {version}", "copilot": f"GitHub Copilot CLI {version}.", "claude": f"{version} (Claude Code)"}
+    program = next(word for word in args if word.startswith("/usr/local/bin/"))
+    print(banners[program.rsplit("/", 1)[-1]])
 elif args[:1] == ["run"] and "--tty" in args:
     assert args.count("--mount") == 1
     assert "--pull=never" in args
     assert find_image(next(arg for arg in args if arg.startswith("sha256:"))) is not None
     source = mount(value("--mount"))["Source"]
+    if "COPILOT_HOME=/member/account" in args:
+        assert args[-3:] == ["/usr/local/bin/copilot", "login", "--device-code"]
+        raise SystemExit(0)
     login = "auth.json" if "CODEX_HOME=/member/account" in args else ".credentials.json"
     (Path(source) / login).write_text("{}", encoding="utf-8")
 elif args[:1] == ["inspect"]:
@@ -311,18 +317,13 @@ elif args[:1] == ["rm"]:
     (state / f"{args[-1]}.container").unlink()
     if (state / args[-1][:8]).is_dir():
         shutil.rmtree(state / args[-1][:8], onexc=remove_readonly)
-elif args[:1] == ["exec"] and "/bin/sh" in args:
+elif args[:1] == ["exec"] and args[-2] == "check":
     missing = state / "missing-guest-tool"
-    raise SystemExit(1 if missing.is_file() and missing.read_text(encoding="utf-8") in args else 0)
-elif args[:1] == ["exec"] and "/opt/legion/guest.py" in args and "probe" in args:
-    from limits_fake_cli import metadata
+    raise SystemExit(1 if missing.is_file() and missing.read_text(encoding="utf-8") == args[-1] else 0)
+elif args[:1] in (["run"], ["exec"]) and "/opt/legion/guest.py" in args and "probe" in args:
+    from docker_guest_fake import probe
 
-    fixture = state / "probe.json"
-    if not fixture.is_file():
-        raise SystemExit(1)
-    tool = "codex" if "/usr/local/bin/codex" in args else "claude"
-    os.environ["LEGION_FAKE_LOG"] = str(state)
-    raise SystemExit(metadata(tool, str(fixture)))
+    raise SystemExit(probe())
 elif args[:1] == ["exec"] and "/opt/legion/guest.py" in args:
     from docker_guest_fake import helper
 

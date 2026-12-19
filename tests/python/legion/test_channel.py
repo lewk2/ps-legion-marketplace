@@ -6,7 +6,6 @@ import stat
 import shutil
 import subprocess
 import sys
-import time
 from pathlib import Path
 from typing import Any
 
@@ -17,12 +16,16 @@ from launcher_fakes import only_on_path
 
 from legion.services.channels import _channel
 from legion.core import _validate
-from legion.core._home import create_guardian, settings_path
+from legion.core._home import REQUIRED_FILES
+from legion.core._home import create_guardian
+from legion.core._home import resolve_directory
+from legion.core._home import settings_path
+from waiting import eventually
 
 if sys.platform == "win32":
     import _winapi
 
-SETUP = "restore this bot's token privately. For a new binding, run legion --pair <id> to pair on Claude, save the token in the named file, then run it again"
+SETUP = "restore this bot's token privately. For a new binding, run legion --pair <id> on an eligible pairing account, save the token in the named file, then run it again"
 GIT = shutil.which("git")
 REMOVE = ["remove", "--id", "my-telegram"]
 
@@ -94,16 +97,12 @@ def test_add_refusals_print_one_line_and_change_nothing(home: Path, capsys: pyte
     assert settings_path(home).read_bytes() == before
 
 
-@pytest.mark.parametrize("first_kind", ["telegram", "teams"])
-def test_add_refuses_a_second_channel_across_kinds(home: Path, capsys: pytest.CaptureFixture[str], first_kind: str) -> None:
-    path = settings_path(home)
-    settings = json.loads(path.read_text(encoding="utf-8"))
-    settings["channels"] = [{"id": "first", "kind": first_kind, "target": "123", "guardian": "keeper"}]
-    path.write_text(json.dumps(settings), encoding="utf-8")
-    before = path.read_bytes()
+def test_add_allows_one_channel_per_kind(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert legion(home, *add_words(channel_id="first")) == 0
+    before = settings_path(home).read_bytes()
     assert legion(home, *add_words(channel_id="second")) == 1
-    assert capsys.readouterr().err.splitlines() == [f"channel 'second': Guardian keeper already owns {first_kind} channel 'first'; remove it first"]
-    assert path.read_bytes() == before
+    assert capsys.readouterr().err.splitlines() == ["channel 'second': Guardian keeper already owns telegram channel 'first'; remove it first"]
+    assert settings_path(home).read_bytes() == before
 
 
 @pytest.mark.parametrize("linked", [False, True])
@@ -157,36 +156,46 @@ def test_remove_repairs_a_stale_binding_and_keeps_others(home: Path) -> None:
 
 
 def wait_for_file(path: Path, child: subprocess.Popen[str]) -> None:
-    deadline = time.monotonic() + 15
-    while not path.is_file():
+    def marker_written() -> bool:
+        if path.is_file():
+            return True
         if child.poll() is not None:
             pytest.fail(f"Child exited before creating {path.name}: {child.communicate(timeout=2)}")
-        if time.monotonic() >= deadline:
-            pytest.fail(f"Child did not create {path.name}")
-        time.sleep(0.05)
+        return False
+
+    eventually(marker_written, f"child to create {path.name}")
 
 
 @pytest.mark.integration
-def test_remove_refuses_while_the_owning_guardian_is_awake(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+@pytest.mark.parametrize("receipt", ["published", "missing"])
+def test_remove_refuses_while_the_owning_guardian_is_awake(home: Path, capsys: pytest.CaptureFixture[str], receipt: str) -> None:
     repo = home / "active-repo"
+    repo.mkdir()
     ready = home / "registered"
     script = """
 import sys
 from pathlib import Path
+from legion.core._home import repo_key
+from legion.core._launch_record import launch_path, publish_launch
 from legion.core._stop_event import registered
 
-with registered(Path(sys.argv[1]), account=("claude", "claude1"), launch_id="fixture-launch", guardian="keeper", repo=sys.argv[2]):
+home, repo = Path(sys.argv[1]), Path(sys.argv[2])
+launch_id = "a" * 32
+with registered(home, account=("claude", "claude1"), launch_id=launch_id, guardian="keeper", repo=repo_key(repo)):
+    if sys.argv[4] == "published":
+        publish_launch(launch_path(home, launch_id), "claude", "claude1", guardian="keeper", repo=repo, channel="my-telegram")
     Path(sys.argv[3]).touch()
     sys.stdin.read(1)
 """
-    with subprocess.Popen([sys.executable, "-c", script, str(home), str(repo), str(ready)], stdin=subprocess.PIPE, text=True) as child:
+    with subprocess.Popen([sys.executable, "-c", script, str(home), str(repo), str(ready), receipt], stdin=subprocess.PIPE, text=True) as child:
         try:
             wait_for_file(ready, child)
             assert legion(home, *add_words()) == 0
             assert capsys.readouterr().out == "added: channel my-telegram\n"
             before = settings_path(home).read_bytes()
             assert legion(home, *REMOVE) == 1
-            assert capsys.readouterr().err == f"Guardian keeper is awake in {repo}; close that session first\n"
+            where = f" in {resolve_directory(repo)}" if receipt == "published" else ""
+            assert capsys.readouterr().err == f"Guardian keeper is awake{where}; close that session first\n"
             assert settings_path(home).read_bytes() == before
         finally:
             child.communicate(input="x", timeout=10)
@@ -246,9 +255,10 @@ def test_remove_and_admission_race_one_wins(home: Path, monkeypatch: pytest.Monk
     assert GIT
     repo = home / "repo"
     subprocess.run([GIT, "init", "--quiet", str(repo)], check=True, timeout=10)
-    project = repo / ".legion/configuration/project.json"
-    project.parent.mkdir(parents=True)
-    project.write_text('{"schemaVersion":1}', encoding="utf-8")
+    for name in REQUIRED_FILES:
+        path = repo / ".legion" / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text('{"schemaVersion":1}' if name.endswith(".json") else "fixture", encoding="utf-8")
     (repo / ".legion/guardian").write_text("keeper\n", encoding="utf-8")
     folder = home / ".legion/channels/telegram/my-telegram"
     folder.mkdir(parents=True)
@@ -329,12 +339,53 @@ def test_check_reports_bun_and_each_account_plugin(home: Path, monkeypatch: pyte
     ]
     (home / "claude1-config/plugins/cache/claude-plugins-official/telegram").mkdir(parents=True)
     bun.unlink()
+    assert _channel.check(home, "telegram", ["codex1"]) == ["codex1     telegram plugin not needed"]
     assert _channel.check(home, "telegram", ["claude1"]) == ["bun        not found", "claude1    telegram plugin found"]
+
+
+def test_teams_channel_uses_shared_vault_state_and_tool_receivers() -> None:
+    teams = _channel._descriptor("teams")
+    assert teams.state is not None
+    assert teams.state.credential == "os-vault"
+    assert teams.states == {"claude": teams.state, "codex": teams.state}
+    assert teams.receiver_pid_files == {"claude": "bot.pid", "codex": "listener.pid"}
+    assert teams.tools["codex"].listener
+    assert not teams.tools["claude"].listener
+    assert teams.tools["claude"].attach == ["--channels", "plugin:legion@ps-legion-marketplace"]
+
+
+def test_rejects_unsupported_listener(tmp_path: Path) -> None:
+    path = tmp_path / "channel.json"
+    path.write_text('{"schemaVersion":1,"id":"fixture"}', encoding="utf-8")
+    tools = tmp_path / "references/tools"
+    tools.mkdir(parents=True)
+    (tools / "fourth.md").write_text('~~~json\n{"attach":[],"listener":true,"receiverPidFile":"test.pid"}\n~~~', encoding="utf-8")
+    with pytest.raises(ValueError, match="a listener requires a packaged channel provider"):
+        _validate.read_channel(path)
 
 
 def test_check_refuses_an_unknown_account(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
     assert legion(home, "check", "--kind", "telegram", "--account", "nobody") == 1
     assert capsys.readouterr().err == "unknown account 'nobody'\n"
+
+
+def test_channel_check_json(home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    bun = fake_bun(home / "fake-bin")
+    monkeypatch.setenv("PATH", str(bun.parent))
+    words = ["check", "--kind", "telegram", "--account", "claude1", "--account", "codex1"]
+    assert legion(home, *words) == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert legion(home, *words, "--json") == 0
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {"ok": True, "data": lines, "warnings": [], "error": None}
+    assert captured.err == ""
+
+
+def test_channel_check_json_failure(home: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    assert legion(home, "check", "--kind", "telegram", "--account", "nobody", "--json") == 1
+    captured = capsys.readouterr()
+    assert json.loads(captured.out) == {"ok": False, "data": None, "warnings": [], "error": {"code": "failed", "message": "unknown account 'nobody'"}}
+    assert captured.err == ""
 
 
 @pytest.mark.parametrize("words", [add_words("1", "missing\naccount"), add_words(channel_id="bad\nid")], ids=["guardian", "id"])
@@ -404,15 +455,19 @@ def test_check_reports_each_bot_folder_without_opening_the_token(home: Path, mon
 
 def test_check_reports_bot_folder_per_row_from_requested_account_tools(home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     plugin = home / "plugin"
+    plugin.mkdir()
+    shutil.copyfile(_validate.PLUGIN_ROOT / "tools.json", plugin / "tools.json")
     for name in ("tool.json", "channel.json"):
         for source in (_validate.PLUGIN_ROOT / "skills").glob(f"legion-*/{name}"):
             dest = plugin / "skills" / source.parent.name / name
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(source, dest)
+            shutil.copyfile(source.with_name("SKILL.md"), dest.with_name("SKILL.md"))
     path = plugin / "skills/legion-telegram/channel.json"
-    descriptor = json.loads(path.read_text(encoding="utf-8"))
-    descriptor["state"]["codex"].update(tokenFile="configured", setup="set up the fixture")
-    path.write_text(json.dumps(descriptor), encoding="utf-8")
+    tools = shutil.copytree(_validate.PLUGIN_ROOT / "skills/legion-telegram/references/tools", path.parent / "references/tools")
+    state = json.loads(path.read_text(encoding="utf-8"))["state"]
+    state.update(tokenFile="configured", setup="set up the fixture")
+    (tools / "codex.md").write_text("~~~json\n" + json.dumps({"attach": [], "state": state}) + "\n~~~", encoding="utf-8")
     monkeypatch.setattr(_validate, "PLUGIN_ROOT", plugin)
     settings = settings_path(home)
     data = json.loads(settings.read_text(encoding="utf-8"))

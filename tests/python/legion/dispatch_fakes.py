@@ -15,6 +15,9 @@ from legion.cli import main
 from legion.services.dispatch import _journal
 
 
+JOURNAL_INTENT = "Keep run history visible. Record the dispatch in the journal."
+
+
 # This fragment runs in the fake member, which imports only the standard library.
 MEMBER_INBOX_RECORD = (
     'record["inbox"] = os.environ.get("LEGION_INBOX")\n'
@@ -30,6 +33,7 @@ def reserve(
     id: str = "task-1",
     *,
     account: str = "claude-a",
+    tool: str = "claude",
     model: str | None = None,
     repo: Path | None = None,
     expected: int | None = None,
@@ -49,6 +53,7 @@ def reserve(
         worktree_key="wt",
         brief=str(temp / "brief.md"),
         task="Task 4 · Journal",
+        intent=JOURNAL_INTENT,
         report=str(temp / "report.md"),
         stdout=str(temp / "report.md.stdout.md"),
         log=str(temp / "report.md.log"),
@@ -56,7 +61,7 @@ def reserve(
         streams=streams,
         temp=str(temp),
         account=account,
-        tool="claude",
+        tool=tool,
         model=model,
         mode="build",
         caller="guardian-a",
@@ -119,7 +124,7 @@ def external_dispatch(action: str, value: str) -> Iterator[None]:
             if action == "replace-source":
                 path.with_suffix(".replacement").replace(path)
             if action == "slow-source":
-                time.sleep(3.1)
+                time.sleep(3.1)  # wait-ok: inject a slow read to exercise attachment progress reporting
         return real_builtin_open(path, *args, **kwargs)
 
     external = {

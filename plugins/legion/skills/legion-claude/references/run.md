@@ -1,25 +1,21 @@
 # Run Claude Code
 
-Pass `model` to `dispatch` only as [model tiers](../../legion-overseer/references/task-loop.md#model-tiers) allow; for Foundry, pass the deployment name as [Foundry routing](../../legion-overseer/references/task-loop.md#foundry-runs) says.
+Use [legion-overseer](../../legion-overseer/SKILL.md) for model tiers and Foundry deployment selection before passing `model` to `dispatch`.
 
-`dispatch` starts members with the plan script below; the overseer builds no command and sets no member environment. The overseer supplies the brief, report, repository and worktree inside the `dispatch` tool's `request` object, using paths within the assigned repository or worktree, and the member runs unsandboxed with the owner's installed tools. Collect the result with `legion wait <id>` and close it with `dispatch_close` as [the dispatch guide](../../legion-overseer/references/task-loop.md#dispatch) says. Legion keeps the member's host boundary: follow the [member host boundary](../../legion-member/SKILL.md#host-safety), keep credentials out of briefs and logs, and stop if the unsandboxed profile cannot be applied; never fall back to a sandbox or provision tools.
+Use [legion-overseer](../../legion-overseer/SKILL.md) for the dispatch request and collection, and [legion-member](../../legion-member/SKILL.md#host-safety) for host rights by placement. Stop if the selected placement cannot apply the required unsandboxed CLI profile. Do not substitute a sandbox or provision tools.
 
-`--strict-mcp-config` with no MCP config makes the member load no MCP servers: only the overseer connects channels, and a member must never start a channel plugin or any other MCP server, or two programs poll one bot and the run swallows the owner's messages. The member writes `<report>`. When it is missing, `legion wait` names the fallback file holding the member's last response. To continue after a question, dispatch again with `request.resume` set to that dispatch's ID, on the same account and worktree. Never resume a Claude session with another account.
+`--strict-mcp-config` with no MCP config makes the Claude member load no MCP servers. Keep this isolation for every Claude member. Follow legion-overseer to supply strategy evidence. Set `request.resume` to the settled dispatch ID on the same account and worktree with the same Claude config directory.
 
-For SSH runs, the fallback holds the collected tail of the member's stdout.
+When the member report is missing, `legion wait <id>` names the fallback. On SSH it holds the collected tail of stdout.
 
-Legion saves no quota from a run. A rejected window event in the member stream shows as a hit on the run while the member continues. A recognized terminal quota error fails the run. Follow the [limit hit guidance](../../legion-overseer/references/task-loop.md#when-an-account-hits-a-limit) when wait reports the hit.
+The Claude skill reads usage errors from bounded stream lines in `stream.py`. A rejected window event alone leaves the run active. A terminal quota error fails the run. Other errors use the general failure output. When wait reports a quota hit, use the account limit procedure in [legion-overseer](../../legion-overseer/SKILL.md).
 
-For the Judge, read-only reviews and reviewer follow-ups, dispatch with `request.mode` set to `review` from the frozen detached worktree with the read-only brief. The reviewer may run repository gates there and writes its report under ignored scratch. The brief governs reviewer conduct. The overseer verifies the checkout after the run using the [frozen review route](../../legion-overseer/references/reviews.md#frozen-review-route).
+For the Judge, read-only reviews and reviewer follow-ups, dispatch with `request.mode` set to `review` and use [legion-overseer](../../legion-overseer/SKILL.md) for the frozen review.
 
-For interactive overseer launches with explicit account/model/argument choices and selected channels, use the [launcher guide](../../legion-personalisation/references/launcher.md), then follow [takeover](../../legion-overseer/references/takeover.md) to take the lease. Install and account login steps stay in [accounts.md](accounts.md).
+For interactive launches, use [legion-personalisation](../../legion-personalisation/SKILL.md) for the launcher and [legion-overseer](../../legion-overseer/SKILL.md) for takeover. Claude reopens the saved conversation only when its exact transcript exists in the account's projects folder. Legion sets the session name to `<guardian-id> · <repository-folder>` on start and resume.
 
 ## Keep the session responsive
 
-Claude Code offers background shell commands: after `dispatch` returns, start `legion wait <id>` in the background and read its result when the completion notice arrives. An `overdue` answer (exit 5) is not the end: check the member, then start the wait again so a notice is always pending. Start one wait per active dispatch. If the turn-end hook holds the turn with "Wait on run <id>", start that background wait; with "Collect run <id>", run `legion wait <id>` and close the dispatch. Exit 2 is not always an unknown ID: read its one stderr line first (see the [wait result lines](../../legion-overseer/references/task-loop.md#dispatch)). Why and the blocking notice: [Keep the main session responsive](../../legion-overseer/SKILL.md#identity-and-hard-rules).
+Claude Code delivers a completion notice for a background shell command. Run `legion wait <id>` in the background for a worker, or start a background command such as `gh run watch <id> --exit-status` for a hosted check. Read the result when the completion notice arrives. Follow [legion-overseer](../../legion-overseer/SKILL.md) for pending results and inbox handling.
 
-The overseer never ends a turn on a promised result unless a background command is running that will notify on completion for that result. If the result has no process (hosted CI), start a background command that waits for its terminal state, for example `gh run watch <id> --exit-status`, and read the result when notified.
-
-## Dispatch plan
-
-`plan.py` in this skill folder holds the words of a Claude member run. Legion runs it with `python -I`, the request JSON `{brief, report, worktree, model, resume}` on stdin (absolute paths) and the worktree as working folder, and reads `{args, stdin, fallback}` from stdout. It uses the standard library only, never starts the tool and never sees credentials; bad input exits nonzero with one stderr line. Change the run's arguments there and in `tests/python/legion/test_dispatch_plans.py`.
+Claude Code's AskUserQuestion blocks the session. Use the plain-message question flow in [legion-personalisation](../../legion-personalisation/SKILL.md).

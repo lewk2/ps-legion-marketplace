@@ -10,7 +10,7 @@ import sys
 import time
 from collections.abc import Callable
 from contextlib import suppress
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from datetime import UTC, datetime, tzinfo
 from functools import partial
 from pathlib import Path
@@ -23,8 +23,13 @@ from legion.core import _exchange_archive as exchange
 from legion.core import _home, _lifetime
 from legion.core._attachment_inbox import INBOX
 from legion.core._atomic_write import AtomicWriteError, atomic_write_bytes
-from legion.core._session_id import reported_session_id, valid_session_id
-from legion.core._limit_hit import ClaudeStream, Hit, stderr_hit
+from legion.core._limit_hit import Hit
+from legion.core._line_stream import LineStream
+from legion.core._plugin import PackagedToolsError
+from legion.core._session_id import valid_session_id
+from legion.core._settings_models import ToolDescriptor
+from legion.core._skill_limits import load_limits, load_output_stream, load_skill
+from legion.core._validate import load_tool_descriptor
 
 STAGED = "staged"
 STARTED = "started"
@@ -45,6 +50,7 @@ class Launch(BaseModel):
     stdin: bool
     mode: Literal["build", "review"]
     author: tuple[str, str]
+    session: str | None = None
 
 
 @dataclass(frozen=True)
@@ -59,6 +65,26 @@ class MemberCommand:
 
 class RunRefusalError(Exception):
     pass
+
+
+def require_session(folder: Path, account: str, tool: ToolDescriptor, session: str) -> None:
+    resume = tool.member_resume
+    if resume is not None and valid_session_id(session):
+        path = folder / resume.directory / session
+        if _home.owner_path_safe(path, folder) and path.is_dir():
+            return
+    raise RunRefusalError(f"{tool.id.capitalize()} session {session} is missing from account {account}; start a fresh dispatch")
+
+
+def require_member_reopen(folder: Path, account: str, tool: ToolDescriptor, launch: Launch) -> None:
+    resume = tool.member_resume
+    if resume is None:
+        return
+    link_file = tool.login_files.get("link")
+    if link_file is not None and _home.is_reparse(folder / link_file):
+        raise RunRefusalError("The login file is linked; move the link out of the account folder")
+    if launch.session and resume.argument_prefix + launch.session in launch.args:
+        require_session(folder, account, tool, launch.session)
 
 
 def _checked_path(boundary: Path, path: Path) -> Path:
@@ -164,9 +190,9 @@ class NamedRun:
         if _state(root).startswith("running "):
             raise RunRefusalError("the member is still running; stop it first")
         inbox = root / INBOX
-        if inbox.is_dir() and not _home.is_reparse(inbox):
+        if not _home.is_reparse(inbox) and inbox.is_dir():
             inbox.chmod(0o700)
-        shutil.rmtree(root, onexc=partial(_home.unlink_readonly, root))
+        shutil.rmtree(root, onexc=partial(_home.unlink_readonly, root, allow_shared=True))
         return True
 
     def seal_failure(self, reason: str) -> None:
@@ -188,6 +214,8 @@ def _read_launch(root: Path) -> Launch:
     launch = Launch.model_validate_json(data)
     if any("\0" in argument for argument in launch.args):
         raise ValueError("invalid launch argument")
+    if launch.session is not None and not valid_session_id(launch.session):
+        raise ValueError("invalid launch session")
     return launch
 
 
@@ -232,7 +260,13 @@ def _state(root: Path) -> str:
         if type(pid) is int and pid > 0 and type(started) in (float, int):
             process = psutil.Process(pid)
             if process.create_time() == started and process.is_running() and process.status() != psutil.STATUS_ZOMBIE:
-                counter = _read(root, HEARTBEAT, 32).strip()
+                try:
+                    counter = _read(root, HEARTBEAT, 32).strip()
+                except PermissionError:
+                    if sys.platform == "win32":
+                        # Windows can deny a read during replacement. Keep the run live without renewing its deadline.
+                        return "running 0"
+                    raise
                 return f"running {int(counter) if counter.isdigit() else 0}"
     except (ValueError, TypeError, psutil.Error):
         pass
@@ -247,52 +281,15 @@ def _tail(path: Path, limit: int) -> tuple[int, bytes]:
         return skipped, source.read(size - skipped)
 
 
-@dataclass
-class _Stream:
-    source: IO[bytes]
-    consume: Callable[[bytes], None]
-    line: bytearray = field(default_factory=bytearray)
-    truncated: bool = False
-
-    def copy(self, progress: IO[bytes], *, final: bool = False) -> bool:
-        while data := self.source.read(exchange.PROGRESS_BYTES):
-            progress.write(data)
-            *lines, last = data.split(b"\n")
-            for part in lines:
-                self._append(part)
-                self._finish_line()
-            self._append(last)
-            # During the run, give the other stream and the lifetime poll a turn.
-            if not final:
-                return True
-        if final and (self.line or self.truncated):
-            self._finish_line()
-        return False
-
-    def _append(self, data: bytes) -> None:
-        if not self.truncated:
-            if len(self.line) + len(data) > _LIMIT:
-                self.line.clear()
-                self.truncated = True
-            else:
-                self.line.extend(data)
-
-    def _finish_line(self) -> None:
-        self.consume(bytes(self.line) if not self.truncated else b"[line exceeds stream limit]")
-        self.line.clear()
-        self.truncated = False
-
-
 def _bundle(repo: Path, admitted: str, destination: Path) -> None:
     if not _home.owner_path_safe(repo, repo.parent):
         raise ValueError("repository path contains a link")
-    try:
-        result = exchange.git(repo, "rev-parse", "--verify", exchange.RESULT_REF, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
-    except subprocess.CalledProcessError:
+    # Every local branch with commits beyond the admitted commit, by full ref name, one per line.
+    listing = exchange.git(repo, "for-each-ref", f"--no-merged={admitted}", "--format=%(refname)", "refs/heads/", stdout=subprocess.PIPE).stdout
+    refs = [ref for ref in listing.decode("utf-8").split("\n") if ref]
+    if not refs:
         return
-    if result.stdout.decode("ascii").strip() == admitted:
-        return
-    exchange.git(repo, *exchange.result_bundle_args(admitted, str(destination)), stderr=subprocess.DEVNULL)
+    exchange.git(repo, *exchange.result_bundle_args(admitted, str(destination), refs), stderr=subprocess.DEVNULL)
     if destination.stat().st_size > exchange.RESULT_LIMITS[exchange.RESULT_BUNDLE]:
         raise ValueError("result bundle exceeds the exchange limit")
 
@@ -321,7 +318,8 @@ def _seal(root: Path, *, code: int | None, stopped: bool = False, session: str |
                 errors.write(b"could not package the result commits\n")
             error_tail = _tail(stderr, exchange.RESULT_LIMITS[exchange.RESULT_STDERR])[1]
             stderr.write_bytes(error_tail)
-            code = 1
+            if code == 0 and not stopped and hit is None:
+                code = 1
     artifacts = {}
     for name in exchange.RESULT_LIMITS:
         if name == exchange.RESULT_MANIFEST:
@@ -335,7 +333,7 @@ def _seal(root: Path, *, code: int | None, stopped: bool = False, session: str |
     partial.rename(root / RESULT)
 
 
-def _watch(root: Path, owned: _lifetime.OwnedProcess, out: _Stream, err: _Stream, progress: IO[bytes]) -> tuple[int | None, bool]:
+def _watch(root: Path, owned: _lifetime.OwnedProcess, out: LineStream, err: LineStream, progress: IO[bytes]) -> tuple[int | None, bool]:
     next_beat = time.monotonic()
     counter = 0
     while (code := owned.poll()) is None and not (root / STOP).exists():
@@ -371,13 +369,21 @@ def _run(root: Path, prepare: Callable[[Launch], MemberCommand]) -> None:
         launch = _read_launch(root)
         admitted = _read(root, STAGED, 65).decode("ascii").strip()
         member = prepare(launch)
+        descriptor = load_tool_descriptor(member.tool)
+        reader = load_limits(member.tool)
+        stream_reader = load_output_stream(member.tool)
+        reported_session_id = getattr(load_skill(member.tool, "plan.py"), "reported_session_id", None)
     except RunRefusalError as error:
+        _seal(root, code=1, failure=str(error))
+        return
+    except PackagedToolsError as error:
         _seal(root, code=1, failure=str(error))
         return
     except (OSError, ValueError):
         _seal(root, code=1, failure="could not prepare the member")
         return
-    session: str | None = None
+    uses_admitted_session = descriptor is not None and descriptor.member_resume is not None
+    session = launch.session if uses_admitted_session else None
     hit: Hit | None = None
 
     def on_hit(value: Hit) -> None:
@@ -385,16 +391,18 @@ def _run(root: Path, prepare: Callable[[Launch], MemberCommand]) -> None:
         if value.terminal:
             hit = value
 
-    claude = ClaudeStream(on_hit if member.eligible else None) if member.tool == "claude" else None
+    stdout_reader = stream_reader(on_hit if member.eligible else None) if stream_reader else None
+    stderr_hit = getattr(reader, "stderr_hit", None) if member.eligible else None
 
     def read_line(line: bytes, *, stderr: bool = False) -> None:
         nonlocal hit, session
-        text = line.decode("utf-8", errors="replace")
-        session = session or reported_session_id(text)
-        if claude is not None and not stderr:
-            claude.read((line,))
-        if member.eligible and stderr:
-            hit = stderr_hit(member.tool, text, datetime.now(UTC), member.zone, hit)
+        text = line.removesuffix(b"\n").decode("utf-8", errors="replace")
+        if reported_session_id and not uses_admitted_session:
+            session = session or reported_session_id(text)
+        if stdout_reader is not None and not stderr:
+            stdout_reader.read((line,))
+        if stderr and stderr_hit is not None and ((candidate := stderr_hit(text, datetime.now(UTC), member.zone, hit)) is None or candidate.terminal):
+            hit = candidate
 
     with (
         (brief_path if launch.stdin else Path(os.devnull)).open("rb") as brief,
@@ -405,16 +413,17 @@ def _run(root: Path, prepare: Callable[[Launch], MemberCommand]) -> None:
         (root / PROGRESS).open("xb", buffering=0) as progress,
         _lifetime.own(member.command, cwd=repo, env=member.env, stdin=brief, stdout=output, stderr=errors) as owned,
     ):
-        out = _Stream(stdout, read_line)
-        err = _Stream(stderr, lambda line: read_line(line, stderr=True))
+        out = LineStream(stdout, read_line)
+        err = LineStream(stderr, lambda line: read_line(line, stderr=True))
         code, stopped = _watch(root, owned, out, err, progress)
         if not _lifetime.end_and_confirm(owned):
             (root / _UNKNOWN).write_text("writer shutdown could not be confirmed\n", encoding="utf-8")
             return
         out.copy(progress, final=True)
         err.copy(progress, final=True)
-    if claude is not None and claude.session_id and valid_session_id(claude.session_id):
-        session = claude.session_id
+    if not uses_admitted_session and stdout_reader is not None and stdout_reader.session_id and valid_session_id(stdout_reader.session_id):
+        session = stdout_reader.session_id
+    elif session and not valid_session_id(session):
+        session = None
     reset = (hit.reset_at.isoformat() if hit.reset_at else "unknown") if hit else None
-    eligible = launch.mode == "build" and code == 0 and not stopped and hit is None
-    _seal(root, code=code, stopped=stopped, session=session, hit=reset, admitted=admitted if eligible else None)
+    _seal(root, code=code, stopped=stopped, session=session, hit=reset, admitted=admitted if launch.mode == "build" else None)

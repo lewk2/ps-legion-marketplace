@@ -7,20 +7,18 @@ description: Use when the session says the Legion baseline is not imported, the 
 
 ## Identity and hard rules
 
-For any agent tool operation, read the selected account's tool skill using [consult.md](references/consult.md). Stop if that tool skill is missing; do not guess commands or capabilities.
+Members read only notes whose titles match their task from the hub index supplied at session start, plus material supplied in their authorised task inputs. Leave the owner's personal notes, hub methods and personalisation to the overseer. Report missing evidence to the overseer. The member lookup ends there.
 
-Use this planner to decide when to consult or file durable, cross-project lessons. Load `legion-personalisation` and its notes first. Read `knowledgeEnabled` in personalisation and the neutral label in the repository workflow using [consult.md](references/consult.md). Speak to the owner in plain words. Show commands only when asked or when they must run them themselves.
+For other roles, check `knowledgeEnabled` in personalisation before opening notes or the hub. If it is missing or false, stop. Then load `legion-personalisation` and follow its notes. Use [consult.md](references/consult.md) for the neutral label and the selected account's tool skill before any agent tool operation. Speak to the owner in plain words. Show commands only when asked or when they must run them themselves.
 
-- The session start lists the hub (topics and note titles) when knowledge is on; consult from that list. Members open only the notes whose titles match their task.
+- The session start lists the hub (topics and note titles) when knowledge is on. Consult from that list.
 - Consult during research and planning, after two failed attempts at one problem, or when a failure looks familiar.
-- Keep shared knowledge a treasure, not a pile: file only an idea that changes future work in any project, never a slip or a fact. A milestone's [Reflect](../legion-overseer/references/milestone-flow.md#reflect) stage is where lessons are found and proposed; a hard problem just solved may offer one too, held to the same strictness and the owner's yes. A lesson the owner states in passing is saved to the knowledge scope with `remember`, as the [personalisation guide](../legion-personalisation/SKILL.md#identity-and-hard-rules) says; the closing lesson stage reads those candidates, and nothing reaches the hub without the owner's yes.
+- **Closing decision.** Use [legion-overseer](../legion-overseer/SKILL.md) for Reflect, where milestone lessons are considered and proposed. A hard problem just solved may yield a lesson under the same criteria. Use [legion-personalisation](../legion-personalisation/SKILL.md#identity-and-hard-rules) to save a lesson the owner states in passing as a knowledge candidate for that decision. Leave slips and facts out. File only an idea that changes future work in any project, with the owner's yes.
 - Before filing, generalise and remove client names, source code, hosts, addresses, and secrets. Tag the entry with the project's neutral label. Rewrite an unsafe example or drop it.
 - A lesson that changes future behavior also goes into the owner's notes using [file.md](references/file.md); no workflow rule may depend only on the wiki.
 - Only the overseer imports the baseline or offers a lesson upstream. Import leaves the owner's topics untouched and asks only before clearing a stale claim.
 - Never install llm-wiki or dependencies yourself.
 - When moving knowledge, do nothing until the owner says yes to the exact step. Never push the hub or create a checkpoint without that yes, and never publish private knowledge.
-
-If `knowledgeEnabled` is missing or false, stop.
 
 ## Baseline
 
@@ -28,7 +26,7 @@ When the hook says the baseline is not imported or the owner asks to import it, 
 
 ## Consult or file
 
-These steps serve the moments in the list above, not a milestone's closing lesson stage, which follows its own pointer on line 16.
+Use these steps for ordinary lookup and filing a lesson from a hard problem just solved. For milestone lessons, follow the closing decision above.
 
 1. Confirm the configured hub exists. For a missing hub, follow the [pending guidance](references/baseline.md#report-the-result).
 2. Follow [consult.md](references/consult.md) for lessons and for selecting methods when planning.
@@ -54,14 +52,4 @@ Stop the import when the verified checkpoint is already active, another claim re
 - [ ] Behavior-changing lessons are also in the owner's notes.
 - [ ] The completion record names the new baseline only after compilation and any predecessor archive. The owner's topics stayed untouched.
 - [ ] An upstream pull request matches the public diff the owner approved.
-
-### Guided baseline switch
-
-For import or consult changes, use the shipped baseline as A. Copy its source into scratch, edit one lesson and remove another for B.
-Rebuild and seal B as `docs/knowledge-sources/legion-baseline/README.md` describes. Use an isolated hub with a checksummed owner topic that overrides the changed lesson in one case.
-Run the check with `HOME` (and `USERPROFILE` on Windows) set to a scratch folder whose `.config/llm-wiki/config.json` names the throwaway hub, so the owner's hub is never touched.
-
-1. Import A and consult inside and outside the exception's scope. Run A again and compare the hub files, including the registry, topic and completion record. Confirm the second import wrote nothing.
-2. Put an owner fixture at B's intended name. Attempt B and confirm the fixture and A are unchanged. Set the fixture aside, then pause after B is registered and compiled, before archiving A. You can simulate a holder and a contender. Check that the contender writes nothing and the hook and lookup still use A.
-3. Resume the holder. Confirm A is archived under its original name and B is indexed before the record names B.
-4. Repeat with the real wiki plugin. Use native `init` and `checkpoint import`, compile and query with `--wiki <topic>`. Verify the archive and that the answer from `query --wiki <topic>` agrees with a direct read of the compiled pages. Check that the owner exception wins in scope, B applies elsewhere, and the withdrawn rule is absent in query and after a full compile. Compare fixture checksums and confirm the claim is gone.
+- [ ] For import or lookup maintenance, use the [guided baseline switch](references/baseline.md#guided-baseline-switch).

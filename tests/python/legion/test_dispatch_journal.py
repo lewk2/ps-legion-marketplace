@@ -12,10 +12,11 @@ import psutil
 import pytest
 
 from cli_runner import run
-from dispatch_fakes import reserve
-from legion.core import _stop_event
+from dispatch_fakes import JOURNAL_INTENT, reserve
+from legion.core import _home, _stop_event
 from legion.services.dispatch import _journal, wait
 from legion.services.dispatch._runner import run_dispatch
+from waiting import eventually
 
 pytestmark = pytest.mark.integration
 
@@ -70,11 +71,14 @@ def temp_file(home: Path, name: str) -> Path:
 
 def start_runner(home: Path, id: str, flag: Path) -> subprocess.Popen[bytes]:
     runner = subprocess.Popen([sys.executable, "-c", RUNNER, str(home), id, str(flag)])
-    deadline = time.monotonic() + 30
-    while not Path(str(flag) + ".claimed").exists():
-        assert time.monotonic() < deadline, "runner did not claim"
-        assert runner.poll() is None
-        time.sleep(0.05)
+
+    def claimed() -> bool:
+        if Path(str(flag) + ".claimed").exists():
+            return True
+        assert runner.poll() is None, "runner exited before claiming"
+        return False
+
+    eventually(claimed, f"runner to claim {id}")
     return runner
 
 
@@ -89,7 +93,7 @@ def test_remote_worktree_and_close_wait_for_cleanup(tmp_path: Path) -> None:
     assert reserve(tmp_path, launch={"worker": "worker-a", "remote": "pending"})
     assert _journal.worktree_conflict(tmp_path, "wt") == ("task-1", "pending")
     assert _journal.account_dispatch(tmp_path, "claude-a", tmp_path / "account") is None
-    message = r"dispatch task-1 still has a result to settle on worker worker-a; run legion collect task-1\."
+    message = r"dispatch task-1 still has a result to settle on worker worker-a; run legion mcp dispatch -p action collect -p id task-1\."
     with pytest.raises(_journal.DispatchError, match="dispatch task-1 is still starting"):
         _journal.close_dispatch(tmp_path, "task-1")
     me = psutil.Process()
@@ -101,6 +105,35 @@ def test_remote_worktree_and_close_wait_for_cleanup(tmp_path: Path) -> None:
     assert _journal.clear_cleanup(tmp_path, "task-1")
     assert _journal.worktree_conflict(tmp_path, "wt") is None
     assert _journal.close_dispatch(tmp_path, "task-1") == "closed: dispatch task-1"
+
+
+def reserve_task_key(home: Path, repo: Path, key: str, *, remote: bool = False) -> None:
+    assert reserve(home, repo=repo, launch={"remote": "pending"} if remote else None)
+    # Seed a format-1 request record using the existing journal fixture.
+    with sqlite3.connect(_home.dispatch_journal(home)) as db:
+        db.execute("UPDATE dispatches SET request = json_set(request, '$.task_key', ?) WHERE id = 'task-1'", (key,))
+
+
+def test_task_key_lookup_skips_its_own_prior_row_in_cleanup(tmp_path: Path) -> None:
+    key = "20261217-094500-c3d4/2"
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    reserve_task_key(tmp_path, repo, key, remote=True)
+    assert _journal.claim(tmp_path, "task-1", os.getpid(), 1)
+    assert _journal.finish(tmp_path, "task-1", os.getpid(), "done", exit_code=0, settlement_cleanup=True)
+    assert _journal.task_dispatch(tmp_path, repo, key, skip=None) == "task-1"
+    assert _journal.task_dispatch(tmp_path, repo, key, skip="task-1") is None
+
+
+def test_task_key_in_other_repository_is_not_refused(tmp_path: Path) -> None:
+    key = "20261217-094500-c3d4/2"
+    repo = tmp_path / "repo"
+    other = tmp_path / "other"
+    repo.mkdir()
+    other.mkdir()
+    reserve_task_key(tmp_path, repo, key)
+    assert _journal.task_dispatch(tmp_path, other / ".." / "repo", key, skip=None) == "task-1"
+    assert _journal.task_dispatch(tmp_path, other, key, skip=None) is None
 
 
 @pytest.mark.parametrize(
@@ -131,7 +164,7 @@ def test_wait_for_a_lost_remote_runner_works_without_ssh(tmp_path: Path, capsys:
     assert _journal.claim(tmp_path, "task-1", os.getpid(), 1)
     code, lines = collect(tmp_path, "task-1", capsys, "--timeout", "0")
     assert code == 4
-    assert lines[0] == "lost: task-1: the host runner ended; legion collect task-1"
+    assert lines[0] == "lost: task-1: the host runner ended; legion mcp dispatch -p action collect -p id task-1"
     assert all("retired" not in line for line in lines)
     assert _journal.worktree_conflict(tmp_path, "wt") == ("task-1", "pending")
 
@@ -142,16 +175,16 @@ def test_remote_outputs_stay_reserved_until_the_phase_clears(tmp_path: Path) -> 
         str(temp_file(tmp_path, "report.md.log.member-stderr")): "stderr.tail",
     }
     assert reserve(tmp_path, launch={"worker": "worker-a", "remote": "pending"}, streams=streams)
-    outputs = {temp_file(tmp_path, name) for name in ("report.md", "report.md.stdout.md", "report.md.log", "report.md.last.md")}
+    outputs = {temp_file(tmp_path, name) for name in ("report.md", "report.md.stdout.md", "report.md.log", "report.md.last.md", "report.md.task-1.unimported.bundle")}
     outputs.update(Path(path) for path in streams)
     assert _journal.claim(tmp_path, "task-1", os.getpid(), 1)
-    assert not _journal.finish_late(tmp_path, "task-1", "lost", succeeded=True, exit_code=0)
+    assert _journal.finish_late(tmp_path, "task-1", "lost", succeeded=True, exit_code=0) is None
     _journal.reconcile(tmp_path)
     row = _journal.get(tmp_path, "task-1")
     assert row is not None
     assert row["state"] == "lost"
     assert _journal.reserved_outputs(tmp_path) == outputs
-    assert _journal.finish_late(tmp_path, "task-1", "lost", succeeded=True, exit_code=0)
+    assert _journal.finish_late(tmp_path, "task-1", "lost", succeeded=True, exit_code=0) == "done"
     assert _journal.reserved_outputs(tmp_path) == outputs
     assert _journal.clear_cleanup(tmp_path, "task-1")
     assert _journal.reserved_outputs(tmp_path) == set()
@@ -166,6 +199,24 @@ def test_a_remote_runner_that_never_claims_releases_the_worktree(tmp_path: Path,
         _journal.fail_unclaimed(tmp_path, "task-1", "runner did not start")
     assert _journal.worktree_conflict(tmp_path, "wt") is None
     assert _journal.close_dispatch(tmp_path, "task-1") == "closed: dispatch task-1"
+
+
+def test_wait_names_only_the_bundle_its_own_run_published(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    pid = os.getpid()
+    for id in ("first", "second"):
+        assert reserve(tmp_path, id, launch={"worker": "worker-a", "remote": "pending"})
+        assert _journal.claim(tmp_path, id, pid, 1)
+        assert _journal.finish(tmp_path, id, pid, "failed", exit_code=1, settlement_cleanup=True, result_collected=True)
+        assert _journal.clear_cleanup(tmp_path, id)
+        assert _journal.close_dispatch(tmp_path, id) == f"closed: dispatch {id}"
+        if id == "first":
+            assert not any(temp_file(tmp_path, "report.md").parent.glob("*.bundle"))
+    bundle = _journal.unimported_bundle(temp_file(tmp_path, "report.md"), "second")
+    bundle.parent.mkdir(parents=True, exist_ok=True)
+    bundle.write_bytes(b"bundle")
+    assert bundle.name == "report.md.second.unimported.bundle"
+    assert not any(line.startswith("bundle:") for line in collect(tmp_path, "first", capsys, "--timeout", "0")[1])
+    assert f"bundle: {bundle}" in collect(tmp_path, "second", capsys, "--timeout", "0")[1]
 
 
 def test_wait_for_an_unknown_id_exits_2_and_creates_no_journal(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -194,6 +245,7 @@ def test_the_request_record_carries_the_fields_a_dashboard_shows(tmp_path: Path)
         "worktree": str(tmp_path / "wt"),
         "brief": str(temp_file(tmp_path, "brief.md")),
         "task": "Task 4 · Journal",
+        "intent": JOURNAL_INTENT,
         "report": str(temp_file(tmp_path, "report.md")),
         "stdout": str(temp_file(tmp_path, "report.md.stdout.md")),
         "log": str(temp_file(tmp_path, "report.md.log")),

@@ -1,0 +1,59 @@
+name: stress
+
+# On-demand diagnostic for flaky failures. Repeat the process tests in parallel
+# on all three systems.
+# `uv run --no-project python tools/flaky.py --workflow stress.yml --since <sha>` reads the result.
+on:
+  workflow_dispatch:
+    inputs:
+      repeats:
+        description: How many times each system runs the process tests
+        type: string
+        default: '5'
+
+permissions: {}
+
+env:
+  PYTHON_VERSION: '>=3.12.4,<3.13'
+
+jobs:
+  stress:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-2025, macos-15, ubuntu-24.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 330
+    permissions:
+      contents: read
+    env:
+      UV_PROJECT_ENVIRONMENT: ${{ github.workspace }}/.legion/temp/python/env
+      UV_CACHE_DIR: ${{ github.workspace }}/.legion/temp/python/cache
+      REPEATS: ${{ inputs.repeats }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d # v10.4.0
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+          enable-cache: false
+      - shell: pwsh
+        run: |
+          $pwsh = (Get-Command pwsh -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
+          "LEGION_TEST_PWSH=$pwsh" >> $env:GITHUB_ENV
+      # One JUnit file per repeat in one artifact; a failure in any repeat fails the job after all repeats ran.
+      - shell: bash
+        run: |
+          failed=0
+          mkdir -p stress-results
+          for n in $(seq 1 "$REPEATS"); do
+            uv run --project plugins/legion --frozen --extra mcp --extra teams --group dev pytest -n 6 -m integration --junitxml="stress-results/junit-$n.xml" || failed=1
+          done
+          exit $failed
+      - if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: stress-${{ runner.os }}
+          path: stress-results
+          if-no-files-found: ignore

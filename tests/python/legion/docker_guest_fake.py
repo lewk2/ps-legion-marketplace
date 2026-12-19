@@ -1,5 +1,6 @@
 # The guest side of the fake Docker boundary runs Legion's real named-run supervisor.
 
+from contextlib import suppress
 import hashlib
 import io
 import json
@@ -13,6 +14,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from uuid import UUID
 
+from limits_fake_cli import metadata
 from legion.core._exchange_archive import INPUT_LAUNCH, INPUT_PACK, unpack_input
 from legion.core._run import hidden_creation_flags
 from legion.core._runtime_grants import (
@@ -28,6 +30,7 @@ from legion.services.runs._named_run import (
     NamedRun,
     stage_checkout,
 )
+from waiting import WaitTimeoutError, eventually
 
 SESSION = "13131313-1313-1313-1313-131313131313"
 state = Path(os.environ["FAKE_STATE"])
@@ -41,9 +44,8 @@ def value(flag: str) -> str:
 
 
 def wait_for_release(marker: str) -> None:
-    deadline = time.monotonic() + 45
-    while (state / marker).exists() and time.monotonic() < deadline:
-        time.sleep(0.02)
+    with suppress(WaitTimeoutError):
+        eventually(lambda: not (state / marker).exists(), f"release of guest marker {marker}", timeout=45)
 
 
 def guest_paths(id: str, token: str) -> Path:
@@ -140,7 +142,7 @@ def member(id: str, token: str, tool: str, *words: str) -> None:
         if sys.platform == "darwin":
             # The fake runs on the host. Give the macOS supervisor time to observe
             # the detached writer before this parent exits and the writer is reparented.
-            time.sleep(1)
+            time.sleep(1)  # wait-ok: model a parent that lingers before reparenting its writer on macOS
 
 
 def writer(id: str, report: Path) -> None:
@@ -187,6 +189,15 @@ def unpack_stage(root: Path) -> None:
 def named(id: str, token: str) -> NamedRun:
     root = guest_paths(id, token)
     return NamedRun(root, within=state)
+
+
+def probe() -> int:
+    fixture = state / "probe.json"
+    if not fixture.is_file():
+        return 1
+    tool = args[-1].removeprefix("/usr/local/bin/")
+    os.environ["LEGION_FAKE_LOG"] = str(state)
+    return metadata(tool, str(fixture))
 
 
 def helper() -> None:

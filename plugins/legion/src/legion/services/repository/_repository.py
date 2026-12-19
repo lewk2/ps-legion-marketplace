@@ -1,4 +1,5 @@
 import os
+import re
 import shutil
 from pathlib import Path
 from typing import Literal, Optional
@@ -7,27 +8,41 @@ from pydantic import BaseModel, Field
 
 from legion.core import _validate
 from legion.core._atomic_write import atomic_write_bytes
-from legion.core._home import check_guardian_id, guardian_profile, owner_path_safe
+from legion.core._home import (
+    REQUIRED_FILES,
+    check_guardian_id,
+    guardian_profile,
+    owner_path_safe,
+    resolve_directory,
+    same_path,
+)
+from legion.core._launch_record import (
+    LAUNCH_ID,
+    GuardianLaunch,
+    read_guardian_launch,
+    read_registered_guardian_launch,
+)
 from legion.core._plugin import PLUGIN_ROOT
-from legion.core._run import run_command
-from legion.core._text import decode_text, encode_text
+from legion.core._run import is_member, run_command
+from legion.core._settings_models import ToolDescriptor
+from legion.core._stop_event import guardian_registration
+from legion.core._text import (
+    OVERRIDES_HEADING,
+    RULES_FILE_CHOICE,
+    decode_text,
+    encode_text,
+    outside_fences,
+)
 
 PROJECT_FILE = Path(".legion/configuration/project.json")
-REQUIRED_FILES = (
-    "configuration/project.json",
-    "configuration/workflow.md",
-    "scripts/index.md",
-)
 GENERATED_FILES = (
     *REQUIRED_FILES,
     "scripts/check-task.ps1",
-    "state/handoff.md",
+    "state/handoff/.gitkeep",
     "state/history/.gitkeep",
 )
-SCAFFOLD_FOLDERS = ("docs/specs", "docs/plans", "temp")
-DEFAULT_RULES_FILES = ("AGENTS.md", "CLAUDE.md")
+SCAFFOLD_FOLDERS = ("docs/plans", "temp")
 RULES_HEADING = "## legion orchestration"
-RULES_FILE_CHOICE = "- Rules file: "
 SHARED_IGNORE_LINES = (".legion/temp/", ".legion/docs/")
 EXCLUDE_LINE = ".legion/"
 GUARDIAN_FILE = ".legion/guardian"
@@ -84,7 +99,7 @@ def read_optional(path: Path) -> str:
 
 
 def reference(name: str) -> str:
-    path = PLUGIN_ROOT / "skills/legion-repository/references" / name
+    path = PLUGIN_ROOT / "skills/legion-overseer/references" / name
     if not path.is_file():
         raise RepositoryError(f"Required repository template is missing: {name}")
     text = _validate.read_text(path)
@@ -121,17 +136,29 @@ def _check_links(repo: Path, destinations: list[Path], exclude: Optional[Path]) 
         _no_links(exclude.parent.parent, exclude)
 
 
+def rules_files() -> set[tuple[str, str | None]]:
+    return {(name, tool.hooks.import_prefix) for tool in _validate.load_descriptors(ToolDescriptor, "tool.json") if (name := tool.hooks.rules_file)}
+
+
 def _rules_name(repo: Path, requested: Optional[str]) -> Optional[str]:
     if requested:
         return contained_file(repo, requested).relative_to(repo).as_posix()
-    present = [name for name in DEFAULT_RULES_FILES if (repo / name).exists()]
+    formats = rules_files()
+    present = sorted({name for name, _ in formats if (repo / name).exists()})
     if len(present) < 2:
         return present[0] if present else None
-    if "@AGENTS.md" in read_optional(repo / "CLAUDE.md"):
-        return "AGENTS.md"
-    if "@CLAUDE.md" in read_optional(repo / "AGENTS.md"):
-        return "CLAUDE.md"
-    raise RepositoryError("choose --rules-file: AGENTS.md, CLAUDE.md")
+    imports: set[tuple[str, str]] = set()
+    for name, prefix in formats:
+        if name not in present:
+            continue
+        _no_links(repo, repo / name)
+        visible = "\n".join(outside_fences(read_optional(repo / name).splitlines()).values())
+        for target in present:
+            if prefix and target != name and re.search(rf"(?<!\w){re.escape(prefix + target)}(?![\w/\\-]|\.\w)", visible):
+                imports.add((name, target))
+    if len(targets := {target for _, target in imports}) == 1 and len(imports) == len(present) - 1:
+        return targets.pop()
+    raise RepositoryError("choose --rules-file: " + ", ".join(present))
 
 
 def _status(repo: Path, path: Path) -> str:
@@ -182,6 +209,29 @@ def read_guardian(repo: Path, home: Path) -> str | None:
         return guardian if guardian and guardian_profile(home, guardian).is_file() else None
     except ValueError as error:
         raise RepositoryError(f"{GUARDIAN_FILE}: {error}") from None
+
+
+def requesting_launch_id() -> str:
+    return "" if is_member(os.environ) else os.environ.get(LAUNCH_ID, "")
+
+
+def require_registered_guardian(home: Path, tool: str, *, launch_id: str | None = None) -> GuardianLaunch:
+    identifier = requesting_launch_id() if launch_id is None else launch_id
+    registration = None if is_member(os.environ) else guardian_registration(home, identifier)
+    if registration is not None:
+        _, registered_tool, guardian, key = registration
+        launch = read_registered_guardian_launch(home, identifier, guardian, key)
+        if launch is not None and launch.tool == registered_tool:
+            return launch
+    raise RepositoryError(f"{tool} needs a Guardian launch; open this repository through Legion")
+
+
+def require_guardian(repo: Path, home: Path) -> GuardianLaunch:
+    # The launch receipt proves the caller is a Guardian launched for this repository.
+    launch = read_guardian_launch(home, requesting_launch_id())
+    if launch is None or not same_path(launch.repo, resolve_directory(repo)):
+        raise RepositoryError(f"open this repository through Legion: no Guardian launch for {repo}")
+    return launch
 
 
 def write_guardian(repo: Path, guardian: str) -> list[str]:
@@ -240,7 +290,7 @@ def _gate_text(command: str) -> str:
 def _workflow(rules: Optional[str], has_gate: bool, private: bool) -> str:
     choices = [
         RULES_FILE_CHOICE + (f"`{rules}`" if rules else "none"),
-        "- Specs: `.legion/docs/specs`; plans: `.legion/docs/plans`",
+        "- Plans: `.legion/docs/plans`",
         "- Delivery: `merge-request`",
     ]
     if has_gate:
@@ -248,6 +298,7 @@ def _workflow(rules: Optional[str], has_gate: bool, private: bool) -> str:
     text = reference("workflow-template.md").rstrip() + "\n\n" + "\n".join(choices) + "\n"
     if private:
         text += "\n" + reference("rules-file-lines.md").rstrip() + "\n"
+        text += f"\n## {OVERRIDES_HEADING}\n"
     return text
 
 
@@ -288,7 +339,7 @@ def _scaffold(legion: Path, mode: str, rules: Optional[str], gate: Optional[str]
     create("configuration/project.json", reference("project-template.json"))
     create("configuration/workflow.md", _workflow(rules, has_gate, mode == "private"))
     create("scripts/index.md", _index(has_gate, gate if matches_gate else None))
-    create("state/handoff.md", reference("handoff-template.md"))
+    create("state/handoff/.gitkeep", "")
     create("state/history/.gitkeep", "")
     for folder in SCAFFOLD_FOLDERS:
         (legion / folder).mkdir(parents=True, exist_ok=True)
@@ -331,7 +382,7 @@ def _check_file_destinations(repo: Path, paths: list[Path]) -> None:
 
 
 def _check_templates() -> None:
-    for name in ("project-template.json", "workflow-template.md", "scripts-index-template.md", "handoff-template.md", "rules-file-lines.md"):
+    for name in ("project-template.json", "workflow-template.md", "scripts-index-template.md", "rules-file-lines.md"):
         reference(name)
     _index(False, None)
 

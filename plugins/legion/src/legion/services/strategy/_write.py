@@ -1,21 +1,27 @@
 # Changes goals, milestones, tasks and the backlog under .legion/state and commits each change in the Git repository
-# that owns the state. One lock covers a whole write: reread, revision check, write, commit.
+# that owns the state. The repository guard covers a whole write: reread, revision check, safety checks, write, commit.
 # A stale revision is refused and Git holds the last good state; a failed commit leaves the written files in place.
+# Before it touches a file, a write lists them, refuses links and unsaved removals, and checks each file again
+# right before its own change.
 #
 # Closed items leave one history row (the format is described in _read.py) and their files.
 
 import json
 import os
-import shutil
+import re
+import tempfile
 import uuid
-from collections.abc import Iterator
-from contextlib import contextmanager
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any, Literal, Optional
+from typing import (
+    IO,
+    Any,
+    Literal,
+    Optional,
+)
 
-from filelock import FileLock, Timeout
 from pydantic import (
     BaseModel,
     ConfigDict,
@@ -25,21 +31,25 @@ from pydantic import (
 from pydantic.alias_generators import to_camel
 
 from legion.core._atomic_write import atomic_write_bytes
-from legion.core._home import resolve_directory
-from legion.core._run import is_member, run_command
+from legion.core._home import (
+    is_reparse,
+    legion_home,
+    selected_home,
+    tree_has_reparse,
+)
+from legion.core._run import run_command
 from legion.core._strategy_models import (
     BacklogItem,
     Goal,
     Milestone,
+    Revision,
     TaskNumber,
     TimestampId,
     Task,
 )
-from legion.services.repository import _lease
-from legion.services.repository._repository import code_root, repository_mode
+from legion.services.strategy import _activity
 from legion.services.strategy._read import StrategyError, _task_key
 
-LOCK_SECONDS = 5
 GIT_SECONDS = 20
 GoalAction = Literal["add", "set", "move", "reorder", "close"]
 BacklogAction = Literal[GoalAction, "pick_up"]
@@ -52,7 +62,7 @@ ASSIGNED = {"id", "status", "revision", "goalId", "milestoneId", "fromBacklog", 
 # Never changed by `set`.
 FIXED = {"id", "status", "waitingOn", "fromBacklog", "goalId", "milestoneId", "origin"}
 WORK_MOVES = {
-    "planned": ("active", "dropped"),
+    "planned": ("active", "done", "dropped"),
     "active": ("waiting", "paused", "done", "dropped"),
     "waiting": ("active", "dropped"),
     "paused": ("active", "dropped"),
@@ -60,7 +70,7 @@ WORK_MOVES = {
 MOVES = {
     "goal": WORK_MOVES,
     "milestone": WORK_MOVES,
-    "task": {"planned": ("active", "dropped"), "active": ("waiting", "done", "dropped"), "waiting": ("active", "dropped")},
+    "task": {"planned": ("active", "done", "dropped"), "active": ("waiting", "done", "dropped"), "waiting": ("active", "dropped")},
     "backlog": {"open": ("planned",), "planned": ("open",)},
 }
 PARENTS = {"goal": set(), "milestone": {"goal_id"}, "task": {"goal_id", "milestone_id"}}
@@ -128,6 +138,7 @@ class Place:
 class Change:
     writes: dict[Path, bytes] = field(default_factory=dict)
     companions: dict[Path, bytes] = field(default_factory=dict)
+    created: set[Path] = field(default_factory=set)  # Files in `writes` that the plan found absent.
     removes: list[Path] = field(default_factory=list)
     move: Optional[tuple[Path, Path]] = None
 
@@ -244,6 +255,8 @@ def _add_history(state: Path, change: Change, prefix: str, cells: list[str], now
         if prefix == "backlog"
         else "| id | kind | title | parent | date | outcome | why | link |\n| --- | --- | --- | --- | --- | --- | --- | --- |\n"
     )
+    if not path.is_file():
+        change.created.add(path)
     existing = change.writes.get(path) or (path.read_bytes() if path.is_file() else header.encode("utf-8"))
     change.writes[path] = existing + _row(cells).encode("utf-8")
 
@@ -302,7 +315,10 @@ def _create(state: Path, kind: str, fields: dict[str, object], target: Target, c
     model = _parse(kind, data)
     created = _dict(model)
     change.writes[place.file] = _bytes(created)
+    change.created.add(place.file)
     if kind == "task":
+        if not place.order.is_file():
+            change.created.add(place.order)
         order = _order(place.order)
         later = next((index for index, entry in enumerate(order) if _task_key(entry) > _task_key(place.id)), len(order))
         change.writes[place.order] = _bytes_list([*order[:later], place.id, *order[later:]])
@@ -375,7 +391,9 @@ def _task_drop_reason(place: Place) -> str:
     if result.exit_code:
         raise StrategyError("task drop reason could not be read from Git")
     subject, _, body = result.output.partition("\n")
-    return body.strip() if subject.startswith('goals: drop "') else ""
+    if not subject.startswith('goals: drop "'):
+        return ""
+    return re.sub(rf"(?:\A|\n\n){_activity.TRAILER_LINE}\Z", "", body.strip()).strip()
 
 
 def _archive(state: Path, place: Place, old: Any, outcome: str, why: str, link: str, change: Change) -> None:
@@ -403,6 +421,54 @@ def _check_children(place: Place, old: Any) -> None:
         raise StrategyError(f"goal {old.title} has unclosed milestones; close or drop them first")
 
 
+def _finished_milestone(state: Path, goal: str, name: str) -> None:
+    place = _place(state, "milestone", name, goal)
+    milestone = _stored(place, missing=f"milestone {name} has no milestone.json")
+    if milestone.id != name or milestone.goal_id != goal:
+        raise StrategyError(f"milestone {name} does not belong in goal {goal}")
+    if milestone.status not in ("done", "dropped"):
+        raise StrategyError(f"milestone {milestone.title} is unfinished; finish or drop it first")
+    _finished_tasks(place)
+
+
+def _finished_tasks(milestone: Place) -> None:
+    tasks = Place(milestone.state, "task", milestone.goal, milestone.id)
+    _no_links(milestone.state, tasks.collection)
+    if not tasks.collection.exists():
+        return
+    if not tasks.collection.is_dir():
+        raise StrategyError(f"milestone {milestone.id}: tasks is not a folder")
+    try:
+        with os.scandir(tasks.collection) as entries:
+            paths = sorted(Path(entry.path) for entry in entries)
+    except OSError:
+        raise StrategyError(f"milestone {milestone.id}: could not list tasks") from None
+    for path in paths:
+        if not path.match("*.json") or path.name == "order.json":
+            continue
+        place = _place(milestone.state, "task", path.stem, milestone.goal, milestone.id)
+        task = _stored(place)
+        if task.id != path.stem or task.goal_id != milestone.goal or task.milestone_id != milestone.id:
+            raise StrategyError(f"task {path.stem} does not belong in milestone {milestone.id}")
+        if task.status not in ("done", "dropped"):
+            raise StrategyError(f"task {task.title} is unfinished; finish or drop it first")
+
+
+def _check_finished_children(place: Place) -> None:
+    # Planned work goes straight to done only when nothing under it, at any depth, is unfinished.
+    if place.kind == "milestone":
+        _finished_tasks(place)
+    elif place.kind == "goal":
+        milestones = Place(place.state, "milestone", place.id)
+        _no_links(place.state, milestones.collection)
+        if milestones.collection.exists() and not milestones.collection.is_dir():
+            raise StrategyError(f"goal {place.id}: milestones is not a folder")
+        if milestones.collection.is_dir():
+            for child in sorted(milestones.collection.iterdir()):
+                if child.is_dir():
+                    _finished_milestone(place.state, place.id, child.name)
+
+
 def _move_milestone(place: Place, goal_id: str, change: Change) -> Place:
     state = place.state
     _parent(state, "milestone", goal_id, None)
@@ -418,22 +484,90 @@ def _move_milestone(place: Place, goal_id: str, change: Change) -> Place:
     return destination
 
 
-def _move(state: Path, group: str, kind: str, raw: dict[str, object], why: Optional[str], target: Target) -> Outcome:
-    place = _place(state, kind, _text(raw.get("id")), _text(raw.get("goalId")), _text(raw.get("milestoneId")))
+def _move_candidates(state: Path, kind: str, ident: str) -> Iterator[Place]:
+    goals = Place(state, "goal")
+    _no_links(state, goals.collection)
+    for goal in _open_ids(goals):
+        if kind == "milestone":
+            yield Place(state, kind, goal, id=ident)
+            continue
+        milestones = Place(state, "milestone", goal)
+        _no_links(state, milestones.collection)
+        for milestone in _open_ids(milestones):
+            yield Place(state, kind, goal, milestone, ident)
+
+
+def _move_place(state: Path, kind: str, raw: dict[str, object]) -> Place:
+    ident = _text(raw.get("id"))
+    if kind == "goal" or "goalId" in raw or "milestoneId" in raw:
+        return _place(state, kind, ident, _text(raw.get("goalId")), _text(raw.get("milestoneId")))
+    identifier = _check_id(TaskNumber if kind == "task" else TimestampId, ident, "id")
+    match = None
+    for candidate in _move_candidates(state, kind, identifier):
+        _no_links(state, candidate.file)
+        if candidate.file.is_file():
+            if match is not None:
+                raise StrategyError(f"item {identifier} is ambiguous; supply its source parent IDs")
+            match = candidate
+    if match is None:
+        raise StrategyError(f"item {identifier} not found")
+    return _place(state, kind, identifier, match.goal, match.milestone)
+
+
+def _goals_move_source(state: Path, kind: str, raw: dict[str, object]) -> tuple[Place, Any]:
+    allowed = {"id", "revision", "status"} | {to_camel(parent) for parent in PARENTS[kind]}
+    if raw.get("status") == "waiting":
+        allowed.add("waitingOn")
+    if extra := raw.keys() - allowed:
+        raise StrategyError(f"item.{min(extra)} is not used by move")
+    place = _move_place(state, kind, raw)
+    old = _stored(place, missing=f"item {place.id} not found")
+    try:
+        revision = TypeAdapter(Revision).validate_python(raw.get("revision"), strict=True)
+    except ValidationError:
+        raise StrategyError("item.revision must be a positive integer") from None
+    if revision != old.revision:
+        raise StrategyError(STALE)
+    return place, old
+
+
+def _check_move_status(kind: str, old_status: str, desired: object) -> None:
+    if desired not in MOVES[kind].get(old_status, ()):
+        raise StrategyError(f"cannot move {kind} from {old_status} to {desired}")
+
+
+def _backlog_move_source(state: Path, raw: dict[str, object]) -> tuple[Place, Any]:
+    place = _place(state, "backlog", _text(raw.get("id")))
     old = _stored(place)
-    desired = raw.get("status")
-    parsed = _parse(kind, raw, status=old.status, waitingOn=getattr(old, "waiting_on", None))
+    parsed = _parse("backlog", raw, status=old.status, waitingOn=None)
     if parsed.revision != old.revision:
         raise StrategyError(STALE)
-    goal_id = _check_id(TimestampId, target.goal_id, "target.goalId") if "goal_id" in target.model_fields_set else None
-    if (goal_id is None or desired != old.status) and desired not in MOVES[kind].get(old.status, ()):
-        raise StrategyError(f"cannot move {kind} from {old.status} to {desired}")
+    _check_move_status("backlog", old.status, raw.get("status"))
     if {**_dict(parsed), "revision": 0} != {**_dict(old), "revision": 0}:
         raise StrategyError("only the status can change with move; use set for other fields")
+    return place, old
+
+
+def _move(state: Path, group: str, kind: str, raw: dict[str, object], why: Optional[str], target: Target) -> Outcome:
+    desired = raw.get("status")
+    update_waiting = desired == "waiting" and "waitingOn" in raw
+    goal_id = None
+    if kind == "backlog":
+        place, old = _backlog_move_source(state, raw)
+    else:
+        place, old = _goals_move_source(state, kind, raw)
+        if "goal_id" in target.model_fields_set:
+            goal_id = _check_id(TimestampId, target.goal_id, "target.goalId")
+        if desired != old.status or (goal_id is None and not update_waiting):
+            _check_move_status(kind, old.status, desired)
     if desired == "dropped" and not (why and why.strip()):
         raise StrategyError("a reason is required")
+    if kind != "backlog" and old.status == "planned" and desired == "done":
+        if goal_id not in (None, place.goal):
+            raise StrategyError("a milestone cannot move to another goal and finish in the same write")
+        _check_finished_children(place)
     change = Change()
-    if goal_id == place.goal and desired == old.status:
+    if goal_id in (None, place.goal) and desired == old.status and (not update_waiting or raw["waitingOn"] == old.waiting_on):
         return Outcome({"skip": "already done", "item": _dict(old)})
     if desired == "dropped" and kind in ("goal", "milestone"):
         if goal_id is not None:
@@ -442,10 +576,13 @@ def _move(state: Path, group: str, kind: str, raw: dict[str, object], why: Optio
         _archive(state, place, old, "dropped", why or "", "-", change)
         return Outcome({"id": old.id, "outcome": "dropped"}, f'{group}: drop "{old.title}"', change=change)
     data = {**_dict(old), "status": desired, "revision": old.revision + 1}
-    if desired != old.status:
-        data.pop("waitingOn", None)
-        if desired == "waiting":
+    if desired == "waiting":
+        if desired != old.status or update_waiting:
             data["waitingOn"] = raw.get("waitingOn")
+    else:
+        data.pop("waitingOn", None)
+    if kind == "milestone" and desired == "done":
+        data.pop("stage", None)
     new = _parse(kind, data)
     updated = _dict(new)
     if goal_id is not None and goal_id != place.goal:
@@ -489,7 +626,8 @@ def _reorder(state: Path, group: str, kind: str, target: Target) -> Outcome:
         title = "Backlog"
     else:
         title = _stored(_place(state, "goal" if kind == "milestone" else "milestone", target.goal_id if kind == "milestone" else target.milestone_id, target.goal_id)).title
-    return Outcome({"order": order}, f'{group}: reorder "{title}"', change=Change(writes={place.order: _bytes_list(order)}))
+    created = set() if place.order.is_file() else {place.order}
+    return Outcome({"order": order}, f'{group}: reorder "{title}"', change=Change(writes={place.order: _bytes_list(order)}, created=created))
 
 
 def _pick_up(state: Path, raw: dict[str, object], why: Optional[str], target: Target) -> Outcome:
@@ -554,65 +692,218 @@ def _check_arguments(group: str, action: str, item: Optional[dict[str, object]],
         raise StrategyError(f"why is not used by {action}")
 
 
-@contextmanager
-def _locked(repo: Path, codex_thread: str | None) -> Iterator[None]:
-    folder = repo / ".legion" / "temp" / "locks"
-    folder.mkdir(parents=True, exist_ok=True)
-    lock = FileLock(str(folder / "strategy.lock"), timeout=LOCK_SECONDS)
-    try:
-        lock.acquire()
-    except Timeout:
-        raise StrategyError("strategy is busy; try again") from None
-    try:
-        with _lease.guard_write(repo, codex_thread=codex_thread):
-            yield
-    except _lease.LeaseError as error:
-        raise StrategyError(str(error)) from None
-    finally:
-        lock.release()
+@dataclass
+class Files:
+    # State-relative paths a change touches.
+    created: set[Path]
+    rewritten: set[Path]
+    removed: set[Path]
 
 
-def apply_change(change: Change) -> None:
+@dataclass
+class Snapshot:
+    state: Path
+    files: Files
+    hashes: dict[Path, Optional[str]]  # Absolute path to a BLAKE2b digest, or None for absent.
+
+
+class _ChangedError(Exception):
+    def __init__(self, path: Path) -> None:
+        super().__init__()
+        self.path = path
+
+
+def _name(state: Path, path: Path) -> str:
+    return path.relative_to(state).as_posix()
+
+
+def _walk(state: Path, folder: Path) -> list[Path]:
+    def on_error(error: OSError) -> None:
+        raise StrategyError(f"could not read {_name(state, Path(error.filename) if error.filename else folder)}")
+
+    return [Path(root) / name for root, _, names in os.walk(folder, followlinks=False, onerror=on_error) for name in names]
+
+
+def _trees(change: Change) -> list[Path]:
+    return [*change.removes, *([change.move[0]] if change.move else [])]
+
+
+def change_files(state: Path, change: Change) -> Files:
+    destination = change.move[1] if change.move else None
+    created = {*change.companions, *change.created, *([destination] if destination else [])}
+    # Files under a move destination are checked against their source file.
+    rewritten = {path for path in change.writes if path not in created and not (destination and path.is_relative_to(destination))}
+    removed: set[Path] = set()
+    for tree in _trees(change):
+        removed.update(_walk(state, tree) if tree.is_dir() else [tree])
+    return Files(*({path.relative_to(state) for path in paths} for paths in (created, rewritten, removed)))
+
+
+def _refuse_links(state: Path, change: Change, files: Files) -> None:
+    trees = _trees(change)
+    for path in [*(state / name for names in (files.created, files.rewritten, files.removed) for name in names), *trees]:
+        for current in (path, *path.parents):
+            if is_reparse(current):
+                raise StrategyError("links are not followed")
+            if current == state:
+                break
+    if any(tree.is_dir() and tree_has_reparse(tree) for tree in trees):
+        raise StrategyError("links are not followed")
+
+
+def take_snapshot(state: Path, change: Change) -> Snapshot:
+    # Call right after planning, inside the guard: what is hashed here is what each later step must still find.
+    files = change_files(state, change)
+    _refuse_links(state, change, files)
+    hashes = {state / name: _activity.file_digest(state, state / name) for name in files.rewritten | files.removed}
+    for name in sorted(files.created):
+        if os.path.lexists(state / name):
+            raise StrategyError(f"{name.as_posix()} already exists; read it first")
+    if change.move:
+        source, destination = change.move
+        for path in change.writes:
+            if path.is_relative_to(destination):
+                hashes[path] = hashes.get(source / path.relative_to(destination))
+    return Snapshot(state, files, hashes)
+
+
+def _git(state: Path, arguments: list[str], stdin: Optional[IO[bytes]] = None) -> str:
+    try:
+        result = run_command("git", ["--literal-pathspecs", "-C", str(state), *arguments], timeout=GIT_SECONDS, stdin=stdin)
+    except OSError:
+        raise StrategyError("strategy files could not be checked in Git; retry after checking Git") from None
+    if result.exit_code:
+        raise StrategyError("strategy files could not be checked in Git; retry after checking Git")
+    return result.output
+
+
+def check_saved(state: Path, change: Change, files: Files) -> None:
+    # A file Legion deletes must match its blob in the last commit, so Git can bring it back.
+    # The folders go to Git, and the file names go through its input, so a large folder fits any command line.
+    roots = sorted(_name(state, tree) for tree in _trees(change))
+    if not roots:
+        return
+    tracked: dict[str, str] = {}
+    for entry in _git(state, ["ls-tree", "-r", "-z", "HEAD", "--", *roots]).split("\0"):
+        if entry:
+            meta, _, name = entry.partition("\t")
+            tracked[name] = meta.split()[2]
+    names = sorted(path.as_posix() for path in files.removed)
+    # The file list goes to Git one name per line. Legion never creates a name with a line break.
+    if any("\n" in name or "\r" in name for name in names):
+        raise StrategyError("a file name under the state folder contains a line break; rename it first")
+    for name in sorted(set(names) ^ set(tracked)):
+        raise StrategyError(f"commit or restore {name} first")
+    staged = _git(state, ["diff", "--cached", "--relative", "--name-only", "-z", "--", *roots]).split("\0")
+    for name in staged:
+        if name:
+            raise StrategyError(f"commit or unstage {name} first")
+    with tempfile.TemporaryFile() as listing:
+        # Git reads these names from the repository root, so they are absolute.
+        listing.write("\n".join(str(state / name) for name in names).encode("utf-8"))
+        listing.seek(0)
+        blobs = _git(state, ["hash-object", "--stdin-paths"], listing).splitlines()
+    if len(blobs) != len(names):
+        raise StrategyError("strategy files could not be checked in Git; retry after checking Git")
+    for name, blob in zip(names, blobs, strict=True):
+        if tracked[name] != blob:
+            raise StrategyError(f"commit or restore {name} first")
+
+
+def _verifier(snapshot: Snapshot, path: Path) -> Callable[[], bool]:
+    def check() -> bool:
+        if _activity.file_digest(snapshot.state, path) != snapshot.hashes.get(path):
+            raise _ChangedError(path)
+        return True
+
+    return check
+
+
+def _check_tree(snapshot: Snapshot, tree: Path) -> None:
+    if tree_has_reparse(tree):
+        raise _ChangedError(tree)
+    expected = {path: digest for path, digest in snapshot.hashes.items() if path.is_relative_to(tree)}
+    found = {path: _activity.file_digest(snapshot.state, path) for path in _walk(snapshot.state, tree)}
+    if found != expected:
+        raise _ChangedError(min(path for path, _ in set(found.items()) ^ set(expected.items())))
+
+
+def _remove_tree(snapshot: Snapshot, tree: Path, done: list[Path]) -> None:
+    # Only verified files are deleted, one by one. A folder that still holds anything else stays, with that file.
+    _check_tree(snapshot, tree)
+    for path in _walk(snapshot.state, tree):
+        _remove_path(snapshot, path, done)
+    for root, _, _ in os.walk(tree, topdown=False):
+        try:
+            Path(root).rmdir()
+        except OSError:
+            raise _ChangedError(next(Path(root).iterdir(), Path(root))) from None
+
+
+def _remove_path(snapshot: Snapshot, path: Path, done: list[Path]) -> None:
+    if path.is_dir():
+        _remove_tree(snapshot, path, done)
+        return
+    if _activity.file_digest(snapshot.state, path) != snapshot.hashes.get(path):
+        raise _ChangedError(path)
+    path.unlink(missing_ok=True)
+    done.append(path)
+
+
+def apply_change(change: Change, snapshot: Snapshot) -> None:
+    # Each file is checked again right before its own change. A mismatch stops the write and leaves what is done in place.
+    done: list[Path] = []
     try:
         if change.move is not None:
             source, destination = change.move
-            original: dict[Path, bytes] = {}
-            for path in change.writes:
-                old_path = source / path.relative_to(destination) if path.is_relative_to(destination) else path
-                original[path] = old_path.read_bytes()
+            _check_tree(snapshot, source)
+            if os.path.lexists(destination):
+                raise _ChangedError(destination)
             destination.parent.mkdir(parents=True, exist_ok=True)
             source.rename(destination)
-            written: list[Path] = []
-            try:
-                for path, data in change.writes.items():
-                    atomic_write_bytes(path, data)
-                    written.append(path)
-            except OSError:
-                for path in reversed(written):
-                    atomic_write_bytes(path, original[path])
-                destination.rename(source)
-                raise
-            return
+            done.append(destination)
         for path, data in change.companions.items():
             path.parent.mkdir(parents=True, exist_ok=True)
             with path.open("xb") as file:
                 file.write(data)
+            done.append(path)
         for path, data in change.writes.items():
-            atomic_write_bytes(path, data)
+            atomic_write_bytes(path, data, verify=_verifier(snapshot, path))
+            done.append(path)
         for path in change.removes:
-            if path.is_dir():
-                shutil.rmtree(path)
-            else:
-                path.unlink(missing_ok=True)
-    except OSError as error:
-        raise StrategyError(f"strategy change could not be written: {error}") from None
+            _remove_path(snapshot, path, done)
+    except (_ChangedError, OSError) as error:
+        if isinstance(error, _ChangedError):
+            message = f"changed while Legion was writing: {_name(snapshot.state, error.path)}; nothing was committed"
+        else:
+            message = f"strategy change could not be written: {error}"
+        if done:
+            message += f"; already written: {', '.join(_name(snapshot.state, path) for path in done)}"
+        if change.move is not None and change.move[1] in done:
+            source, destination = (_name(snapshot.state, path) for path in change.move)
+            message += f"; the move from {source} to {destination} stopped half way. Keep your edits, reconcile the move against the state Git history, then retry"
+        raise StrategyError(message) from None
 
 
-def _publish(state: Path, change: Change, subject: str, why: str) -> None:
-    names = [str(path) for path in change.paths]
-    message = ["-m", subject, *(["-m", why] if why else [])]
-    for arguments in (["add", "-A", "--", *names], ["commit", "--quiet", *message, "--", *names]):
-        if run_command("git", ["--literal-pathspecs", "-C", str(state), *arguments], timeout=GIT_SECONDS).exit_code:
+def _planned_files(state: Path, change: Change, snapshot: Snapshot) -> list[str]:
+    # Every file the change writes, creates, deletes or moves: never a folder, so a file saved meanwhile is not collected.
+    paths = {*change.writes, *change.companions, *(state / name for name in snapshot.files.removed)}
+    if change.move:
+        source, destination = change.move
+        paths.update(destination / path.relative_to(source) for path in list(paths) if path.is_relative_to(source))
+    return sorted(path.relative_to(state).as_posix() for path in paths)
+
+
+def _publish(state: Path, change: Change, snapshot: Snapshot, subject: str, why: str, tag: str) -> None:
+    message = ["-m", subject, *(["-m", why] if why else []), "-m", f"{_activity.TRAILER}: {tag}"]
+    names = _planned_files(state, change, snapshot)
+    # Git reads the file names from its input, one per line, so a large folder fits any command line.
+    for arguments in (["add", "-A"], ["commit", "--quiet", *message]):
+        with tempfile.TemporaryFile() as listing:
+            listing.write("\n".join(names).encode("utf-8"))
+            listing.seek(0)
+            result = run_command("git", ["--literal-pathspecs", "-C", str(state), *arguments, "--pathspec-from-file=-"], timeout=GIT_SECONDS, stdin=listing)
+        if result.exit_code:
             raise StrategyError("strategy change could not be committed; retry after checking Git")
 
 
@@ -655,6 +946,42 @@ def plan_write(
     return _pick_up(state, raw, why, target)
 
 
+def _tag_refusal(conflicts: dict[str, str | None]) -> StrategyError:
+    oldest = min((tag for tag in conflicts.values() if tag is not None and _activity.TAG_PATTERN.fullmatch(tag)), default=None)
+    lines = [f"{path} (you saw {tag if tag is not None else 'no tag'})" for path, tag in sorted(conflicts.items())]
+    hint = f"read the log from {oldest}" if oldest else "read fresh"
+    return StrategyError("\n".join(["changed since you read it:", *lines, hint]))
+
+
+def _check_tags(current: _activity.StrategySession, snapshot: Snapshot, change: Change, tags: dict[str, str]) -> None:
+    files = snapshot.files
+    existing = {path for path in files.rewritten | files.removed if snapshot.hashes[current.state / path] is not None}
+    orders = {path for path in files.created | files.rewritten if path.name == "order.json"}
+    guarded = {path for path in existing | orders if not path.is_relative_to("history")}
+    current_tags = current.tags_for(path.as_posix() for path in guarded)
+    roots = _trees(change)
+    conflicts: dict[str, str | None] = {}
+    missing: list[str] = []
+    for path in sorted(guarded):
+        name = path.as_posix()
+        seen = tags.get(name)
+        if seen is None:
+            absolute = current.state / path
+            if any(root != absolute and absolute.is_relative_to(root) for root in roots):
+                conflicts[name] = None
+            else:
+                missing.append(name)
+        elif path in existing:
+            if seen == "none" or seen != current_tags[name]:
+                conflicts[name] = seen
+        elif seen != "none":
+            conflicts[name] = seen
+    if conflicts:
+        raise _tag_refusal(conflicts)
+    if missing:
+        raise StrategyError(f"read {missing[0]} first")
+
+
 def write(
     repo: Path,
     group: Literal["goals", "backlog"],
@@ -664,26 +991,34 @@ def write(
     target: Optional[Target] = None,
     *,
     intent: Optional[str] = None,
-    codex_thread: str | None = None,
+    tags: dict[str, str],
+    home: Path | None = None,
 ) -> dict[str, object]:
-    if is_member(os.environ):
-        raise StrategyError("Legion members cannot write strategy items")
-    try:
-        repo = code_root(resolve_directory(repo))
-        mode = repository_mode(repo)
-    except (OSError, RuntimeError):
-        mode = "none"
-    if mode == "none":
-        raise StrategyError("this repository is not orchestrated")
-    if group == "goals" and action == "pick_up":
-        raise StrategyError("pick_up is only used for backlog items")
-
-    state = repo / ".legion" / "state"
-    with _locked(repo, codex_thread):
-        outcome = plan_write(state, group, action, item, why, target, intent)
+    home = legion_home(selected_home(home))
+    with _activity.session(repo, home, operation="write") as current:
+        if group == "goals" and action == "pick_up":
+            raise StrategyError("pick_up is only used for backlog items")
+        state = current.state
+        try:
+            outcome = plan_write(state, group, action, item, why, target, intent)
+        except StrategyError as error:
+            if tags and str(error) == STALE:
+                # Planning stopped before there was a file list. Compare only supplied real tags.
+                latest = current.tags_for(tags)
+                conflicts: dict[str, str | None] = {path: tag for path, tag in tags.items() if _activity.TAG_PATTERN.fullmatch(tag) and tag != latest[path]}
+                if conflicts:
+                    raise _tag_refusal(conflicts) from None
+            raise
+        change = outcome.change
         if outcome.subject:
-            apply_change(outcome.change)
-            _publish(state, outcome.change, outcome.subject, outcome.why)
-        if outcome.change.companions:
-            outcome.result["markdown"] = str(next(iter(outcome.change.companions)))
+            snapshot = take_snapshot(state, change)
+            _check_tags(current, snapshot, change, tags)
+            check_saved(state, change, snapshot.files)
+            tag, hashes = current.begin_write(outcome.subject, change, snapshot)
+            apply_change(change, snapshot)
+            _publish(state, change, snapshot, outcome.subject, outcome.why, tag)
+            current.record_write(hashes)
+            outcome.result["tags"] = dict.fromkeys(hashes, tag)
+        if change.companions:
+            outcome.result["markdown"] = str(next(iter(change.companions)))
         return outcome.result

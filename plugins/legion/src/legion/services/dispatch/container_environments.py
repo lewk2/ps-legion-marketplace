@@ -34,7 +34,9 @@ from legion.core._runtime_grants import (
     canonical_grants,
     unique_object,
 )
-from legion.core._settings_models import INVALID_CONTAINER_NAME, valid_container_name
+from legion.core._settings_models import INVALID_CONTAINER_NAME, ToolDescriptor, valid_container_name
+from legion.core._skill_limits import load_limits
+from legion.core._validate import load_descriptors
 from legion.services.dispatch import _contained, _security
 from legion.services.dispatch._container_base import BaseEngine, host_environment
 
@@ -437,16 +439,17 @@ def environment_info(home: Path, folder: Path, name: str) -> list[str]:
             except _security.SecurityError:
                 engine = None
     image_status = "unavailable" if engine is None else "not built"
+    labels = {tool.id: load_limits(tool.id, "LABEL").LABEL for tool in load_descriptors(ToolDescriptor, "tool.json") if tool.install.container}
     lines = [
         f"Source: {path}",
-        *(f"{label} Dockerfile: {_contained.tool_dockerfile(tool)}" for tool, label in _contained.TOOLS.items()),
+        *(f"{label} Dockerfile: {_contained.tool_dockerfile(tool)}" for tool, label in labels.items()),
         f"Fixed Dockerfile: {definition / 'Dockerfile'}",
         f"Current source hash: {source_hash or 'unavailable'}",
         f"Recorded source hash: {record.source_hash if record else 'none'}",
         f"Recorded base ID: {record.base_image_id if record else 'none'}",
         f"Local base ID: {base_id or image_status}",
     ]
-    for tool, label in _contained.TOOLS.items():
+    for tool, label in labels.items():
         result = image_status
         if engine is not None and source_hash is not None and (name == "default" or state == "locked"):
             try:

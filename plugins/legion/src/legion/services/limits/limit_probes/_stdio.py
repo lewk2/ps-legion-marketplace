@@ -4,7 +4,12 @@ import re
 import subprocess
 import sys
 import time
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import (
+    Callable,
+    Iterator,
+    Mapping,
+    Sequence,
+)
 from contextlib import contextmanager, suppress
 from decimal import Decimal
 from pathlib import Path
@@ -12,11 +17,10 @@ from queue import Empty, SimpleQueue
 from threading import Thread
 
 from legion.core import _run
+from legion.core._skill_limits import CLEANUP_SECONDS
 from legion.services.limits._models import CheckFailure
 
-
 MAX_REPLY = 256 * 1024
-CLEANUP_SECONDS = 0.2
 
 
 class ProbeError(Exception):
@@ -53,11 +57,12 @@ def _read_replies(source: io.FileIO, replies: SimpleQueue[bytes | None], framed:
 
 
 class Stdio:
-    def __init__(self, sink: io.FileIO, replies: SimpleQueue[bytes | None], exchange_deadline: float, framed: bool) -> None:
+    def __init__(self, sink: io.FileIO, replies: SimpleQueue[bytes | None], exchange_deadline: float, framed: bool, stop_requested: Callable[[], bool] | None) -> None:
         self.sink = sink
         self.replies = replies
         self.deadline = exchange_deadline
         self.framed = framed
+        self.stop_requested = stop_requested
 
     def send(self, message: dict[str, object]) -> None:
         if time.monotonic() >= self.deadline:
@@ -66,23 +71,32 @@ class Stdio:
         data = json.dumps(message, separators=(",", ":")).encode("utf-8")
         wire = f"Content-Length: {len(data)}\r\n\r\n".encode("ascii") + data if self.framed else data + b"\n"
         if self.sink.write(wire) != len(wire):
-            raise ProbeError("check failed")
+            raise ProbeError("could not send the probe request")
 
     def receive(self) -> dict[str, object]:
-        try:
-            line = self.replies.get(timeout=max(0, self.deadline - time.monotonic()))
-        except Empty:
-            raise ProbeError("check timed out") from None
+        while True:
+            remaining = self.deadline - time.monotonic()
+            if remaining <= 0:
+                raise ProbeError("check timed out")
+            if self.stop_requested is not None and self.stop_requested():
+                raise ProbeError("check stopped")
+            try:
+                line = self.replies.get(timeout=min(0.1, remaining) if self.stop_requested is not None else remaining)
+                break
+            except Empty:
+                continue
+        if self.stop_requested is not None and self.stop_requested():
+            raise ProbeError("check stopped")
         if time.monotonic() >= self.deadline:
             raise ProbeError("check timed out")
         if line is None:
-            raise ProbeError("check failed")
+            raise ProbeError("unreadable reply")
         try:
             value = json.loads(line, parse_float=Decimal)
         except (ArithmeticError, RecursionError, ValueError):
-            raise ProbeError("check failed") from None
+            raise ProbeError("unreadable reply") from None
         if not isinstance(value, dict):
-            raise ProbeError("check failed")
+            raise ProbeError("unreadable reply")
         return value
 
 
@@ -96,10 +110,13 @@ def open_stdio(
     framed: bool = False,
     wait_for_exit: bool = False,
     unreachable_exit_code: int | None = None,
+    stop_requested: Callable[[], bool] | None = None,
 ) -> Iterator[Stdio]:
     exchange_deadline = deadline - CLEANUP_SECONDS
     if time.monotonic() >= exchange_deadline:
         raise ProbeError("check timed out")
+    if stop_requested is not None and stop_requested():
+        raise ProbeError("check stopped")
     windows = sys.platform == "win32"
     process = subprocess.Popen(
         _run._native_command(words[0], words[1:]),
@@ -122,7 +139,7 @@ def open_stdio(
         replies: SimpleQueue[bytes | None] = SimpleQueue()
         reader = Thread(target=_read_replies, args=(process.stdout, replies, framed), daemon=True)
         reader.start()
-        yield Stdio(process.stdin, replies, exchange_deadline, framed)
+        yield Stdio(process.stdin, replies, exchange_deadline, framed, stop_requested)
     finally:
         try:
             try:

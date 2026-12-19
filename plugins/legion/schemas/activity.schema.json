@@ -1,0 +1,57 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "$defs": {
+    "ActivityEntry": {
+      "properties": {
+        "tag": {
+          "pattern": "^[0-9a-z]{10}$",
+          "type": "string"
+        },
+        "by": {
+          "type": "string"
+        },
+        "what": {
+          "type": "string"
+        },
+        "files": {
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "tag",
+        "by",
+        "what",
+        "files"
+      ],
+      "type": "object"
+    }
+  },
+  "additionalProperties": false,
+  "properties": {
+    "entries": {
+      "items": {
+        "$ref": "#/$defs/ActivityEntry"
+      },
+      "type": "array"
+    },
+    "interrupted": {
+      "anyOf": [
+        {
+          "type": "string"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    }
+  },
+  "required": [
+    "entries",
+    "interrupted"
+  ],
+  "type": "object",
+  "title": "legion activity log"
+}

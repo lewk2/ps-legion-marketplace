@@ -53,6 +53,7 @@ def test_skill_name_and_frontmatter(folder: Path) -> None:
 
 
 def test_hook_commands_use_the_required_root_and_format() -> None:
+    # Pin the full command strings because Codex records trust for the configured hook.
     neutral = read_json(PLUGIN / "hooks/copilot-hooks.json")["hooks"]["sessionStart"][0]
     shared = read_json(PLUGIN / "hooks/hooks.json")["hooks"]["SessionStart"][0]["hooks"][0]
     uv = 'uv run --no-project --no-python-downloads --offline --quiet --python ">=3.12" '
@@ -65,7 +66,7 @@ def test_hook_commands_use_the_required_root_and_format() -> None:
 
 
 def test_stable_schema_references() -> None:
-    template = read_json(SKILLS / "legion-repository/references/project-template.json")
+    template = read_json(SKILLS / "legion-overseer/references/project-template.json")
     assert template["$schema"] == "https://raw.githubusercontent.com/BlackGad/ps-legion-marketplace/main/plugins/legion/schemas/project.schema.json"
     schemas = sorted((PLUGIN / "schemas").glob("*.schema.json"))
     assert schemas

@@ -3,6 +3,7 @@
 
 import hashlib
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -10,6 +11,7 @@ import sys
 import tempfile
 import zipfile
 from collections.abc import Callable
+from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional, Union
@@ -17,16 +19,15 @@ from typing import Optional, Union
 import httpx
 from pydantic import BaseModel
 
-from legion.services.installation import _user_path
+from legion.core._home import full_path, is_under, owner_path_safe
 from legion.core._http import (
     HttpsError,
     download,
     failure_text,
     get_bytes,
 )
-from legion.core._home import full_path, is_under, owner_path_safe
 from legion.core._plugin import PLUGIN_ROOT
-from legion.core._run import display_command, run_command
+from legion.core._run import display_command, run_command, tool_environment
 from legion.core._settings_models import (
     BinaryDownload,
     HelpersCatalog,
@@ -36,9 +37,10 @@ from legion.core._settings_models import (
     Windows,
 )
 from legion.core._validate import load_descriptors
+from legion.services.installation import _user_path
 
 HELPERS_PATH = PLUGIN_ROOT / "helpers.json"
-CHOICE_MESSAGE = "choose --method msi (official installer, needs admin) or --method zip (user folder, no admin)"
+CHOICE_MESSAGE = "choose --method msi (official installer, may need admin) or --method zip (user folder, no admin)"
 # An installer that asks for a restart still installed.
 INSTALLER_SUCCESS_CODES = (0, 3010)
 PACKAGE_MANAGER_PAGES = {"winget": "https://learn.microsoft.com/windows/package-manager/winget/", "brew": "https://brew.sh/"}
@@ -85,7 +87,13 @@ def installed_version(recipe: InstallRecipe) -> Optional[str]:
         if found is None:
             return None
     try:
-        result = run_command(found, arguments, timeout=60)
+        with ExitStack() as scope:
+            environment = None
+            tool = next((tool for tool in load_tools() if tool.command == name), None)
+            if tool is not None:
+                scratch = Path(scope.enter_context(tempfile.TemporaryDirectory(prefix=f"legion-{tool.id}-")))
+                environment = tool_environment(os.environ, tool, probe=scratch) | {tool.config_env: str(scratch)}
+            result = run_command(found, arguments, timeout=60, env=environment)
     except OSError:
         return None
     if result.exit_code != 0:
@@ -186,18 +194,19 @@ def _file_hash(path: Path) -> str:
 
 
 class ToolInstaller:
-    def __init__(self, home: Path, platform: str, yes: bool, say: Callable[[str], None]) -> None:
+    def __init__(self, home: Path, platform: str, yes: bool, say: Callable[[str], None], *, unattended: bool = False) -> None:
         self.home = home
         self.platform = platform
         self.yes = yes
         self.say = say
+        self.unattended = unattended
 
     def root(self, tool: str) -> Path:
         return self.home / ".legion" / "tools" / tool
 
     def execute(self, command: list[str], *, interactive: bool = True) -> int:
         executable = shutil.which(command[0]) or command[0]
-        if sys.platform == "win32" and not interactive:
+        if self.unattended or (sys.platform == "win32" and not interactive):
             # Relay unattended installer progress without opening a console.
             return run_command(executable, command[1:], progress=self.say).exit_code
         return subprocess.run([executable, *command[1:]], check=False).returncode
@@ -299,6 +308,8 @@ class ToolInstaller:
                     # Windows PowerShell 5.1 is on every Windows; the owner needs no PowerShell 7 for a vendor script.
                     "script": ["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", str(file)],
                 }
+                if self.unattended and download.kind == "script":
+                    commands["script"].insert(2, "-NonInteractive")
                 code = self.execute(commands[download.kind] + download.arguments, interactive=False)
                 if code not in INSTALLER_SUCCESS_CODES:
                     raise ToolInstallError(f"{tool} installation command exited {code}")
@@ -310,29 +321,30 @@ class ToolInstaller:
             raise ToolInstallError(f"{tool} installation command exited {code}")
 
     # Returns the exit code: 0 done, 2 when the owner must choose a Windows method. Other failures raise ToolInstallError.
-    def install(self, tool: str, method: Optional[str] = None) -> int:
+    # An installed tool is skipped unless reinstall is set, which runs its official recipe again (Windows: the vendor download).
+    def install(self, tool: str, method: Optional[str] = None, *, reinstall: bool = False) -> int:
         recipe = find_recipe(tool)
         if method and self.platform != "windows":
             raise ToolInstallError("--method is Windows only")
         version = installed_version(recipe)
-        if version is not None:
+        if version is not None and not reinstall:
             self.say(f"skip: {tool} already installed ({version}) (already done)" if self.yes else f"{tool}: installed {version}")
             return 0
         if self.platform == "windows":
-            return self.install_on_windows(tool, recipe, method)
+            return self.install_on_windows(tool, recipe, method or ("zip" if reinstall else None), reinstall)
         return self.install_with_commands(tool, recipe)
 
-    def install_on_windows(self, tool: str, recipe: InstallRecipe, method: Optional[str]) -> int:
+    def install_on_windows(self, tool: str, recipe: InstallRecipe, method: Optional[str], reinstall: bool = False) -> int:
         windows = _windows(recipe)
         root = full_path(self.root(tool))
         portable = portable_command(recipe, root)
-        if portable is not None and portable.is_file():
+        if portable is not None and portable.is_file() and not reinstall:
             if self.yes:
                 self.install_zip(tool, recipe, None, portable.parent.relative_to(root).as_posix())
             self.say(f"skip: {tool} already installed (portable) (already done)")
             return 0
         npm = windows.npm_when_available
-        if npm is not None and command_available(npm.check):
+        if not self.unattended and npm is not None and command_available(npm.check):
             self.say(f"{tool}: {display_command(npm.command)}")
             if self.yes:
                 self.run_checked(tool, npm.command)
@@ -369,6 +381,8 @@ class ToolInstaller:
         self.say(f"{tool}: missing")
         for need in platform.needs:
             if installed_version(find_recipe(need)) is None:
+                if self.unattended:
+                    raise ToolInstallError(f"{tool} needs {need}; install it for this login, then run this again")
                 self.install(need)
                 if self.yes and installed_version(find_recipe(need)) is None:
                     raise ToolInstallError(f"{tool} needs {need}; install {need} using the instructions above, then run this again")

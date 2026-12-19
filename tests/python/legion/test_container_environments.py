@@ -1,5 +1,6 @@
 import json
 import os
+import runpy
 import shutil
 import stat
 import subprocess
@@ -11,9 +12,8 @@ from unittest.mock import Mock
 import pytest
 from cli_runner import run
 from container_fakes import SAFE_IMAGE, Containers
-from legion.core import _plugin
-from legion.core import _settings_io
-from legion.core._settings_models import PersonalisationSettings
+from legion.core import _plugin, _settings_io
+from legion.core._settings_models import PersonalisationSettings, ToolDescriptor
 from legion.services.dispatch import _contained
 from legion.services.dispatch._container_base import BaseEngine, docker_client_environment
 from legion.services.dispatch.container_environments import (
@@ -29,6 +29,7 @@ from legion.services.dispatch.container_environments import (
     save_lock,
     verify_lock,
 )
+from legion.services.runs._named_run import Launch, RunRefusalError
 from test_contained import link
 
 NAME = "analysis"
@@ -39,6 +40,68 @@ RELOCK = "Review analysis and run legion container lock analysis again."
 UNSAFE = "Cannot safely read the build context for analysis; check its files and links."
 PRIVATE = "The container approval folder must be private and outside exposed folders."
 OwnerLock = tuple[Path, Path, Containers, Callable[..., tuple[int, str, str]]]
+
+
+@pytest.mark.parametrize(
+    ("tool", "variable", "override"),
+    [
+        ("claude", "CLAUDE_CONFIG_DIR", False),
+        ("codex", "CODEX_HOME", False),
+        ("codex", "FIXTURE_CODEX_HOME", True),
+        ("copilot", "COPILOT_HOME", False),
+        ("copilot", "FIXTURE_COPILOT_HOME", True),
+    ],
+)
+def test_guest_member_uses_tool_descriptor(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, tool: str, variable: str, override: bool) -> None:
+    plugin = _plugin.PLUGIN_ROOT
+    descriptor = Path("skills") / f"legion-{tool}" / "tool.json"
+    data = json.loads((plugin / descriptor).read_bytes())
+    if override:
+        data["configEnv"] = variable
+    if tool == "copilot" and override:
+        data["identityEnvironment"] = {
+            "prefixes": ["COPILOT_", "GH_", "GITHUB_", "FIXTURE_AUTH_"],
+            "configVariable": "FIXTURE_CONFIG_DIR",
+            "directory": "fixture-empty",
+            "guestDefaults": {"FIXTURE_UPDATE": "off"},
+        }
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    member = runpy.run_path(str(plugin / "containment" / "guest.py"))["member"]
+    launch = Launch(args=[], stdin=False, mode="review", author=("Member", "member@example.invalid"))
+    grants = dict.fromkeys(("GH_TOKEN", "GITHUB_TOKEN", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "COPILOT_PROVIDERS_CONFIG", "fixture_auth_env", "FIXTURE_GRANT"), "fixture")
+    command = member(tmp_path, ToolDescriptor.model_validate(data), launch, grants=grants)
+    assert {key: value for key, value in command.env.items() if value == "/member/account"} == {variable: "/member/account"}
+    if tool == "copilot" and override:
+        assert "fixture_auth_env" not in command.env
+        assert command.env["FIXTURE_CONFIG_DIR"] == "/opt/legion/fixture-empty"
+        assert command.env["FIXTURE_UPDATE"] == "off"
+    elif tool == "copilot":
+        assert command.env["GH_CONFIG_DIR"] == "/opt/legion/gh-none"
+    if tool == "copilot":
+        assert {"GH_TOKEN", "GITHUB_TOKEN", "COPILOT_PROVIDERS_CONFIG"}.isdisjoint(command.env)
+    else:
+        assert {name: command.env[name] for name in grants} == grants
+    assert command.env["FIXTURE_GRANT"] == grants["FIXTURE_GRANT"]
+
+
+def test_guest_reopen_uses_the_tool_session_directory_and_argument(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    plugin = _plugin.PLUGIN_ROOT
+    descriptor = Path("skills/legion-copilot/tool.json")
+    data = json.loads((plugin / descriptor).read_bytes())
+    data["memberResume"] = {"directory": "fixture-sessions", "argumentPrefix": "--fixture-reopen="}
+    tool = ToolDescriptor.model_validate(data)
+    monkeypatch.setattr(sys, "path", sys.path.copy())
+    member = runpy.run_path(str(plugin / "containment/guest.py"))["member"]
+    account = tmp_path / "account"
+    monkeypatch.setitem(member.__globals__, "_ACCOUNT", str(account))
+    session = "2bcddc9c-e843-4a9d-af69-006a21baf4aa"
+    (account / "session-state" / session).mkdir(parents=True)
+    launch = Launch(args=[f"--fixture-reopen={session}"], stdin=False, mode="review", author=("Member", "member@example.invalid"), session=session)
+
+    with pytest.raises(RunRefusalError, match=r"Copilot session .* is missing from account container-profile"):
+        member(tmp_path, tool, launch, grants={})
+    (account / "fixture-sessions" / session).mkdir(parents=True)
+    assert member(tmp_path, tool, launch, grants={}).command == ["/usr/local/bin/copilot", f"--fixture-reopen={session}"]
 
 
 @pytest.mark.parametrize(("platform", "forwarded"), [("win32", True), ("linux", False), ("darwin", False)])
@@ -97,7 +160,7 @@ def test_lock_refuses_programfiles_grants_before_contacting_docker(owner_lock: O
 @pytest.mark.parametrize(
     ("restriction", "message"),
     [
-        ("member", "A member cannot lock a container environment."),
+        ("member", "Error: Legion members cannot run legion commands"),
         ("pipe", "Run legion container lock analysis in an interactive owner terminal."),
         ("outside", "Run legion container lock analysis from the host repository."),
         ("windows", "Docker is running Windows containers; switch Docker Desktop to Linux containers."),

@@ -5,31 +5,20 @@ description: Use when the owner wants to talk using Telegram, add a Telegram des
 
 # Telegram
 
-Read the [owner's notes](../legion-personalisation/references/fields.md) first. Reuse known answers.
+Use [legion-personalisation](../legion-personalisation/SKILL.md) to read the owner's settings and notes. Reuse known answers. Never request or inspect credentials.
+
+## Use an existing channel
 
 Follow [sending](references/send.md) for every owner-facing Telegram update, including receipts, progress, decisions, completions, handoffs and spontaneous updates.
 
-For Telegram audio files, follow [audio in and out](references/send.md#audio-in-and-out). For transcription or spoken replies, use [legion-voice](../legion-voice/SKILL.md).
+For incoming audio or file delivery, read `references/tools/<tool-id>.md` for the active account's tool ID. For transcription or spoken replies, use [legion-voice](../legion-voice/SKILL.md).
 
-Choose supported accounts. Check what is already ready. Preview missing work and wait for yes. Follow [installation](references/install.md).
+## Set up a channel
 
-Guide the owner through [connection](references/connect.md). The owner enters the token and approves access privately. Never request or inspect credentials.
+Check [account support and readiness](references/install.md). Preview missing work and wait for yes. Stop setup if there is no eligible pairing account, the owner declines, or prerequisites are still missing.
 
-Each Guardian can own one Telegram channel. Guide the owner through these steps using the connection reference.
+Follow [connection](references/connect.md) for private pairing. Stop before a connected relaunch or delivery test if Legion has yet to confirm pairing. Offer to continue oversight as the Guardian and name the supported account before relaunch. A session can oversee without a channel.
 
-Before the owner closes the Guardian's session, give them the whole sequence in plain words, including the pairing command from the connection reference. The owner runs steps 1 and 2 in their terminal after closing the session.
+Legion checks the bot's command menu when a Guardian starts with Telegram connected.
 
-1. Create a bot with BotFather and run the pairing command to get the path of its bot file.
-2. Save the bot token privately in the printed file and repeat the pairing command in the same repository and Legion home to open Claude.
-3. In the new session, have the owner message the bot and approve access in Claude. Use their next incoming message to verify the destination.
-4. When the session hook marks the launch as pairing, save the verified destination for the Guardian and set the menu. Ask the owner to close the pairing session and launch again with the verified channel connected.
-
-Launch details are in [bot folder](references/bot-folder.md). Foundry sessions are console-only.
-
-Once a destination is connected, when the owner asks, and when a new chat is allowed, set the bot's command menu and tell the owner the one result line. The plugin answers `/start`, `/help` and `/status` itself.
-
-Check the tool’s readiness and verify the destination before saving it for the Guardian. Keep unfinished work in the notes. Do not claim a failed connection is ready.
-
-Agree on a short test. Send the text and bundled image using [sending](references/send.md). Ask the owner to confirm both arrived.
-
-Offer to continue oversight as the Guardian on a supported account. Name it before a relaunch. A session can oversee without a channel.
+Agree on a short [delivery test](references/send.md#delivery-test). Check delivery evidence and ask the owner to confirm the text and bundled image arrived. Keep incomplete setup or verification under Finish later in the notes with “Finish my legion setup”.

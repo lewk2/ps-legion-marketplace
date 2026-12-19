@@ -1,5 +1,6 @@
 import ctypes
 import errno
+import io
 import json
 import os
 import subprocess
@@ -15,6 +16,7 @@ from process_ready import timeout_after_ready
 from legion.core import _run
 from legion.core._process import process_started_at
 from legion.core._run import run_command
+from waiting import eventually
 
 PYTHON = sys.executable
 
@@ -43,26 +45,30 @@ subprocess.Popen([sys.executable, "-c", {GRANDCHILD!r}, sys.argv[1]])
 
 
 def wait_until_gone(pid: int) -> None:
-    deadline = time.monotonic() + 10
-    while process_started_at(pid) is not None and time.monotonic() < deadline:
-        time.sleep(0.1)
-    assert process_started_at(pid) is None
+    eventually(lambda: process_started_at(pid) is None, f"process {pid} to exit", timeout=10)
 
 
 def read_pid(marker: Path) -> int:
-    deadline = time.monotonic() + 20
-    while not marker.is_file() and time.monotonic() < deadline:
-        time.sleep(0.05)
+    eventually(marker.is_file, f"PID marker {marker.name}")
     return int(marker.read_text(encoding="utf-8"))
 
 
+def test_bootstrap_path_stays_with_the_installer(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LEGION_BOOTSTRAP_PATH", "original")
+    assert "LEGION_BOOTSTRAP_PATH" not in _run.launch_environment()
+    assert "LEGION_BOOTSTRAP_PATH" not in _run.tool_environment(os.environ, None)
+    assert os.environ["LEGION_BOOTSTRAP_PATH"] == "original"
+
+
 @pytest.mark.integration
-def test_success_captures_both_streams_with_closed_stdin_and_literal_arguments() -> None:
-    code = "import sys; print(repr(sys.stdin.read())); print(sys.argv[1:]); print('err', file=sys.stderr)"
+def test_success_captures_both_streams_with_closed_stdin_and_literal_arguments(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("LEGION_BOOTSTRAP_PATH", "original")
+    monkeypatch.setenv("PYTHONIOENCODING", "utf-8")
+    code = "import os, sys; print(repr(sys.stdin.read())); print(sys.argv[1:]); print('LEGION_BOOTSTRAP_PATH' in os.environ); print('err', file=sys.stderr)"
     arguments = ["two words", 'say "hi"', "", "out ✓"]
-    result = run_command(PYTHON, ["-c", code, *arguments], timeout=30, env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+    result = run_command(PYTHON, ["-c", code, *arguments], timeout=30)
     assert (result.exit_code, result.timed_out) == (0, False)
-    assert result.output.splitlines() == ["''", str(arguments)]
+    assert result.output.splitlines() == ["''", str(arguments), "False"]
     assert result.error.strip() == "err"
 
 
@@ -99,17 +105,50 @@ def test_timeout_kills_the_whole_tree(tmp_path: Path, monkeypatch: pytest.Monkey
 def test_group_permission_error_keeps_timeout_only_for_an_exited_group(monkeypatch: pytest.MonkeyPatch, leader_exited: bool) -> None:
     process = Mock(spec=subprocess.Popen, pid=101, returncode=-9)
     process.communicate.side_effect = [subprocess.TimeoutExpired("fake", 0), (b"started\n", b"")]
-    process.poll.return_value = -9 if leader_exited else None
+    if not leader_exited:
+        process.wait.side_effect = subprocess.TimeoutExpired("fake", 5)
+    denied = PermissionError(errno.EPERM, "Operation not permitted")
     monkeypatch.setattr(_run, "sys", SimpleNamespace(platform="darwin"))
     monkeypatch.setattr(_run, "signal", SimpleNamespace(SIGKILL=9))
     monkeypatch.setattr(subprocess, "Popen", Mock(return_value=process))
-    monkeypatch.setattr(os, "killpg", Mock(side_effect=PermissionError(errno.EPERM, "Operation not permitted")), raising=False)
+    monkeypatch.setattr(os, "killpg", Mock(side_effect=[denied, ProcessLookupError()] if leader_exited else denied), raising=False)
     if leader_exited:
         result = run_command("fake", [], timeout=0)
         assert (result.exit_code, result.timed_out, result.output) == (-1, True, "started\n")
     else:
         with pytest.raises(PermissionError):
             run_command("fake", [], timeout=0)
+
+
+@pytest.mark.parametrize("group", ["exiting", "live-leader", "live-descendant"])
+def test_bounded_command_checks_whether_a_denied_group_has_exited(monkeypatch: pytest.MonkeyPatch, group: str) -> None:
+    with io.BytesIO(b"x" * 513) as output:
+        process = Mock(spec=subprocess.Popen, pid=101, stdout=output)
+        process.poll.return_value = None
+        if group == "live-leader":
+            process.wait.side_effect = subprocess.TimeoutExpired("fake", 5)
+        else:
+            process.wait.return_value = 0
+        denied = PermissionError(errno.EPERM, "Operation not permitted")
+
+        def signal_group(_pid: int, sig: int) -> None:
+            if sig == 0 and group == "exiting":
+                raise ProcessLookupError(errno.ESRCH, "No such process")
+            raise denied
+
+        monkeypatch.setattr(_run, "sys", SimpleNamespace(platform="darwin"))
+        monkeypatch.setattr(_run, "signal", SimpleNamespace(SIGKILL=9))
+        monkeypatch.setattr(subprocess, "Popen", Mock(return_value=process))
+        monkeypatch.setattr(os, "killpg", signal_group, raising=False)
+
+        if group == "exiting":
+            result = run_command("fake", [], timeout=5, stdout_limit=512)
+            assert (result.exit_code, result.output, result.error, result.timed_out) == (-1, "", "", False)
+        else:
+            with pytest.raises(PermissionError) as error:
+                run_command("fake", [], timeout=5, stdout_limit=512)
+            assert error.value is denied
+        assert process.wait.call_args_list[0].kwargs["timeout"] > 0
 
 
 @pytest.mark.integration

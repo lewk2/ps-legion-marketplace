@@ -74,9 +74,14 @@ elif [ "$mode" = verify-tool ]; then
     case "$tool" in
         claude) expected="$version (Claude Code)" ;;
         codex) expected="codex-cli $version" ;;
+        copilot) expected="GitHub Copilot CLI $version." ;;
         *) exit 1 ;;
     esac
-    actual="$(timeout 10 "/usr/local/bin/$tool" --version)" && [ "$actual" = "$expected" ]
+    output="$(timeout 10 "/usr/local/bin/$tool" --version)" || exit 1
+    # Copilot may follow its banner with one fixed update hint; nothing else is accepted.
+    hinted="$expected
+Run 'copilot update' to check for updates."
+    [ "$output" = "$expected" ] || { [ "$tool" = copilot ] && [ "$output" = "$hinted" ]; }
 else
     exit 1
 fi

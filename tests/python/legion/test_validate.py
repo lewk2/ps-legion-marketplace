@@ -42,11 +42,10 @@ def test_old_rows_give_the_line_first_and_keep_schema_issues() -> None:
     assert _validate.validate_text("personalisation", '{"schemaVersion":1,"agents":[],"channels":[]}') == []
 
 
-@pytest.mark.parametrize("second_kind", ["telegram", "teams"])
-def test_one_channel_per_guardian_across_kinds(second_kind: str) -> None:
-    row = {"kind": "telegram", "target": "1", "guardian": "keeper"}
-    data = {"schemaVersion": 1, "agents": [], "channels": [row | {"id": "first"}, row | {"id": "second", "kind": second_kind}]}
-    assert _validate.validate_text("personalisation", json.dumps(data)) == ["channel 'second': Guardian keeper already owns telegram channel 'first'; remove it first"]
+def test_guardian_cannot_own_two_teams_channels() -> None:
+    row = {"kind": "teams", "target": "1", "guardian": "keeper"}
+    data = {"schemaVersion": 1, "agents": [], "channels": [row | {"id": "first"}, row | {"id": "second"}]}
+    assert _validate.validate_text("personalisation", json.dumps(data)) == ["channel 'second': Guardian keeper already owns teams channel 'first'; remove it first"]
 
 
 def write_bom_crlf(path: Path) -> Path:
@@ -104,6 +103,8 @@ def test_every_schema_problem_is_one_framed_line_with_its_location() -> None:
 def test_a_broken_descriptor_is_one_framed_line(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
     skill = tmp_path / "skills" / "legion-broken"
     skill.mkdir(parents=True)
+    (tmp_path / "tools.json").write_text('{"schemaVersion":1,"tools":[{"id":"broken"}]}', encoding="utf-8")
+    (skill / "SKILL.md").touch()
     (skill / "tool.json").write_text('{"schemaVersion": 1}', encoding="utf-8")
     monkeypatch.setattr(_validate, "PLUGIN_ROOT", tmp_path)
     (issue,) = _validate.validate("personalisation", OWNER)
@@ -254,7 +255,7 @@ def test_validate_names_a_row_whose_guardian_profile_is_missing(tmp_path: Path, 
     assert output.out.splitlines() == ["keeper/profile.md is missing", "channel 'main': Guardian 'keeper' does not exist"]
 
     assert run(["--home", str(home), "status", "--json"]) == 0
-    status = json.loads(capsys.readouterr().out)
+    status = json.loads(capsys.readouterr().out)["data"]
     assert [(channel["id"], channel["guardian"]) for channel in status["channels"]] == [("main", "keeper")]
 
 
@@ -328,7 +329,14 @@ def test_remote_account_must_name_a_known_worker_and_a_supported_tool() -> None:
     remote = {"id": "claude-remote", "tool": "claude", "worker": "build-box"}
     assert worker_issues([remote]) == []
     assert worker_issues([remote | {"worker": "other-box"}]) == ["agents: account 'claude-remote' names unknown worker 'other-box'"]
-    assert worker_issues([remote | {"tool": "copilot"}]) == ["agents: account 'claude-remote' cannot run on a worker; tool 'copilot' runs on this machine only"]
+
+
+@pytest.mark.parametrize("system", ["linux", "windows", "macos"])
+def test_copilot_worker_settings_refuse_an_unproven_system(system: str) -> None:
+    remote = {"id": "copilot-a", "tool": "copilot", "worker": "build-box"}
+    assert worker_issues([remote], workers=[WORKER_SETTINGS["workers"][0] | {"os": system}]) == [
+        f"agents: account 'copilot-a': Copilot CLI does not support SSH workers running {system}; its skill lists: none."
+    ]
 
 
 def test_worker_ids_are_unique() -> None:

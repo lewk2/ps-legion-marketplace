@@ -8,6 +8,7 @@ from pydantic_core import core_schema
 
 from ._settings_models import PersonalisationSettings, ProjectSettings, ToolDescriptor
 from ._strategy_models import (
+    ActivityLog,
     BacklogItem,
     BacklogList,
     ClosedItem,
@@ -49,6 +50,7 @@ def generated_schemas() -> dict[str, str]:
         ("goal-list", GoalList, "legion goals list"),
         ("goal-show", GoalShow, "legion goals show"),
         ("backlog-list", BacklogList, "legion backlog list"),
+        ("activity", ActivityLog, "legion activity log"),
     ):
         schema = model.model_json_schema(schema_generator=_Draft7Schema, ref_template="#/$defs/{model}")
         if title is not None:

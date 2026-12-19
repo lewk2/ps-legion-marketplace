@@ -1,4 +1,6 @@
-You run the Rethink stage of the milestone finalisation of {MILESTONE} on the frozen tree at {REVIEW_COMMIT} (base {BASE}). Read {RULES_FILE}, {SPEC} and {PLAN}. Run Inquisition first, then Synthesis, in one run. You are read-only: change no file except {REPORT_FILE}, which lists your decisions, each marked as needing the owner (product scope or behavioural contract changes) or not. The sections below are the method; follow them whole.
+You run the Rethink stage of the milestone finalisation of {MILESTONE} on the frozen tree at {REVIEW_COMMIT} (base {BASE}). Read {RULES_FILE}, {SPEC} and {PLAN}. Run Inquisition first, then Synthesis, in one run. Keep the checkout and Git state unchanged. List your decisions in the member report and mark whether each needs the owner (product scope or behavioural contract changes). The sections below are the method; follow them whole.
+
+**Review checks** {REVIEW_CHECKS}. **Full suite** {FULL_SUITE_OWNER}.
 
 Rethink only extracts scope. For every proposed cut, report the milestone, what would leave and why, and identify the scope worth keeping. The overseer gets the owner's ruling, announces accepted changes, and parks retained scope through the milestone.
 

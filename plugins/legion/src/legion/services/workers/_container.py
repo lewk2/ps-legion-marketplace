@@ -5,27 +5,43 @@ import platform
 import stat
 import subprocess
 import sys
-import tomllib
 from pathlib import Path
+from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict
 
 from legion.core import _home, _settings_io
-from legion.core._atomic_write import atomic_write_bytes
-from legion.core._run import _native_command, display_command, run_command
-from legion.core._settings_models import Agent, PersonalisationSettings
+from legion.core._run import (
+    GUEST_BIN,
+    GUEST_UID,
+    _native_command,
+    display_command,
+    run_command,
+    tool_environment,
+)
+from legion.core._settings_models import (
+    Agent,
+    PersonalisationSettings,
+    ToolDescriptor,
+    container_name,
+    resolve_worker,
+)
+from legion.core._skill_limits import load_limits, tool_label
+from legion.services.accounts._accounts import get_tool
+from legion.services.accounts._profile import account_profile
 from legion.services.accounts._launchers import find_command
 from legion.services.dispatch import _contained, _journal, _security
 from legion.services.dispatch._admit import _git_dirs
-from legion.services.dispatch._contained_engine import AccountMount, GUEST_ACCOUNT, GUEST_TOOLS
+from legion.services.dispatch._contained_engine import GUEST_ACCOUNT, AccountMount
+from legion.services.dispatch._contained_run import guest_probe_words
 from legion.services.dispatch._security import SecurityError
 from legion.services.dispatch.container_environments import ContainerEnvironmentError
 from legion.services.installation._tool_install import current_platform
+from legion.services.limits import check_login, login_refusal
+from legion.services.limits._pool import forget_identity
 from legion.services.workers._setup import signin_command
-from legion.core._settings_models import container_name
 
 _INSTALL_SECONDS = 600
-_MEMBER_UID = 1000  # Fixed by containment/check.sh.
 _LINUX_FOLDER = "Use a Linux login with UID 1000 and a dedicated account folder owned and writable by that login"
 _ENGINE_PROFILE = '{{if eq .OperatingSystem "Docker Desktop"}}desktop{{else}}native{{range .SecurityOptions}}{{println}}{{.}}{{end}}{{end}}'
 
@@ -121,15 +137,17 @@ def apply_prerequisites(steps: list[Prerequisite]) -> None:
 
 def _profile_folder(home: Path, agent: Agent, settings: PersonalisationSettings) -> Path:
     protected: list[Path] = []
-    root = _home.find_repo_root(Path.cwd())
-    marker = root / ".git"
-    if marker.exists() or (root / ".legion/state").exists():
+    # Only a Git checkout is protected: Legion's own .legion/state (a home folder holds it) marks no repository.
+    cwd = Path.cwd()
+    root = next((folder for folder in (cwd, *cwd.parents) if (folder / ".git").exists()), None)
+    if root is not None:
         protected.append(root)
-    if marker.is_file() or (marker / "commondir").exists():
-        try:
-            protected.extend(_git_dirs(root))
-        except _journal.DispatchError:
-            raise SecurityError("Could not verify the current Git worktree; run from outside it and use a dedicated account folder") from None
+        marker = root / ".git"
+        if marker.is_file() or (marker / "commondir").exists():
+            try:
+                protected.extend(_git_dirs(root))
+            except _journal.DispatchError:
+                raise SecurityError("Could not verify the current Git worktree; run from outside it and use a dedicated account folder") from None
     protected.extend(Path(value) for key in ["GIT_DIR", "GIT_COMMON_DIR", "GIT_WORK_TREE"] if (value := os.environ.get(key)))
     folder = _security.container_folder(home, agent, settings, protected)
     AccountMount(folder).argument()
@@ -149,10 +167,10 @@ def _check_linux_access(folder: Path, docker: Path, endpoint: str) -> None:
     try:
         info = folder.stat()
     except FileNotFoundError:
-        if getattr(os, "geteuid", lambda: None)() == _MEMBER_UID:
+        if getattr(os, "geteuid", lambda: None)() == GUEST_UID:
             return
     else:
-        if info.st_uid == _MEMBER_UID and info.st_mode & stat.S_IRWXU == stat.S_IRWXU:
+        if info.st_uid == GUEST_UID and info.st_mode & stat.S_IRWXU == stat.S_IRWXU:
             return
     raise SecurityError(_LINUX_FOLDER)
 
@@ -162,31 +180,6 @@ def check_profile_access(folder: Path) -> None:
         _check_linux_access(folder, docker, _contained.selected_local_endpoint(docker))
 
 
-def _config_contents(config: Path) -> bytes | None:
-    if _home.is_reparse(config):
-        raise SecurityError("Replace the linked Codex config.toml with a regular file")
-    try:
-        info = config.lstat()
-    except FileNotFoundError:
-        return None
-    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-        raise SecurityError("Use a regular, unshared file for Codex config.toml")
-    return config.read_bytes()
-
-
-def _file_store(folder: Path) -> None:
-    config = folder / "config.toml"
-    try:
-        contents = _config_contents(config)
-        if not contents:
-            atomic_write_bytes(config, b'cli_auth_credentials_store = "file"\n', verify=lambda: _config_contents(config) == contents)
-            return
-        if tomllib.loads(contents.decode("utf-8")).get("cli_auth_credentials_store") != "file":
-            raise SecurityError(f'Set cli_auth_credentials_store = "file" at the top level of {config}')
-    except (OSError, ValueError):
-        raise SecurityError("Use a readable, writable Codex config.toml with valid UTF-8 TOML") from None
-
-
 def container_profile_folder(home: Path, agent: Agent) -> Path:
     return _profile_folder(home, agent, _settings_io.load_or_empty(home))
 
@@ -194,8 +187,8 @@ def container_profile_folder(home: Path, agent: Agent) -> Path:
 def prepare_container_profile(home: Path, agent: Agent) -> Path:
     folder = container_profile_folder(home, agent)
     folder.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if agent.tool == "codex":
-        _file_store(folder)
+    if profile := account_profile(home, folder, get_tool(agent.tool), worker=True):
+        profile.changes("apply")
     return folder
 
 
@@ -212,23 +205,25 @@ def _login_folder(home: Path, agent: Agent) -> Path:
     if not folder.is_dir():
         name = container_name(agent.worker) or "default"
         raise SecurityError(f"The account folder is missing; run legion account add {agent.tool} {agent.id} --container {name}")
-    if _home.is_reparse(folder / _security.LOGIN_FILES[agent.tool]):
-        raise SecurityError("The login file is linked; move the link out of the account folder")
-    if agent.tool == "codex":
-        _file_store(folder)
+    tool = get_tool(agent.tool)
+    _security.require_unlinked_login_config(folder, tool)
+    if profile := account_profile(home, folder, tool, worker=True):
+        profile.changes("apply")
     return folder
 
 
-def _run_signin(container: _contained.Container, agent: Agent, folder: Path) -> None:
-    variable = "CODEX_HOME" if agent.tool == "codex" else "CLAUDE_CONFIG_DIR"
-    login = ["login", "--device-auth"] if agent.tool == "codex" else []
-    command = _contained.docker_command(
+def _account_run(container: _contained.Container, folder: Path, *, tty: bool) -> list[str]:
+    if _contained.engine_id(container.docker, container.endpoint) != container.engine:
+        raise SecurityError("The selected Docker engine changed while preparing sign-in")
+    if current_platform() == "linux":
+        _check_linux_access(folder, container.docker, container.endpoint)
+    return _contained.docker_command(
         container.docker,
         container.endpoint,
         "run",
         "--rm",
         "--interactive",
-        "--tty",
+        *(["--tty"] if tty else []),
         "--pull=never",
         "--log-driver=none",
         "--network=bridge",
@@ -239,22 +234,21 @@ def _run_signin(container: _contained.Container, agent: Agent, folder: Path) -> 
         AccountMount(folder).argument() + ",bind-recursive=disabled",
         *(word for proxy in _contained.PROXY_ARGS for word in ["--env", proxy]),
         container.image,
+    )
+
+
+def _run_signin(container: _contained.Container, tool: ToolDescriptor, folder: Path) -> None:
+    environment = tool_environment({"HOME": "/home/member", "PATH": "/usr/local/bin:/usr/bin:/bin", "TERM": "xterm"}, tool, guest=True)
+    environment[tool.config_env] = GUEST_ACCOUNT
+    command = [
+        *_account_run(container, folder, tty=True),
         "/usr/bin/env",
         "-i",
-        "HOME=/home/member",
-        "PATH=/usr/local/bin:/usr/bin:/bin",
-        "TERM=xterm",
-        "DISABLE_AUTOUPDATER=1",
-        "DISABLE_TELEMETRY=1",
-        f"{variable}={GUEST_ACCOUNT}",
-        GUEST_TOOLS[agent.tool],
-        *login,
-    )
-    if _contained.engine_id(container.docker, container.endpoint) != container.engine:
-        raise SecurityError("The selected Docker engine changed while preparing sign-in")
-    if current_platform() == "linux":
-        _check_linux_access(folder, container.docker, container.endpoint)
-    print(f"Opening {agent.tool} sign-in in the Legion member container...", flush=True)
+        *(f"{key}={value}" for key, value in environment.items()),
+        f"{GUEST_BIN}/{tool.command}",
+        *tool.signin_args,
+    ]
+    print(f"Opening {tool.id} sign-in in the Legion member container...", flush=True)
     if subprocess.run(_native_command(command[0], command[1:]), env=_contained.docker_environment(container.endpoint), check=False).returncode:
         raise SecurityError("Container sign-in failed; check the tool's message and make sure the account folder is writable by the member")
 
@@ -262,12 +256,35 @@ def _run_signin(container: _contained.Container, agent: Agent, folder: Path) -> 
 def container_signin(home: Path, account_id: str) -> int:
     try:
         agent = _binding(home, account_id)
+        tool = get_tool(agent.tool)
+        if tool.identity_environment and tool.identity_environment.requires_terminal and not sys.stdin.isatty():
+            raise SecurityError("Run sign-in in your own terminal to answer the tool's prompts")
         folder = _login_folder(home, agent)
         container = _contained.preflight(home=home, tool=agent.tool, signin=True)
         if _binding(home, account_id) != agent or not _home.same_path(_login_folder(home, agent), folder):
             raise SecurityError("The container account changed while preparing sign-in")
-        _run_signin(container, agent, folder)
-        if not _home.owner_path_safe(folder, Path(folder.anchor)) or not _security.login_file_present(folder, agent):
+        worker = resolve_worker(_settings_io.load(home), agent.worker)
+        if not tool.presence_only:
+            forget_identity(home, agent, worker)
+        _run_signin(container, tool, folder)
+        if not tool.presence_only:
+            if _binding(home, account_id) != agent or not _home.same_path(_login_folder(home, agent), folder):
+                raise SecurityError("The container account changed during sign-in")
+            prefix = _account_run(container, folder, tty=False)
+            print(f"Checking {tool_label(agent.tool)} sign-in for {agent.id} in a fresh container...", flush=True)
+
+            def probe_login(deadline: float) -> tuple[str, ...] | None:
+                words = [*prefix, *guest_probe_words(agent, uuid4().hex, deadline)]
+                reader = load_limits(agent.tool, "check_login_stdio").check_login_stdio
+                return reader(words, _contained.docker_environment(container.endpoint), home, deadline)
+
+            result = check_login(home, agent, worker, probe_login, enroll=True)
+            if reason := login_refusal(agent, result):
+                raise SecurityError(reason)
+            print(f"Sign-in complete for account {account_id}.")
+            return 0
+        filename = tool.login_files.get("ready")
+        if filename is None or not _home.owner_path_safe(folder, Path(folder.anchor)) or not _security.login_file_present(folder, filename):
             raise SecurityError("The tool exited without leaving a regular, non-linked login file in the account folder")
     except KeyboardInterrupt:
         return _signin_failed(home, account_id, "Sign-in interrupted")

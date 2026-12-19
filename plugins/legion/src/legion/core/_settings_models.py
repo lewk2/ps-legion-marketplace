@@ -1,4 +1,5 @@
 import re
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import (
     Annotated,
@@ -16,6 +17,7 @@ from pydantic import (
     ConfigDict,
     Field,
     ModelWrapValidatorHandler,
+    PrivateAttr,
     RootModel,
     ValidationError,
     field_validator,
@@ -25,15 +27,19 @@ from pydantic.alias_generators import to_camel
 from pydantic.json_schema import JsonSchemaValue
 from pydantic_core import InitErrorDetails, PydanticCustomError
 
+from legion.core._plugin import NAME_PATTERN
 
-def _unique(items: list[str]) -> list[str]:
+DEFAULT_REREAD_HOURS = 2
+
+
+def _unique[Items: Sequence[str]](items: Items) -> Items:
     if len(set(items)) < len(items):
         raise ValueError("items must be unique")
     return items
 
 
 # Apply constraints on the list before checking its uniqueness.
-_StringList = TypeVar("_StringList", bound=list[str])
+_StringList = TypeVar("_StringList", bound=Sequence[str])
 UniqueItems = Annotated[_StringList, Field(json_schema_extra={"uniqueItems": True}), AfterValidator(_unique)]
 
 
@@ -48,16 +54,27 @@ def _regex(pattern: str) -> str:
 Regex = Annotated[str, Field(json_schema_extra={"format": "regex"}), AfterValidator(_regex)]
 
 
+def _version_banner(banner: str) -> str:
+    probe = _regex(banner.replace("{version}", "(?P<version>0)", 1))
+    if "version" not in re.compile(probe).groupindex:
+        raise ValueError("the banner must capture {version}")
+    return banner
+
+
+_EXECUTABLE_PATTERN = r"^[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?$"
+Executable = Annotated[str, Field(pattern=_EXECUTABLE_PATTERN)]
+
+
 def _named_command(words: list[str]) -> list[str]:
-    if not words[0]:
-        raise ValueError("the first word must not be empty")
+    if not re.fullmatch(_EXECUTABLE_PATTERN, words[0]):
+        raise ValueError("the first word must be an executable basename")
     return words
 
 
 def _command_schema(schema: JsonSchemaValue) -> None:
     # Draft-07 tuple validation lets us constrain the first array item.
     items = schema["items"]
-    schema["items"] = [{**items, "minLength": 1}]
+    schema["items"] = [{**items, "pattern": _EXECUTABLE_PATTERN}]
     schema["additionalItems"] = items
 
 
@@ -70,7 +87,6 @@ def _schema_version_const(schema: JsonSchemaValue) -> None:
 
 
 # Account, tool and channel ids; an id names files under the legion home, so it cannot hold a path.
-NAME_PATTERN = r"[a-z][a-z0-9-]*"
 Name = Annotated[str, Field(pattern=f"^{NAME_PATTERN}$")]
 Text = Annotated[str, Field(min_length=1)]
 # A Literal[1] would accept true; JSON Schema's const 1 does not.
@@ -128,15 +144,18 @@ class Provider(SettingsModel):
     deployments: Annotated[list[Deployment], Field(min_length=1)]
 
 
+WorkerSystem = Literal["windows", "linux", "macos"]
+
+
 class Worker(SettingsModel):
     id: Name = Field(description="Unique worker name. It is also the Host alias in the owner's SSH config.")
     identity: str = Field(pattern=r"^[0-9a-f]{32}$", description="Random ID created when enrolling the SSH alias. A different ID is refused.")
+    os: Optional[WorkerSystem] = Field(None, description="Operating system detected over SSH at setup.")
 
 
 _HOST_WORKERS = ["local", "container"]
 _REMOTE_REFUSED = ["config_dir", "provider", "command"]
 _CONTAINER_REFUSED = ["provider", "command"]
-REMOTE_TOOLS = ["claude", "codex"]
 Placement = Literal["local", "container", "ssh"]
 _CONTAINER_PATTERN = rf"^container(:{NAME_PATTERN})?$"
 # Windows device names that fit NAME_PATTERN. Reject them on every host.
@@ -187,7 +206,7 @@ def _agent_schema(schema: JsonSchemaValue, model: type[SettingsModel]) -> None:
     schema["else"] = {
         "required": ["configDir"],
         "if": {"required": ["worker"], "properties": {"worker": {"pattern": _CONTAINER_PATTERN}}},
-        "then": {"properties": {"tool": {"enum": list(REMOTE_TOOLS)}, **dict.fromkeys(_CONTAINER_REFUSED, False)}},
+        "then": {"properties": dict.fromkeys(_CONTAINER_REFUSED, False)},
     }
 
 
@@ -260,8 +279,6 @@ class Agent(SettingsModel):
         if extra:
             location = "a worker" if destination == "ssh" else "a container"
             raise ValueError(f"an account on {location} does not allow {', '.join(extra)}")
-        if destination == "container" and self.tool not in REMOTE_TOOLS:
-            raise ValueError(f"tool '{self.tool}' does not run in a container")
         return self
 
 
@@ -279,6 +296,7 @@ class PersonalisationSettings(SettingsModel):
     channels: list[Channel]
     workers: Optional[list[Worker]] = None
     knowledge_enabled: Optional[bool] = None
+    reread_hours: int = Field(DEFAULT_REREAD_HOURS, alias="reread_hours", ge=0, description="Hours between overseer context rereads. Zero disables periodic rereads.")
 
     @model_validator(mode="before")
     @classmethod
@@ -300,6 +318,7 @@ class ResolvedWorker:
     kind: Placement
     alias: str | None
     identity: str | None
+    system: WorkerSystem | None = None
 
 
 class UnknownWorkerError(ValueError):
@@ -314,7 +333,7 @@ def resolve_worker(settings: PersonalisationSettings, selector: str | None) -> R
         return ResolvedWorker(selector or kind, kind, None, None)
     for worker in settings.workers or ():
         if worker.id == alias:
-            return ResolvedWorker(ssh_selector(alias), "ssh", alias, worker.identity)
+            return ResolvedWorker(ssh_selector(alias), "ssh", alias, worker.identity, worker.os)
     raise UnknownWorkerError(alias)
 
 
@@ -357,18 +376,51 @@ class ChannelState(SettingsModel):
         return self
 
 
-class ChannelReady(SettingsModel):
-    command: str
-    plugin_folder: dict[str, str]
+class ChannelPairing(SettingsModel):
+    label: Text
+    steps: list[Text] = Field(min_length=1)
+
+
+class ChannelTool(SettingsModel):
+    attach: list[str]
+    prompt_separator: Optional[Text] = None
+    plugin_folder: Optional[Text] = None
+    state: Optional[ChannelState] = None
+    receiver_pid_file: Optional[ReceiverFilename] = None
+    pairing: Optional[ChannelPairing] = None
+    listener: bool = False
+    command: Optional[Text] = None
 
 
 class ChannelDescriptor(SettingsModel):
     schema_version: SchemaVersion
     id: Name
-    launch: dict[str, list[str]]
-    state: Optional[dict[str, ChannelState]] = None
-    ready: Optional[ChannelReady] = None
-    receiver_pid_files: Optional[dict[str, ReceiverFilename]] = None
+    state: Optional[ChannelState] = None
+    _tools: dict[str, ChannelTool] = PrivateAttr(default_factory=dict)
+
+    @property
+    def tools(self) -> dict[str, ChannelTool]:
+        return self._tools
+
+    @property
+    def uses_vault(self) -> bool:
+        return self.state is not None and self.state.credential == "os-vault"
+
+    @property
+    def pairing_tool(self) -> str | None:
+        return next((name for name, ref in self.tools.items() if ref.pairing), None)
+
+    @property
+    def pairing(self) -> ChannelPairing | None:
+        return self.tools[self.pairing_tool].pairing if self.pairing_tool else None
+
+    @property
+    def receiver_pid_files(self) -> dict[str, str]:
+        return {name: ref.receiver_pid_file for name, ref in self.tools.items() if ref.receiver_pid_file}
+
+    @property
+    def states(self) -> dict[str, ChannelState]:
+        return {name: state for name, ref in self.tools.items() if (state := ref.state or self.state)}
 
 
 # Tool descriptor patterns use look-ahead, which needs Python's regular expressions.
@@ -391,6 +443,7 @@ def _listing_env_schema(schema: JsonSchemaValue) -> None:
 class Foundry(ToolModel):
     deployment_prefix: Text
     aliases: UniqueItems[list[Text]]
+    preferred_token: Text | None = None
 
 
 class MarketplaceListing(ToolModel):
@@ -400,20 +453,19 @@ class MarketplaceListing(ToolModel):
     name_field: Text
 
 
-class LinesListing(ToolModel):
-    format: Literal["lines"]
-    reject_pattern: Regex
-
-
 class JsonListing(ToolModel):
     format: Literal["json"]
+    collection_field: Optional[Text] = None
     id_field: Text
+    marketplace_field: Optional[Text] = None
     enabled_field: Text
 
 
 class Plugin(ToolModel):
     default_config_dir: Optional[Annotated[str, Field(pattern=rf"^{NO_PARENT}~/[^:]+$")]] = None
     installed_root: Optional[Annotated[str, Field(pattern=rf"^(?![/\\]|[A-Za-z]:|~[/\\]){NO_PARENT}.+$")]] = None
+    manifest_path: Annotated[str, Field(pattern=rf"^{NO_PARENT}[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$")] = "plugin.json"
+    root_env: EnvironmentName | None = None
     marketplace_add: list[str]
     marketplace_add_ref: list[str]
     marketplace_remove: list[str]
@@ -424,12 +476,16 @@ class Plugin(ToolModel):
     marketplace_listing: MarketplaceListing
     listing_env: Optional[Annotated[dict[EnvironmentName, str], Field(json_schema_extra=_listing_env_schema)]] = None
     marketplace_list: list[str]
-    list_command: list[str] = Field(alias="list")
-    listing: Annotated[Union[LinesListing, JsonListing], Field(discriminator="format")]
+    list_command: list[str] = Field(alias="list", description="Command arguments for the plugin listing. {marketplace} expands to the marketplace from the plugin ID.")
+    listing: JsonListing
 
 
 class Hooks(ToolModel):
     hint: str
+    rules_file: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*\.md$")] | None = None
+    import_prefix: Text | None = None
+    thread_evidence: Annotated[list[Text], Field(min_length=3, max_length=3, description="Launch thread for resume and inbox nudges (event field, matching value, and ID field).")] | None = None
+    turn_end: Annotated[list[Text], Field(min_length=2, max_length=2, description="Event field and matching value.")] | None = None
 
 
 class Platform(ToolModel):
@@ -538,25 +594,70 @@ class InstallRecipe(ToolModel):
 
 class Install(InstallRecipe):
     hint: str
+    container: bool = False
+    ssh_systems: UniqueItems[list[WorkerSystem]] = Field(default_factory=list)
+
+
+class OverseerNameArgs(ToolModel):
+    arguments: Annotated[list[str], Field(min_length=1, description="Overseer session naming arguments. Replace {name} in each argument with the display name.")]
+    on_resume: bool = False
+
+
+class MemberResume(ToolModel):
+    directory: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")]
+    argument_prefix: Text
+
+
+class IdentityEnvironment(ToolModel):
+    local_presence_only: bool = False
+    requires_terminal: bool = False
+    prefixes: list[EnvironmentName] = Field(default_factory=list)
+    config_variable: EnvironmentName | None = None
+    directory: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")] | None = None
+    reserved: list[EnvironmentName] = Field(default_factory=list)
+    grant_prefixes: list[EnvironmentName] = Field(default_factory=list)
+    clear_on_launch: list[EnvironmentName] = Field(default_factory=list)
+    probe_defaults: dict[EnvironmentName, str] = Field(default_factory=dict)
+    guest_defaults: dict[EnvironmentName, str] = Field(default_factory=dict)
 
 
 class ToolDescriptor(ToolModel):
     schema_version: SchemaVersion
     id: Name
-    command: Text
+    command: Executable
     config_env: EnvironmentName
+    signin_args: list[str]
+    login_files: dict[Literal["ready", "link"], Annotated[str, Field(pattern=r"^\.?[A-Za-z0-9][A-Za-z0-9_.-]*$")]]
     foundry: Optional[Foundry]
-    overseer_args: list[str]
+    roles: Annotated[UniqueItems[list[Literal["overseer", "member"]]], Field(min_length=1, description="Roles the tool supports. The overseer role also needs overseerArgs.")]
+    overseer_args: list[str] = Field(default_factory=list)
+    inbox_queue_args: list[str] = Field(default_factory=list)
+    overseer_name_args: Optional[OverseerNameArgs] = None
+    member_resume: Optional[MemberResume] = None
+    minimum_member_version: Optional[Text] = None
+    version_banner: Optional[Annotated[str, Field(pattern=r"\{version\}", json_schema_extra={"format": "regex"}), AfterValidator(_version_banner)]] = None
+    version_check_args: list[str] = Field(default_factory=list)
+    identity_environment: Optional[IdentityEnvironment] = None
     allow_rules: Optional[UniqueItems[list[Text]]] = None
     account_settings: Optional[dict[str, dict[str, str]]] = None
     plugin: Plugin
     hooks: Hooks
     install: Install
 
+    @model_validator(mode="after")
+    def _overseer_needs_arguments(self) -> Self:
+        if "overseer" in self.roles and "overseer_args" not in self.model_fields_set:
+            raise ValueError("a tool with the overseer role needs overseerArgs")
+        return self
+
+    @property
+    def presence_only(self) -> bool:
+        return bool(self.identity_environment and self.identity_environment.local_presence_only and "ready" in self.login_files)
+
 
 class CatalogTool(ToolModel):
     id: Name
-    command: Text
+    command: Executable
     config_env: EnvironmentName
     plugin: Plugin
     hooks: Hooks

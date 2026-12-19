@@ -12,6 +12,7 @@ PLUGIN = Path(__file__).resolve().parents[3] / "plugins" / "legion"
 FALLBACK = "legion: uv or Python 3.12 is missing, so mode detection did not run; run the legion installer. If LEGION_ROLE=member is set, load the legion-member skill."
 MEMBER = "legion: you are a legion member. Load the legion-member skill"
 ORCHESTRATED = "legion: this repo is orchestrated. Say continue to act as the overseer."
+ASK_PLAINLY = "Ask the owner in plain messages; never use a blocking question dialog."
 NO_GUARDIAN = "No Guardian: this session was not started by legion here."
 CASES = ["ok", "uv missing", "no python"]
 
@@ -129,7 +130,9 @@ def test_windows_hook_command(plugin: Path, tmp_path: Path, shell: str, key: str
 def test_orchestrated_hook_imports_only_the_standard_library(plugin: Path, tmp_path: Path) -> None:
     repo = tmp_path / "repo"
     (repo / ".legion" / "state").mkdir(parents=True)
-    (repo / ".legion" / "state" / "handoff.md").write_text("## Goal\nM1\n", encoding="utf-8")
+    for name in ("configuration/project.json", "configuration/workflow.md", "scripts/index.md"):
+        (repo / ".legion" / name).parent.mkdir(parents=True, exist_ok=True)
+        (repo / ".legion" / name).write_text("fixture", encoding="utf-8")
     home = tmp_path / "home"
     script = """
 import runpy, sys
@@ -149,4 +152,4 @@ sys.stderr.write(",".join(loaded))
     result = subprocess.run([sys.executable, "-c", script, str(plugin / "hooks" / "session_start.py")], input=stdin, capture_output=True, text=True, env=env, check=False)
     assert result.returncode == 0
     assert result.stderr == ""
-    assert result.stdout.splitlines() == [ORCHESTRATED, NO_GUARDIAN]
+    assert result.stdout.splitlines() == [ORCHESTRATED, ASK_PLAINLY, NO_GUARDIAN]

@@ -6,7 +6,7 @@ import signal
 import subprocess
 import sys
 import sysconfig
-import time
+from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -14,10 +14,15 @@ import pytest
 from foundry_fakes import ACCESS_CALL, ENDPOINT, Bench
 from launcher_fakes import WINDOWS, agent
 
-from legion.core._home import settings_path
+from legion.core import _lifetime, _settings_io
+from legion.core._home import run_folder, settings_path
 from legion.services.accounts import _launch
+from legion.services.accounts._account_command import account_command
 from legion.services.accounts._launchers import LauncherError
+from legion.services.dispatch import _local_run
 from legion.services.foundry._az import AzAccessToken
+from legion.services.runs._entry import supervise
+from waiting import eventually
 
 RUNNER = "import sys; from legion import cli as _cli; _cli.main(sys.argv[1:], prog_name='legion')"
 
@@ -123,6 +128,114 @@ def test_unknown_account_is_refused_before_az(bench: Bench) -> None:
     assert bench.calls("az") == []
 
 
+@pytest.mark.parametrize("failed_start", [False, True])
+def test_provider_file_lifetime(bench: Bench, monkeypatch: pytest.MonkeyPatch, failed_start: bool) -> None:
+    folder = bench.home / ".legion" / "temp"
+    folder.mkdir(parents=True)
+    expired = folder / "copilot-providers-100-00000000-0000-0000-0000-000000000001.json"
+    fresh = folder / "copilot-providers-4102444800-00000000-0000-0000-0000-000000000002.json"
+    for path in (expired, fresh):
+        path.write_bytes(b"fixture")
+
+    def start(_line: object, *, env: dict[str, str], **_kwargs: object) -> SimpleNamespace:
+        path = Path(env["COPILOT_PROVIDERS_CONFIG"])
+        expected = (
+            '{"providers":[{"name":"legion-foundry","type":"anthropic",'
+            f'"baseUrl":"{ENDPOINT}/anthropic","bearerToken":"fixture",'
+            '"headers":{"anthropic-version":"2023-06-01"}}],"models":['
+            '{"id":"claude-opus-x","provider":"legion-foundry","modelId":"claude-opus-x","wireModel":"claude-opus-x"},'
+            '{"id":"claude-sonnet-x","provider":"legion-foundry","modelId":"claude-sonnet-x","wireModel":"claude-sonnet-x"}]}'
+        )
+        assert path.read_bytes() == expected.encode("utf-8")
+        if failed_start:
+            raise OSError("fixture failed to start")
+        return SimpleNamespace(pid=2**30, wait=lambda: 0, stdout=None, stderr=None)
+
+    monkeypatch.setattr(_launch.subprocess, "Popen", start)
+    token = AzAccessToken.model_validate({"accessToken": "fixture", "expires_on": 4102444800})
+    if failed_start:
+        with pytest.raises(OSError, match="fixture failed to start"):
+            _launch.run_account_result("copilot-dev", ["--version"], bench.home, token_check=lambda: token)
+    else:
+        assert _launch.run_account_result("copilot-dev", ["--version"], bench.home, token_check=lambda: token).code == 0
+    assert bench.temp_files() == [fresh]
+
+
+@pytest.mark.parametrize("tool", ["claude", "codex"])
+def test_foundry_launch_environment(bench: Bench, monkeypatch: pytest.MonkeyPatch, tool: str) -> None:
+    def start(_line: object, *, env: dict[str, str], **_kwargs: object) -> SimpleNamespace:
+        if tool == "claude":
+            assert Path(env["CLAUDE_CONFIG_DIR"]) == bench.home / ".legion/agents/claude-dev"
+            assert {name: value for name, value in env.items() if name.startswith("ANTHROPIC_")} == {
+                "ANTHROPIC_FOUNDRY_BASE_URL": ENDPOINT + "/anthropic",
+                "ANTHROPIC_MODEL": "claude-opus-x",
+                "ANTHROPIC_DEFAULT_OPUS_MODEL": "claude-opus-x",
+            }
+            assert env["CLAUDE_CODE_USE_FOUNDRY"] == "1"
+            assert "CLAUDE_CODE_USE_VERTEX" not in env
+        else:
+            assert Path(env["CODEX_HOME"]) == bench.home / ".legion/agents/codex-dev"
+            assert "COPILOT_PROVIDERS_CONFIG" not in env
+        return SimpleNamespace(pid=2**30, wait=lambda: 0, stdout=None, stderr=None)
+
+    monkeypatch.setattr(_launch.subprocess, "Popen", start)
+    token = AzAccessToken.model_validate({"accessToken": "fixture"})
+    inherited = {"ANTHROPIC_DEFAULT_SONNET_MODEL": "fixture", "CLAUDE_CODE_USE_VERTEX": "1"}
+    assert _launch.run_account_result(f"{tool}-dev", ["--version"], bench.home, environment=inherited, token_check=lambda: token).code == 0
+
+
+@pytest.mark.parametrize("failed_start", [False, True])
+def test_local_dispatch_removes_provider_file(bench: Bench, monkeypatch: pytest.MonkeyPatch, failed_start: bool) -> None:
+    run_token = "a" * 32
+    root = run_folder(bench.home) / "local" / run_token
+    (root / "repo").mkdir(parents=True)
+    (root / "brief.md").touch()
+    (root / "launch.json").write_text(json.dumps({"args": [], "stdin": False, "mode": "review", "author": ["Fixture", "fixture@example.invalid"]}), encoding="utf-8")
+    provider_paths: list[Path] = []
+
+    @contextlib.contextmanager
+    def own(_command: object, *, env: dict[str, str], **_kwargs: object) -> Iterator[SimpleNamespace]:
+        path = Path(env["COPILOT_PROVIDERS_CONFIG"])
+        assert path.is_file()
+        provider_paths.append(path)
+        if failed_start:
+            raise OSError("fixture failed to start")
+        yield SimpleNamespace(poll=lambda: 0)
+
+    monkeypatch.setattr(_lifetime, "own", own)
+    monkeypatch.setattr(_lifetime, "end_and_confirm", lambda _owned: True)
+    token = AzAccessToken.model_validate({"accessToken": "fixture", "expires_on": 4102444800})
+    monkeypatch.setattr(_local_run, "check_token", lambda **_kwargs: token)
+    supervise(_local_run._context(bench.home), run_token, "copilot-dev")
+    [path] = provider_paths
+    assert not path.exists()
+    if failed_start:
+        assert (root / "unknown").is_file()
+    else:
+        assert json.loads((root / "result/result.json").read_bytes())["exit"] == 0
+
+
+def test_provider_sweep_tolerates_another_launch_removing_the_file(bench: Bench, monkeypatch: pytest.MonkeyPatch) -> None:
+    folder = bench.home / ".legion" / "temp"
+    folder.mkdir(parents=True)
+    expired = folder / "copilot-providers-100-00000000-0000-0000-0000-000000000001.json"
+    expired.touch()
+    original_glob = Path.glob
+
+    def glob(path: Path, pattern: str) -> Iterator[Path]:
+        for match in original_glob(path, pattern):
+            if match == expired:
+                match.unlink()
+            yield match
+
+    account = next(agent for agent in _settings_io.load(bench.home).agents if agent.tool == "copilot")
+    token = AzAccessToken.model_validate({"accessToken": "fixture", "expires_on": 4102444800})
+    with monkeypatch.context() as patch:
+        patch.setattr(Path, "glob", glob)
+        assert account_command(account, bench.home, token_check=lambda: token).provider_file is not None
+    assert not expired.exists()
+
+
 @pytest.mark.integration
 def test_a_subscription_account_runs_without_az(bench: Bench) -> None:
     assert _launch.run_account("subscription", ["-p", "hi"], bench.home) == 0
@@ -152,10 +265,7 @@ def test_ctrl_c_ends_the_run_with_130_and_deletes_the_provider_file(bench: Bench
     arguments = [sys.executable, "-c", RUNNER, "--home", str(bench.home), "run", "--account", "copilot-dev", "--"]
     runner = subprocess.Popen(arguments, stdout=subprocess.DEVNULL, start_new_session=True)
     # The fake tool publishes grandchild.pid once it runs; that is the readiness marker, no sleeping.
-    deadline = time.monotonic() + 30
-    while not (bench.logs / "grandchild.pid").is_file() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert (bench.logs / "grandchild.pid").is_file()
+    eventually((bench.logs / "grandchild.pid").is_file, "fake Foundry tool to publish its grandchild PID")
     assert len(bench.temp_files()) == 1
     os.killpg(runner.pid, signal.SIGINT)
     assert runner.wait(timeout=30) == 130
@@ -168,10 +278,7 @@ def test_a_signal_sent_to_the_legion_process_reaches_the_tool(bench: Bench, monk
     monkeypatch.setenv("LEGION_FAKE_SLEEP", "30")
     arguments = [sys.executable, "-c", RUNNER, "--home", str(bench.home), "run", "--account", "copilot-dev", "--"]
     runner = subprocess.Popen(arguments, stdout=subprocess.DEVNULL, start_new_session=True)
-    deadline = time.monotonic() + 30
-    while not (bench.logs / "grandchild.pid").is_file() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert (bench.logs / "grandchild.pid").is_file()
+    eventually((bench.logs / "grandchild.pid").is_file, "fake Foundry tool to publish its grandchild PID")
     try:
         os.kill(runner.pid, number)
         assert runner.wait(timeout=30) == 128 + number

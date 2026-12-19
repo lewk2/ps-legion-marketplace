@@ -15,13 +15,17 @@ def status_home(tmp_path: Path) -> tuple[Path, Path]:
         json.dumps(
             {
                 "schemaVersion": 1,
-                "agents": [{"id": "claude-a", "tool": "claude", "configDir": "~/.claude"}, {"id": "codex-a", "tool": "codex", "configDir": "~/.codex"}],
+                "agents": [
+                    {"id": "claude-a", "tool": "claude", "configDir": "~/.claude"},
+                    {"id": "codex-a", "tool": "codex", "configDir": "~/.codex"},
+                    {"id": "copilot-box", "tool": "copilot", "worker": "container", "configDir": "~/.legion/agents/copilot-box"},
+                ],
                 "channels": [{"id": "main", "kind": "telegram", "target": "123", "guardian": "keeper"}],
             }
         ),
         encoding="utf-8",
     )
-    paths = [".legion/configuration/project.json", ".legion/configuration/workflow.md", ".legion/scripts/index.md", ".legion/state/handoff.md"]
+    paths = [".legion/configuration/project.json", ".legion/configuration/workflow.md", ".legion/scripts/index.md", ".legion/state/handoff/keeper.md"]
     for name in paths:
         path = repo / name
         path.parent.mkdir(parents=True, exist_ok=True)

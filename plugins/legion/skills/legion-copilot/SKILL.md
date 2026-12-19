@@ -1,35 +1,23 @@
 ---
 name: legion-copilot
-description: Use when the overseer dispatches Copilot CLI work or the owner asks about Copilot accounts, resuming work, limits, or Foundry provider configuration.
+description: Use when Copilot CLI is the member's assigned tool, the overseer dispatches Copilot CLI work, or the owner asks about Copilot accounts, resuming work, limits, or Foundry configuration.
 ---
 
 # Copilot CLI tool
 
-Follow [owner notes](../legion-personalisation/references/fields.md) before choosing accounts, models or channels.
-
 ## Identity and hard rules
 
-Use this tool skill for Copilot CLI operations only. Load `legion-personalisation` and its notes first. Pass a model only as the overseer's [model tiers](../legion-overseer/references/task-loop.md#model-tiers) allow. Respect any paid-account approval in notes. The overseer owns account and task selection and the handoff. Speak to the owner in plain words; show commands only when asked or when they must run them themselves.
+If the hook declares member mode, `LEGION_ROLE=member` is set, or `LEGION_TASK` is set, use only the [member contract](../legion-member/SKILL.md) and the staged brief. Stop on an incomplete contract. Report an unsupported placement or version to the overseer. End this skill's flow here.
 
-- Legion applies the member settings when it dispatches work. Keep interactive sessions separate. See [run.md](references/run.md) for waiting and collecting results.
-- Copilot members use local accounts and the owner's host rights. Follow the [member safeguards](../legion-member/SKILL.md#host-safety).
-- A dispatched review relies on the read-only brief plus the before and after snapshot checks (the recorded `checkout:` result and the overseer's live checks); per-reviewer write denials come later with Sentinel mode. Never let a review modify the frozen checkout.
-- Resume only on the same account and folder. Never read credentials.
-- Use the [dispatch checklist](../legion-overseer/references/task-loop.md#dispatch-checklist) for limits and routing.
-- Run long work in the background, wait for completion, and capture the report and exit status; do not poll logs.
+## Owner operations
 
-## Operations
+Start with [legion-personalisation](../legion-personalisation/SKILL.md) for owner notes, wording, credential protection, account changes and install permission.
 
-1. **Run or resume:** follow [run.md](references/run.md) to dispatch the task; a review is dispatched with the read-only brief.
-2. **Limits:** check the selected account's quota. Use [limits.md](references/limits.md) to read the Copilot categories.
-3. **Accounts:** use [accounts.md](references/accounts.md) for this tool's login and Foundry setup; [create.md](../legion-personalisation/references/create.md) covers add, register, rename and remove. Setup installs legion before the owner logs in.
-4. **Missing CLI:** setup installs it with the owner's yes; use [install.md](references/install.md) only for a CLI-only install the owner asks for.
+- **Dispatch or resume.** Use [legion-overseer](../legion-overseer/SKILL.md) for routing, model consent, account choice and handoff. Use [the Copilot run guide](references/run.md) for the version floor, launch requirements and session evidence.
+- **Wait for a member, or reopen or name an overseer session.** Read [the run guide](references/run.md).
+- **Check limits.** Read [Copilot quota categories](references/limits.md).
+- **Set up or open an account.** Read [login and Foundry setup](references/accounts.md). Use [install.md](references/install.md) for Legion plugin setup, the wiki fallback or a requested CLI-only install. Use legion-personalisation for the interactive launcher.
 
 ## Stop and verification
 
-Stop when the account or report path is missing, a resume would switch accounts, a paid account lacks owner approval. After a run, inspect exit status and captured report; after account changes, validate personalisation.
-
-## Launcher and plugins
-
-Use the [launcher guide](../legion-personalisation/references/launcher.md) to open an overseer session with the chosen account, channels and repository.
-Use [install.md](references/install.md) to install the CLI and legion in the selected account.
+Stop and report a missing account, task prompt or report path, an unsupported launch, or a resume that changes the account or checkout. Stop paid use without owner approval. Check exit status and report evidence after dispatch, validate personalisation after account changes, and verify the Guardian receipt for an interactive launch.

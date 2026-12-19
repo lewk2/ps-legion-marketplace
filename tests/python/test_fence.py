@@ -21,9 +21,20 @@ from conftest import (
 if sys.platform == "win32":
     import winreg
 
+SYSTEM_TEMP_ENV = {name: os.environ.get(name) for name in ("TMPDIR", "TEMP", "TMP")}
+SYSTEM_TEMP = tempfile.gettempdir()
 
-def test_missing_powershell_path_fails_with_setup_hint(monkeypatch: pytest.MonkeyPatch) -> None:
+
+def test_missing_powershell_path_skips_locally(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("LEGION_TEST_PWSH", raising=False)
+    monkeypatch.delenv("CI", raising=False)
+    with pytest.raises(pytest.skip.Exception, match="PowerShell 7 not installed; CI covers it"):
+        unwrap(pwsh_path)()
+
+
+def test_missing_powershell_path_fails_in_ci(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("LEGION_TEST_PWSH", raising=False)
+    monkeypatch.setenv("CI", "true")
     with pytest.raises(pytest.fail.Exception, match="set LEGION_TEST_PWSH to the absolute path of pwsh"):
         unwrap(pwsh_path)()
 
@@ -31,17 +42,18 @@ def test_missing_powershell_path_fails_with_setup_hint(monkeypatch: pytest.Monke
 def test_fence_points_the_environment_at_the_linked_home(fence: Fence) -> None:
     assert Path(os.environ["HOME"]) == fence.home
     assert Path(os.environ["USERPROFILE"]) == fence.home
-    assert Path(tempfile.gettempdir()) == fence.temp
+    assert {name: os.environ.get(name) for name in SYSTEM_TEMP_ENV} == SYSTEM_TEMP_ENV
+    assert tempfile.gettempdir() == SYSTEM_TEMP
     assert fence.link.is_dir()
     assert fence.config_environments
     for name in fence.config_environments:
         assert Path(os.environ[name]) == fence.home / name
     assert "LEGION_ROLE" not in os.environ
     assert "LEGION_TASK" not in os.environ
-    # A Codex session names its thread here; lease tests assume no thread.
+    # A Codex session names its thread here; tests assume no thread.
     assert "CODEX_THREAD_ID" not in os.environ
     # A child interpreter writes its bytecode cache and reads startup and user files only inside the fence.
-    assert Path(os.environ["PYTHONPYCACHEPREFIX"]) == fence.temp / "pycache"
+    assert Path(os.environ["PYTHONPYCACHEPREFIX"]) == fence.home / "pycache"
     assert "PYTHONSTARTUP" not in os.environ
     assert "PYTHONUSERBASE" not in os.environ
     assert {name for name in os.environ if name.startswith("GIT_")} == {"GIT_CONFIG_NOSYSTEM", "GIT_CONFIG_GLOBAL"}

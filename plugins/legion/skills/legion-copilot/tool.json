@@ -1,10 +1,25 @@
 {
   "schemaVersion": 1,
   "id": "copilot", "command": "copilot", "configEnv": "COPILOT_HOME",
-  "foundry": {"deploymentPrefix": "claude", "aliases": []},
+  "signinArgs": ["login", "--device-code"], "loginFiles": {"link": "config.json"},
+  "foundry": {"deploymentPrefix": "claude", "aliases": [], "preferredToken": "sol"},
+  "roles": ["overseer", "member"],
   "overseerArgs": ["-i"],
+  "overseerNameArgs": {"arguments": ["--name={name}"]},
+  "memberResume": {"directory": "session-state", "argumentPrefix": "--resume="},
+  "minimumMemberVersion": "1.0.125",
+  "versionBanner": "GitHub Copilot CLI {version}\\.(?:\\r?\\nRun 'copilot update' to check for updates\\.)?(?:\\r?\\n)?",
+  "versionCheckArgs": ["--no-auto-update"],
+  "identityEnvironment": {
+    "requiresTerminal": true,
+    "prefixes": ["COPILOT_", "GH_", "GITHUB_"],
+    "configVariable": "GH_CONFIG_DIR",
+    "directory": "gh-none",
+    "probeDefaults": {"GH_PROMPT_DISABLED": "1"}
+  },
   "plugin": {
     "defaultConfigDir": "~/.copilot",
+    "rootEnv": "COPILOT_PLUGIN_ROOT",
     "installedRoot": "installed-plugins/ps-legion-marketplace/legion",
     "marketplaceAddRef": ["plugin", "marketplace", "add", "{source}#{ref}"],
     "marketplaceAdd": ["plugin", "marketplace", "add", "{source}"],
@@ -15,17 +30,18 @@
     "update": ["plugin", "update", "legion@ps-legion-marketplace"],
     "marketplaceList": ["plugin", "marketplace", "list", "--json"],
     "marketplaceListing": {"format": "json", "nameField": "name"},
-    "list": ["plugin", "list"],
-    "listing": {"format": "lines", "rejectPattern": "not installed|disabled"}
+    "list": ["plugin", "list", "--json"],
+    "listing": {"format": "json", "idField": "name", "marketplaceField": "marketplace", "enabledField": "enabled"}
   },
-  "hooks": {"hint": ""},
+  "hooks": {"hint": "", "rulesFile": "AGENTS.md", "importPrefix": "@", "turnEnd": ["stopReason", "end_turn"]},
   "install": {
+    "container": true,
     "check": ["copilot", "--version"], "hint": "npm install -g @github/copilot",
     "windows": {
       "wingetId": "GitHub.Copilot", "portableCommand": "copilot.exe",
       "npmWhenAvailable": {"check": "node", "command": ["npm", "install", "-g", "@github/copilot"]},
       "download": {
-        "msi": {"kind": "msi", "resolver": "release-assets", "metadataUrl": "https://api.github.com/repos/github/copilot-cli/releases/latest", "assetPattern": "^copilot-x64\\.msi$", "verification": "asset-digest", "arguments": ["/qn", "/norestart"]},
+        "msi": {"kind": "msi", "resolver": "release-assets", "metadataUrl": "https://api.github.com/repos/github/copilot-cli/releases/latest", "assetPattern": "^copilot-x64\\.msi$", "verification": "asset-digest", "arguments": ["/qn", "/norestart", "ALLUSERS=\"\""]},
         "zip": {"kind": "zip", "resolver": "release-assets", "metadataUrl": "https://api.github.com/repos/github/copilot-cli/releases/latest", "assetPattern": "^copilot-win32-x64\\.zip$", "verification": "asset-digest", "arguments": [], "pathFolder": ""}
       }
     },

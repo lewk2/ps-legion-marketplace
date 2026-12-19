@@ -10,6 +10,9 @@ from typing import Any
 from unittest.mock import Mock, call
 
 import pytest
+from waiting import eventually
+
+from legion.core._process import process_started_at
 
 
 RUNNER = Path(__file__).resolve().parents[1] / "integration" / "run.py"
@@ -20,20 +23,67 @@ runner = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(runner)
 
 
-def test_listing_parses_json_and_text_with_disabled_entries() -> None:
-    json_entry = {"plugin": {"listing": {"format": "json", "idField": "id", "enabledField": "enabled"}}}
-    text_entry = {"plugin": {"listing": {"format": "lines", "rejectPattern": "disabled"}}}
-    assert runner.listed(json_entry, '[{"id":"legion@ps-legion-marketplace","enabled":false}]', include_disabled=True)
-    assert not runner.listed(json_entry, '[{"id":"legion@ps-legion-marketplace","enabled":false}]')
-    assert runner.listed(text_entry, "legion@ps-legion-marketplace 0.16.0")
-    assert not runner.listed(text_entry, "legion@ps-legion-marketplace disabled")
+def test_listing_parses_json_with_disabled_entries() -> None:
+    entry = {"plugin": {"listing": {"format": "json", "idField": "id", "enabledField": "enabled"}}}
+    output = '[{"id":"legion@ps-legion-marketplace","enabled":false}]'
+    assert runner.listed(entry, output, include_disabled=True)
+    assert not runner.listed(entry, output)
+    assert runner.listed(entry, '[{"id":"legion@ps-legion-marketplace","enabled":false},{"id":"legion@ps-legion-marketplace","enabled":true}]')
 
 
-def test_listing_compares_the_whole_plugin_id_on_text_rows() -> None:
-    entry = {"plugin": {"listing": {"format": "lines", "rejectPattern": "disabled"}}}
-    assert not runner.listed(entry, "extra-legion@ps-legion-marketplace 1.0.0")
-    assert not runner.listed(entry, "  • other@marketplace (v1.0.0)\n      from /x/legion@ps-legion-marketplace")
-    assert runner.listed(entry, "  • legion@ps-legion-marketplace (v1.0.0) (enabled)\n      from /x/checkout")
+def test_listing_compares_the_whole_plugin_id() -> None:
+    entry = {"plugin": {"listing": {"format": "json", "idField": "id", "enabledField": "enabled"}}}
+    assert not runner.listed(entry, '[{"id":"extra-legion@ps-legion-marketplace","enabled":true}]')
+    assert not runner.listed(entry, '[{"id":"legion@ps-legion-marketplace-extra","enabled":true}]')
+    assert runner.listed(entry, '[{"id":"legion@ps-legion-marketplace","enabled":true}]')
+
+
+def test_listing_ignores_rows_without_a_boolean_enabled_value() -> None:
+    entry = {"plugin": {"listing": {"format": "json", "idField": "id", "enabledField": "enabled"}}}
+    output = json.dumps([{"id": "legion@ps-legion-marketplace", **fields} for fields in ({}, {"enabled": None}, {"enabled": "true"}, {"enabled": 1})])
+    assert not runner.listed(entry, output, include_disabled=True)
+    assert not runner.listed(entry, output)
+
+
+def test_listing_uses_the_requested_codex_marketplace(tmp_path: Path) -> None:
+    instance = make_runner(tmp_path)
+    folder = instance.folder("codex")
+    instance.cli = Mock(return_value='{"installed":[{"pluginId":"wiki@llm-wiki","enabled":true}],"available":[]}')
+
+    assert instance.listing("codex", folder, wanted="wiki@llm-wiki")
+    instance.cli.assert_called_once_with("codex", ["plugin", "list", "--json", "--marketplace", "llm-wiki"], folder)
+
+
+def test_copilot_listing_matches_name_and_marketplace(tmp_path: Path) -> None:
+    entry = make_runner(tmp_path).catalog["copilot"]
+    output = '[{"name":"wiki","marketplace":"other","enabled":true},{"name":"wiki","marketplace":"llm-wiki","enabled":false}]'
+
+    assert not runner.listed(entry, output, wanted="wiki@llm-wiki")
+    assert runner.listed(entry, output, include_disabled=True, wanted="wiki@llm-wiki")
+    assert runner.listed(entry, output, wanted="wiki@other")
+
+
+@pytest.mark.parametrize("listing", ["", '[{"name":"browser-use","marketplace":"","enabled":false}]'])
+def test_install_first_reports_copilot_probe_and_failing_listing(tmp_path: Path, listing: str) -> None:
+    instance = make_runner(tmp_path)
+    instance.not_tested = {"claude": "unused in this test", "codex": "unused in this test"}
+    instance.versions["copilot"] = ("1.0.129", "copilot")
+    skip = "skip: copilot (timed out verifying the Copilot CLI version on PATH)"
+    instance.install_legion = Mock(return_value=f"{skip}\nLegion installed.")
+    instance.check_tool = Mock()
+    instance.listing_output = Mock(return_value=listing)
+
+    with pytest.raises(AssertionError) as error:
+        instance.install_first()
+
+    headline = str(error.value).splitlines()[0]
+    assert "CLI 1.0.129" in headline
+    assert skip in headline
+    assert "plugin list exited 0" in headline
+    assert ("empty output" in headline) is (not listing)
+    if listing:
+        assert listing in str(error.value)
+    instance.listing_output.assert_called_once_with("copilot", instance.folder("copilot"))
 
 
 @pytest.mark.integration
@@ -242,6 +292,7 @@ def test_steps_keep_first_repeat_order(tmp_path: Path) -> None:
         "repo-shared",
         "channel",
         "foundry-launch",
+        "copilot-image",
         "no-pwsh",
         "uninstall",
         "reinstall",
@@ -268,7 +319,9 @@ def test_knowledge_setup_restores_checkout_after_uninstall(tmp_path: Path, step:
             installed.update(accounts)
         if args == ("setup", choice, "--yes"):
             assert installed == set(accounts), "setup would install missing Legion copies from GitHub"
-        return json.dumps({"knowledge": {"state": "declined"}}) if args[0] == "status" else ""
+        if args[0] == "status":
+            return json.dumps({"ok": True, "data": {"knowledge": {"state": "declined"}}, "warnings": [], "error": None})
+        return ""
 
     instance.legion = legion
     instance.listing = lambda tool, folder: (tool, folder) in installed
@@ -363,12 +416,15 @@ def test_published_source_repeat_keeps_the_selected_source_and_ref(tmp_path: Pat
     assert instance.check_tool.call_args_list == [call(expected), call(expected)]
 
 
-def test_update_uv_tool_repeats_on_the_upgraded_fixture_then_purges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("copilot_updates", [True, False])
+def test_update_uv_tool_repeats_on_the_upgraded_fixture_then_purges(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, copilot_updates: bool) -> None:
     instance = make_runner(tmp_path)
+    instance.versions["copilot"] = ("1.0.129", "copilot")
     root = instance.work / "p3"
     release = root / "release"
     plugin = release / "plugins/legion"
     current, candidate = "1.2.3", "1.2.4"
+    skip = "skip: copilot (timed out verifying the Copilot CLI version on PATH)"
     initial_pin, candidate_pin = "8.2.1", "8.2.0"
     status = {"settings": {"path": str(root / "home/.legion/configuration/personalisation.json")}}
     clone = ["git", "clone", "--quiet", "--no-local", "--depth", "1", "--config", "core.longpaths=true", str(instance.checkout), str(release)]
@@ -399,10 +455,13 @@ def test_update_uv_tool_repeats_on_the_upgraded_fixture_then_purges(tmp_path: Pa
         child.installed_click = Mock(side_effect=[initial_pin, candidate_pin])
         child.install_legion = Mock()
         child.cli = Mock()
-        child.version = Mock(side_effect=[current] * len(runner.TOOLS) + [candidate] * len(runner.TOOLS))
+        child.version = Mock(side_effect=[current] * len(runner.TOOLS) + [candidate, candidate, candidate if copilot_updates else current])
         child.stage_candidate = Mock(return_value=candidate)
         update_result = "Legion command replacement scheduled. Check the log before restarting." if runner.WINDOWS else "Legion updated."
-        child.legion = Mock(side_effect=[update_result, json.dumps(status), runner.UPDATE_NO_CHANGES, "removed"])
+        if not copilot_updates:
+            update_result = f"{skip}\n{update_result}"
+        answer = {"ok": True, "data": status, "warnings": [], "error": None}
+        child.legion = Mock(side_effect=[update_result, json.dumps(answer), runner.UPDATE_NO_CHANGES, "removed"])
         child.uv_tool_snapshot = Mock(return_value={"state": "candidate"})
         child.check_tool = Mock()
         child.wait_tool_version = Mock()
@@ -427,6 +486,13 @@ def test_update_uv_tool_repeats_on_the_upgraded_fixture_then_purges(tmp_path: Pa
 
     wait = Mock(side_effect=run_wait)
     monkeypatch.setattr(subprocess, "run", wait)
+    if not copilot_updates:
+        with pytest.raises(AssertionError) as error:
+            instance.update_uv_tool(False)
+        assert f"copilot did not update to {candidate}, found {current} (CLI 1.0.129)" in str(error.value)
+        assert skip in str(error.value).splitlines()[0]
+        children[0].wait_tool_version.assert_not_called()
+        return
     instance.update_uv_tool(False)
     children[0].check_tool_removed.assert_not_called()
     instance.update_uv_tool(True)
@@ -476,7 +542,7 @@ def test_no_ci_writes_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -
     assert not (tmp_path / "out").exists()
 
 
-@pytest.mark.parametrize(("tool", "runtime"), [("codex", "tmp/arg0-linux/codex-arg0-test/file"), ("copilot", "logs/process-123-456.log")])
+@pytest.mark.parametrize(("tool", "runtime"), [("codex", "tmp/arg0-linux/codex-arg0-test/file"), ("copilot", "logs/process-123-456.log"), ("copilot", "logs/.process-123-456.log.lock")])
 def test_snapshot_excludes_cli_runtime_files(tmp_path: Path, tool: str, runtime: str) -> None:
     instance = make_runner(tmp_path)
     path = instance.folder(tool) / runtime
@@ -485,6 +551,33 @@ def test_snapshot_excludes_cli_runtime_files(tmp_path: Path, tool: str, runtime:
     first = instance.home_snapshot()
     path.write_text("two", encoding="utf-8")
     assert instance.home_snapshot() == first
+
+
+@pytest.mark.parametrize("settings_changed", [False, True], ids=["log-locks-only", "settings-changed"])
+def test_install_repeat_with_copilot_log_locks(tmp_path: Path, settings_changed: bool) -> None:
+    instance = make_runner(tmp_path)
+    copilot = instance.folder("copilot")
+    logs = copilot / "logs"
+    logs.mkdir(parents=True)
+    settings = copilot / "settings.json"
+    settings.write_text("{}", encoding="utf-8")
+    instance.state["snapshot"] = instance.home_snapshot()
+
+    def install(*_args: str) -> str:
+        (logs / ".process-123-456.log.lock").touch()
+        (logs / ".process-124-457.log.lock").touch()
+        if settings_changed:
+            settings.write_text('{"extraKnownMarketplaces": {}}', encoding="utf-8")
+        return runner.INSTALLATION_NO_CHANGES
+
+    instance.legion = Mock(side_effect=install)
+    if settings_changed:
+        with pytest.raises(AssertionError) as error:
+            instance.install_repeat()
+        assert str(error.value).splitlines()[1:] == ["changed: .copilot/settings.json"]
+    else:
+        assert instance.install_repeat() == runner.INSTALLATION_NO_CHANGES
+    instance.legion.assert_called_once_with("install", "--source", str(instance.checkout), "--ref", "release", "--yes")
 
 
 @pytest.mark.parametrize(("tool", "runtime"), [("codex", "tmp/arg0-linux/codex-arg0-test/apply_patch"), ("copilot", "logs/process-123-456.log")])
@@ -595,8 +688,12 @@ def test_local_refusal_only_skips_its_cli(tmp_path: Path, text: str) -> None:
     def install(_source: str) -> str:
         raise RuntimeError("Results:\ncodex  /cfg  failed: " + text.replace("\n", " "))
 
+    def cli(tool: str, _args: list[str], folder: Path) -> str:
+        plugin = {"id": "legion@ps-legion-marketplace", "name": "legion", "marketplace": "ps-legion-marketplace", "enabled": True}
+        return json.dumps([plugin] if folder == instance.folder(tool) else [])
+
     instance.install_legion = install
-    instance.listing = lambda _tool, folder, *_args, **_kwargs: not str(folder).startswith(str(instance.work / "control-"))
+    instance.cli = cli
     expected = json.loads((instance.checkout / "plugins/legion/plugin.json").read_text(encoding="utf-8"))["version"]
     instance.version = Mock(return_value=expected)
     instance.check_tool = Mock()
@@ -700,7 +797,7 @@ def test_private_repeat_needs_exact_skip(tmp_path: Path) -> None:
     instance = make_runner(tmp_path)
     repo = instance.work / "repo-a"
     repo.mkdir()
-    for name in ("configuration/project.json", "configuration/workflow.md", "scripts/index.md", "scripts/check-task.ps1", "state/handoff.md"):
+    for name in ("configuration/project.json", "configuration/workflow.md", "scripts/index.md", "scripts/check-task.ps1", "state/handoff/.gitkeep"):
         path = repo / ".legion" / name
         path.parent.mkdir(parents=True, exist_ok=True)
         path.touch()
@@ -789,6 +886,16 @@ def test_codex_inventory_requires_connected_legion_with_status() -> None:
     assert runner.codex_legion_server([{**listed, "runtimeStatus": "failed"}]) is None
 
 
+def test_codex_member_listing_must_show_legion_absent_or_disabled() -> None:
+    legion = {"name": "legion", "runtimeStatus": "connected", "tools": {"limits": {}}}
+    assert runner.codex_member_legion_problem([]) is None
+    assert runner.codex_member_legion_problem([{"name": "other", "runtimeStatus": "connected"}]) is None
+    assert runner.codex_member_legion_problem([{**legion, "runtimeStatus": "disabled"}]) is None
+    assert "started the legion MCP server" in str(runner.codex_member_legion_problem([legion]))
+    assert "still starting" in str(runner.codex_member_legion_problem([{**legion, "runtimeStatus": "starting"}]))
+    assert "failed (failed)" in str(runner.codex_member_legion_problem([{**legion, "runtimeStatus": "failed"}]))
+
+
 FAKE_APP_SERVER = """
 import json, sys
 lists = 0
@@ -806,6 +913,19 @@ for line in sys.stdin:
         result = {"data": listed if lists >= LISTS_BEFORE_LEGION else []}
     else:
         result = {}
+    print(json.dumps({"id": message["id"], "result": result}), flush=True)
+"""
+
+
+FAKE_MEMBER_SERVER = """
+import json, sys
+for line in sys.stdin:
+    message = json.loads(line)
+    if "id" not in message:
+        continue
+    result = {"thread": {"id": "t1"}} if message["method"] == "thread/start" else {}
+    if message["method"] == "mcpServerStatus/list":
+        result = {"data": [{"name": "legion", "runtimeStatus": STATUS}]}
     print(json.dumps({"id": message["id"], "result": result}), flush=True)
 """
 
@@ -832,17 +952,6 @@ def test_codex_probe_fails_on_unreadable_output(tmp_path: Path) -> None:
         probe(tmp_path, "print('not json', flush=True); import time; time.sleep(60)", 30)
 
 
-def pid_exists(pid: int) -> bool:
-    if os.name == "nt":
-        listing = subprocess.run([shutil.which("tasklist") or "tasklist", "/FI", f"PID eq {pid}"], capture_output=True, text=True, check=False).stdout
-        return str(pid) in listing
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
-        return False
-    return True
-
-
 @pytest.mark.integration
 def test_codex_probe_stops_at_one_deadline_and_ends_the_process_tree(tmp_path: Path) -> None:
     # The fake ignores closed stdin and keeps a child alive, like an npm shim around a native server.
@@ -860,11 +969,7 @@ time.sleep(120)
         probe(tmp_path, script, 2)
     assert time.monotonic() - start < 40
     child_pid = int(pid_file.read_text(encoding="utf-8"))
-    for _ in range(50):
-        if not pid_exists(child_pid):
-            break
-        time.sleep(0.1)
-    assert not pid_exists(child_pid)
+    eventually(lambda: process_started_at(child_pid) is None, f"probe child {child_pid} to exit", timeout=5)
 
 
 @pytest.mark.integration
@@ -872,11 +977,15 @@ def test_codex_probe_retries_until_legion_appears(tmp_path: Path) -> None:
     assert runner.codex_legion_server(probe(tmp_path, "LISTS_BEFORE_LEGION = 3" + FAKE_APP_SERVER, 30)) is not None
 
 
-@pytest.mark.parametrize("bullet", ["•", "ΓÇó", "?", "*", ""])
-def test_listing_ignores_whatever_bullet_the_cli_prints(bullet: str) -> None:
-    entry = {"plugin": {"listing": {"format": "lines", "rejectPattern": "disabled"}}}
-    prefix = f"  {bullet} " if bullet else "  "
-    assert runner.listed(entry, f"{prefix}legion@ps-legion-marketplace (v1.0.0) (enabled)\n      from /x/checkout")
-    assert not runner.listed(entry, f"{prefix}other@marketplace (v1.0.0)\n      from /x/legion@ps-legion-marketplace")
-    assert not runner.listed(entry, f"{prefix}extra-legion@ps-legion-marketplace (v1.0.0)")
-    assert not runner.listed(entry, f"{prefix}legion@ps-legion-marketplace-extra (v1.0.0)")
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("status", "problem"),
+    [("disabled", None), ("connected", "started the legion MCP server"), ("failed", "failed (failed)"), ("starting", "still starting")],
+)
+def test_codex_member_probe_judges_the_listed_legion_server(tmp_path: Path, status: str, problem: str | None) -> None:
+    start = time.monotonic()
+    servers = probe(tmp_path, f"STATUS = {status!r}" + FAKE_MEMBER_SERVER, 3)
+    reason = runner.codex_member_legion_problem(servers)
+    assert (reason is None) if problem is None else (problem in str(reason))
+    # A listed server that has settled ends the probe at once; only a starting one waits out the limit.
+    assert (time.monotonic() - start < 3) == (status != "starting")

@@ -1,4 +1,4 @@
-# Local, stateful stand-ins for the three plugin CLIs.
+# Local stand-ins for the plugin CLIs and the sample client's listing format.
 
 import json
 import os
@@ -7,10 +7,13 @@ import shutil
 import subprocess
 import sys
 from pathlib import Path
+from typing import Any
 
 import psutil
+from fake_log import append_json_line
 
 CONFIG = {"claude": "CLAUDE_CONFIG_DIR", "codex": "CODEX_HOME", "copilot": "COPILOT_HOME"}
+BANNERS = {"claude": "2.1.0 (Claude Code)", "codex": "codex-cli 0.172.0", "copilot": "GitHub Copilot CLI 1.0.125."}
 MARKETPLACE = "ps-legion-marketplace"
 PLUGIN = f"legion@{MARKETPLACE}"
 
@@ -27,8 +30,7 @@ def write_shim(bin_dir: Path, name: str, script: Path) -> None:
 
 
 def log_call(path: Path, args: list[str]) -> None:
-    with path.open("a", encoding="utf-8") as stream:
-        print(json.dumps(args), file=stream)
+    append_json_line(path, args)
 
 
 def stall(path: Path) -> None:
@@ -50,9 +52,18 @@ def plugin_root(tool: str, folder: Path, plugin: str = PLUGIN) -> Path:
     return folder / "plugins/cache" / market / name
 
 
-def list_plugins(tool: str, folder: Path, installed: list[str], disabled: list[str]) -> None:
+def list_plugins(tool: str, folder: Path, installed: list[str], disabled: list[str], operands: list[str]) -> None:
+    if tool == "codex":
+        json_option, marketplace_option, marketplace = operands
+        assert [json_option, marketplace_option] == ["--json", "--marketplace"], operands
+    else:
+        assert operands == ["--json"], operands
+        marketplace = None
     rows = []
     for plugin in installed:
+        name, market = plugin.split("@")
+        if marketplace is not None and market != marketplace:
+            continue
         root = plugin_root(tool, folder, plugin)
         try:
             version = json.loads((root / "plugin.json").read_text(encoding="utf-8"))["version"]
@@ -63,14 +74,33 @@ def list_plugins(tool: str, folder: Path, installed: list[str], disabled: list[s
         if tool == "claude":
             rows.append({"id": plugin, "version": version, "installPath": str(root), "enabled": enabled})
         elif tool == "codex":
-            print(f"{plugin} {version} {root}" + (" (disabled)" if not enabled else ""))
+            rows.append({"pluginId": plugin, "version": version, "installed": True, "enabled": enabled})
         else:
-            print(f"  * {plugin} (v{version}) ({'enabled' if enabled else 'disabled'})")
-    if tool == "claude":
-        print(json.dumps(rows))
+            rows.append({"name": name, "marketplace": market, "version": version, "enabled": enabled})
+    print(json.dumps({"installed": rows, "available": []} if tool == "codex" else rows))
+
+
+def read_listing(formats: Path, args: list[str]) -> Any:
+    return json.loads(formats.read_bytes())["listings"][" ".join(args)]
+
+
+def sample_listing(args: list[str]) -> int:
+    formats = Path(__file__).resolve().parents[2] / "fixtures/tools/legion-fixture/formats.json"
+    listing = read_listing(formats, args)
+    if args[0] == "source":
+        listing["workspace"]["marketplaces"][0]["source"] = os.environ["FAKE_CLI_MARKETPLACE_CHECKOUT"]
+    print(json.dumps(listing))
+    return 0
 
 
 def main(tool: str, args: list[str]) -> int:
+    if args == (["--no-auto-update", "--version"] if tool == "copilot" else ["--version"]):
+        print(BANNERS[tool])
+        return 0
+    return plugin_command(tool, args)
+
+
+def plugin_command(tool: str, args: list[str]) -> int:
     folder = Path(os.environ[CONFIG[tool]])
     folder.mkdir(parents=True, exist_ok=True)
     log_call(folder / "fake-cli.log", args)
@@ -92,12 +122,12 @@ def main(tool: str, args: list[str]) -> int:
     markets: dict[str, str | dict[str, object]] = state["marketplaces"]
     installed: list[str] = state["plugins"]
     if verb == "list":
-        assert operands == (["--json"] if marketplace or tool == "claude" else []), args
         if marketplace:
+            assert operands == ["--json"], args
             rows = [{"name": name, **(root if isinstance(root, dict) else {"root": root})} for name, root in markets.items()]
             print(json.dumps({"marketplaces": rows} if tool == "codex" else rows))
         else:
-            list_plugins(tool, folder, installed, state.get("disabled", []))
+            list_plugins(tool, folder, installed, state.get("disabled", []), operands)
         return 0
 
     if marketplace and verb == "add":
@@ -135,12 +165,12 @@ def marketplace_registration(tool: str, operands: list[str]) -> tuple[str, str |
         flag, ref = flags
         assert flag == "--ref", operands
         location += f"#{ref}"
-    remote = os.environ.get("FAKE_CLI_MARKETPLACE_LOCATION", "BlackGad/ps-legion-marketplace#stable")
-    checkout = os.environ.get("FAKE_CLI_MARKETPLACE_CHECKOUT") if location == remote else None
+    repo = os.environ.get("FAKE_CLI_MARKETPLACE_REPO", "BlackGad/ps-legion-marketplace")
+    checkout = os.environ.get("FAKE_CLI_MARKETPLACE_CHECKOUT") if location in (f"{repo}#stable", f"{repo}#main", repo) else None
     source = Path(checkout or location).resolve()
     manifest = json.loads((source / ".claude-plugin/marketplace.json").read_text(encoding="utf-8"))
     if checkout:
-        repo, _, ref = remote.partition("#")
+        repo, _, ref = location.partition("#")
         return manifest["name"], {"root": str(source), "source": {"repo": repo, "ref": ref}}
     return manifest["name"], str(source)
 
@@ -165,4 +195,11 @@ def fail_command(tool: str, qualified: str) -> int:
 
 
 if __name__ == "__main__":
-    raise SystemExit(main(sys.argv[1], sys.argv[2:]))
+    tool, *args = sys.argv[1:]
+    if tool == "sample-cli":
+        raise SystemExit(sample_listing(args))
+    formats = os.environ.get("FAKE_CLI_LISTING_FORMATS")
+    if tool not in CONFIG and formats:
+        print(json.dumps(read_listing(Path(formats), args)))
+        raise SystemExit(0)
+    raise SystemExit(main(tool, args))

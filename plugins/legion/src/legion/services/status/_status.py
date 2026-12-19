@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 def repository_line(repository: RepositoryStatus) -> str:
     if repository.mode == "none":
         return "repo none"
-    return f"repo {repository.mode}   lease: {repository.lease}   handoff: {'yes' if repository.handoff else 'no'}"
+    return f"repo {repository.mode}   newest tag: {repository.newest_tag or 'none'}   handoff: {'yes' if repository.handoff else 'no'}"
 
 
 def strategy_line(strategy: StrategySummary) -> str:
@@ -34,7 +34,7 @@ def _account_lines(agent: AccountStatus) -> list[str]:
     if agent.placement == "ssh":
         return [f"  {agent.id}  {agent.tool}  SSH worker {agent.worker}"]
     if agent.placement == "container":
-        login = "login file present" if agent.login_file_present else "sign-in needed"
+        login = {True: "login file present", False: "sign-in needed", None: "login checked at run"}[agent.login_file_present]
         return [f"  {agent.id}  {agent.tool}  container  {login}"]
     return [f"  {agent.id}  {agent.tool}  local  {agent.config_dir}  legion {agent.legion_version or 'missing'}"]
 
@@ -45,7 +45,7 @@ def _channel_line(channel: ChannelStatus) -> str:
         teams = channel.teams
         receiver = "running" if teams.receiver_running else "stopped"
         line += f" (binding {teams.binding}, dependencies {teams.extra}, vault {teams.vault}, receiver {receiver}, socket {teams.socket})"
-    return line
+    return f"{line}  supports: {', '.join(channel.tools) or 'none'}"
 
 
 def status_lines(report: StatusReport) -> list[str]:

@@ -4,10 +4,11 @@ from pathlib import Path
 from typing import Optional
 
 import pytest
+from waiting import eventually
 
 
 # Start the timeout being tested only after the child publishes readiness. A separate watchdog
-# still raises TimeoutExpired so run_command kills the tree if startup gets stuck.
+# fails with the scaled deadline. run_command cleans up the tree when the error propagates.
 def timeout_after_ready(monkeypatch: pytest.MonkeyPatch, marker: Path) -> list[float]:
     communicate = subprocess.Popen.communicate
     ready: list[float] = []
@@ -17,11 +18,7 @@ def timeout_after_ready(monkeypatch: pytest.MonkeyPatch, marker: Path) -> list[f
         nonlocal startup_checked
         if not startup_checked:
             startup_checked = True
-            deadline = time.monotonic() + 60
-            while not marker.is_file():
-                if time.monotonic() >= deadline:
-                    raise subprocess.TimeoutExpired(process.args, 60)
-                time.sleep(0.01)
+            eventually(marker.is_file, f"child readiness marker {marker.name}")
             ready.append(time.monotonic())
         return communicate(process, input=input, timeout=timeout)
 

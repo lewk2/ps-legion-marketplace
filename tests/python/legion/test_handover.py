@@ -12,6 +12,7 @@ from app_fakes import make_link
 
 from legion.services.installation import _handover, _uv_tool
 from legion.services.status import status
+from waiting import eventually
 
 WINDOWS = sys.platform == "win32"
 
@@ -169,9 +170,7 @@ sys.stdin.read()
     environment = {**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}
     with subprocess.Popen(command, stdin=subprocess.PIPE, stderr=subprocess.PIPE, env=environment) as parent:
         try:
-            deadline = time.monotonic() + 30
-            while not ready.exists() and parent.poll() is None and time.monotonic() < deadline:
-                time.sleep(0.05)
+            eventually(lambda: ready.exists() or parent.poll() is not None, "handover parent to report readiness or exit")
             if not ready.exists():
                 _, errors = parent.communicate(timeout=30)
                 pytest.fail(f"Handover parent did not report readiness: {errors.decode(errors='replace')}")
@@ -179,14 +178,11 @@ sys.stdin.read()
             while time.monotonic() < deadline:
                 assert folder.is_dir()
                 assert not result_file.exists()
-                time.sleep(0.05)
+                time.sleep(0.05)  # wait-ok: sample for premature handover throughout the observation window
         finally:
             if parent.poll() is None:
                 parent.communicate(timeout=30)
-    deadline = time.monotonic() + 30
-    while folder.exists() and time.monotonic() < deadline:
-        time.sleep(0.05)
-    assert not folder.exists()
+    eventually(lambda: not folder.exists(), "handover to remove the folder")
     assert result_file.read_text(encoding="utf-8") == "legion[mcp] & 100% !x!"
     assert "uv output" in log.read_text(encoding="utf-8")
     assert _handover.FAILURE_PREFIX not in log.read_text(encoding="utf-8")

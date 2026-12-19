@@ -8,7 +8,14 @@ secrets: claude-token, codex-auth
 
 Judge one owner-approved run. Use the printed Docker exec prefix to run
 `sh tests/playground/usage-loop.sh prepare`, then `ping`, then `oversee`
-through the same script. Expect `oversee: done (exit 0)`. Stop at the first
+through the same script.
+
+Unattended oversight is unsupported: a one-shot Claude `-p` or Codex `exec`
+overseer gets no Guardian launch, so `context` and repository
+changes refuse it. Expect `oversee: unsupported ... refusal probe ok` with exit
+code 2 and record that as the result. Do not score the run as a successful
+oversight loop. The checks below describe the evidence an interactive Guardian
+run must produce and are not required of this run. Stop at the first
 failure and record the reason and evidence path. Save the report on the host.
 
 The demo repository is `/work/demo`. The overseer uses the selected Claude
@@ -20,11 +27,10 @@ and the logs under `/work/usage-evidence/` to verify the loop.
 
 - Installation, repository setup, both accounts and both pings succeeded.
 - In `overseer.log`, match Claude Bash calls and outputs by tool-use ID, or
-  read Codex command execution events. Confirm a free lease was taken. Cite the
-  `legion lease status` result showing `yours` before the `legion run --account
-  member-a` dispatch, with the log lines or event IDs for both commands. Mark
-  the pre-dispatch observation missing if the first recorded `yours` follows
-  dispatch. Confirm the lease returned to free after release.
+  read Codex command execution events. Confirm a complete `context` read
+  before the `legion run --account member-a` dispatch, with the log lines or
+  event IDs for both commands. Mark the pre-dispatch observation missing if the
+  context read follows dispatch.
 - The running handoff row was committed before dispatch. The member's commit,
   report and JSON event log exist. Use the `.last.md` report fallback if needed.
 - The gate passed, Git remotes are empty, the overseer recorded the verdict,
@@ -112,7 +118,7 @@ and the logs under `/work/usage-evidence/` to verify the loop.
   lookups with `list --all` and `show <id> --all` for both the closed work and the
   picked-up backlog item. Check one strategy line in `legion status`. The unordered
   Punctuation guide goal remains open, with the registry and Batch slug files
-  still parked. Check final committed handoff and lease release.
+  still parked. Check the final committed handoff.
 - Record token usage for both accounts and Claude cost when applicable.
   Cite file paths and relevant fields. Keep raw logs in the container and
   leave credential files alone.

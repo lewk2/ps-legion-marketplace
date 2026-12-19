@@ -147,6 +147,10 @@
           },
           "type": "array",
           "uniqueItems": true
+        },
+        "preferredToken": {
+          "minLength": 1,
+          "type": "string"
         }
       },
       "required": [
@@ -160,11 +164,105 @@
       "properties": {
         "hint": {
           "type": "string"
+        },
+        "rulesFile": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*\\.md$",
+          "type": "string"
+        },
+        "importPrefix": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "threadEvidence": {
+          "description": "Launch thread for resume and inbox nudges (event field, matching value, and ID field).",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 3,
+          "minItems": 3,
+          "type": "array"
+        },
+        "turnEnd": {
+          "description": "Event field and matching value.",
+          "items": {
+            "minLength": 1,
+            "type": "string"
+          },
+          "maxItems": 2,
+          "minItems": 2,
+          "type": "array"
         }
       },
       "required": [
         "hint"
       ],
+      "type": "object"
+    },
+    "IdentityEnvironment": {
+      "additionalProperties": false,
+      "properties": {
+        "localPresenceOnly": {
+          "default": false,
+          "type": "boolean"
+        },
+        "requiresTerminal": {
+          "default": false,
+          "type": "boolean"
+        },
+        "prefixes": {
+          "items": {
+            "pattern": "^[A-Z_][A-Z0-9_]*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "configVariable": {
+          "pattern": "^[A-Z_][A-Z0-9_]*$",
+          "type": "string"
+        },
+        "directory": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "type": "string"
+        },
+        "reserved": {
+          "items": {
+            "pattern": "^[A-Z_][A-Z0-9_]*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "grantPrefixes": {
+          "items": {
+            "pattern": "^[A-Z_][A-Z0-9_]*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "clearOnLaunch": {
+          "items": {
+            "pattern": "^[A-Z_][A-Z0-9_]*$",
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "probeDefaults": {
+          "patternProperties": {
+            "^[A-Z_][A-Z0-9_]*$": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        },
+        "guestDefaults": {
+          "patternProperties": {
+            "^[A-Z_][A-Z0-9_]*$": {
+              "type": "string"
+            }
+          },
+          "type": "object"
+        }
+      },
       "type": "object"
     },
     "Install": {
@@ -176,7 +274,7 @@
           },
           "items": [
             {
-              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?$",
               "type": "string"
             }
           ],
@@ -201,6 +299,22 @@
         },
         "hint": {
           "type": "string"
+        },
+        "container": {
+          "default": false,
+          "type": "boolean"
+        },
+        "sshSystems": {
+          "items": {
+            "enum": [
+              "windows",
+              "linux",
+              "macos"
+            ],
+            "type": "string"
+          },
+          "type": "array",
+          "uniqueItems": true
         }
       },
       "required": [
@@ -219,7 +333,15 @@
           "const": "json",
           "type": "string"
         },
+        "collectionField": {
+          "minLength": 1,
+          "type": "string"
+        },
         "idField": {
+          "minLength": 1,
+          "type": "string"
+        },
+        "marketplaceField": {
           "minLength": 1,
           "type": "string"
         },
@@ -232,24 +354,6 @@
         "format",
         "idField",
         "enabledField"
-      ],
-      "type": "object"
-    },
-    "LinesListing": {
-      "additionalProperties": false,
-      "properties": {
-        "format": {
-          "const": "lines",
-          "type": "string"
-        },
-        "rejectPattern": {
-          "format": "regex",
-          "type": "string"
-        }
-      },
-      "required": [
-        "format",
-        "rejectPattern"
       ],
       "type": "object"
     },
@@ -279,6 +383,24 @@
       ],
       "type": "object"
     },
+    "MemberResume": {
+      "additionalProperties": false,
+      "properties": {
+        "directory": {
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]*$",
+          "type": "string"
+        },
+        "argumentPrefix": {
+          "minLength": 1,
+          "type": "string"
+        }
+      },
+      "required": [
+        "directory",
+        "argumentPrefix"
+      ],
+      "type": "object"
+    },
     "NpmInstall": {
       "additionalProperties": false,
       "properties": {
@@ -292,7 +414,7 @@
           },
           "items": [
             {
-              "minLength": 1,
+              "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?$",
               "type": "string"
             }
           ],
@@ -303,6 +425,27 @@
       "required": [
         "check",
         "command"
+      ],
+      "type": "object"
+    },
+    "OverseerNameArgs": {
+      "additionalProperties": false,
+      "properties": {
+        "arguments": {
+          "description": "Overseer session naming arguments. Replace {name} in each argument with the display name.",
+          "items": {
+            "type": "string"
+          },
+          "minItems": 1,
+          "type": "array"
+        },
+        "onResume": {
+          "default": false,
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "arguments"
       ],
       "type": "object"
     },
@@ -324,7 +467,7 @@
             },
             "items": [
               {
-                "minLength": 1,
+                "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?$",
                 "type": "string"
               }
             ],
@@ -353,6 +496,15 @@
         },
         "installedRoot": {
           "pattern": "^(?![/\\\\]|[A-Za-z]:|~[/\\\\])(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$)).+$",
+          "type": "string"
+        },
+        "manifestPath": {
+          "default": "plugin.json",
+          "pattern": "^(?!.*(?:^|[/\\\\])\\.\\.(?:[/\\\\]|$))[A-Za-z0-9_.-]+(?:/[A-Za-z0-9_.-]+)*$",
+          "type": "string"
+        },
+        "rootEnv": {
+          "pattern": "^[A-Z_][A-Z0-9_]*$",
           "type": "string"
         },
         "marketplaceAdd": {
@@ -416,20 +568,14 @@
           "type": "array"
         },
         "list": {
+          "description": "Command arguments for the plugin listing. {marketplace} expands to the marketplace from the plugin ID.",
           "items": {
             "type": "string"
           },
           "type": "array"
         },
         "listing": {
-          "oneOf": [
-            {
-              "$ref": "#/$defs/LinesListing"
-            },
-            {
-              "$ref": "#/$defs/JsonListing"
-            }
-          ]
+          "$ref": "#/$defs/JsonListing"
         }
       },
       "required": [
@@ -533,12 +679,31 @@
       "type": "string"
     },
     "command": {
-      "minLength": 1,
+      "pattern": "^[A-Za-z0-9](?:[A-Za-z0-9_.-]*[A-Za-z0-9_-])?$",
       "type": "string"
     },
     "configEnv": {
       "pattern": "^[A-Z_][A-Z0-9_]*$",
       "type": "string"
+    },
+    "signinArgs": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "loginFiles": {
+      "additionalProperties": {
+        "pattern": "^\\.?[A-Za-z0-9][A-Za-z0-9_.-]*$",
+        "type": "string"
+      },
+      "propertyNames": {
+        "enum": [
+          "ready",
+          "link"
+        ]
+      },
+      "type": "object"
     },
     "foundry": {
       "anyOf": [
@@ -550,11 +715,54 @@
         }
       ]
     },
+    "roles": {
+      "description": "Roles the tool supports. The overseer role also needs overseerArgs.",
+      "items": {
+        "enum": [
+          "overseer",
+          "member"
+        ],
+        "type": "string"
+      },
+      "minItems": 1,
+      "type": "array",
+      "uniqueItems": true
+    },
     "overseerArgs": {
       "items": {
         "type": "string"
       },
       "type": "array"
+    },
+    "inboxQueueArgs": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "overseerNameArgs": {
+      "$ref": "#/$defs/OverseerNameArgs"
+    },
+    "memberResume": {
+      "$ref": "#/$defs/MemberResume"
+    },
+    "minimumMemberVersion": {
+      "minLength": 1,
+      "type": "string"
+    },
+    "versionBanner": {
+      "format": "regex",
+      "pattern": "\\{version\\}",
+      "type": "string"
+    },
+    "versionCheckArgs": {
+      "items": {
+        "type": "string"
+      },
+      "type": "array"
+    },
+    "identityEnvironment": {
+      "$ref": "#/$defs/IdentityEnvironment"
     },
     "allowRules": {
       "items": {
@@ -588,8 +796,10 @@
     "id",
     "command",
     "configEnv",
+    "signinArgs",
+    "loginFiles",
     "foundry",
-    "overseerArgs",
+    "roles",
     "plugin",
     "hooks",
     "install"

@@ -18,6 +18,7 @@ Paths are relative to the legion repository root. The manifest records each stab
 | `lb-method-index` | `docs/knowledge-sources/legion-baseline/methods/index.md` |
 | `lb-method-milestone-finalisation` | `docs/knowledge-sources/legion-baseline/methods/milestone-finalisation.md` |
 | `lb-method-repository-topology` | `docs/knowledge-sources/legion-baseline/methods/repository-topology.md` |
+| `lb-method-system-coherence` | `docs/knowledge-sources/legion-baseline/methods/system-coherence.md` |
 | `lb-recover-member` | `docs/knowledge-sources/legion-baseline/lb-recover-member.md` |
 | `lb-repository-topology` | `docs/knowledge-sources/legion-baseline/lb-repository-topology.md` |
 | `lb-resume-member` | `docs/knowledge-sources/legion-baseline/lb-resume-member.md` |

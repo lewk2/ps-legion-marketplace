@@ -39,7 +39,7 @@ def test_start_time_is_stable_across_calls() -> None:
 @pytest.mark.parametrize("pid", [4_194_303, 2**64])
 def test_missing_process_has_no_start_time(pid: int) -> None:
     # Pid 2**22 - 1 is above the default pid limit on Linux and unlikely on Windows and macOS.
-    assert process_started_at(pid) is None
+    assert process_started_at(pid) is None  # wait-ok: this tests a known missing PID; no child was started
 
 
 def test_own_chain_starts_at_the_parent_and_goes_back_in_time() -> None:

@@ -49,6 +49,16 @@ def test_push_check_accepts_clean_range(repo: Path, tmp_path: Path) -> None:
 
 
 @pytest.mark.integration
+def test_member_can_check_push(repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    commit(repo, "Member change")
+    monkeypatch.setenv("LEGION_TASK", "task.md")
+
+    result = check(repo)
+
+    assert (result.exit_code, result.output) == (0, "push check: ok\n")
+
+
+@pytest.mark.integration
 def test_push_check_reports_all_commit_findings(repo: Path) -> None:
     trailer = commit(repo, "Change one\n\nCo-Authored-By: Example <example@example.invalid>\nco-authored-by: Another <another@example.invalid>")
     footer = commit(repo, "Change two\n\n🤖 Generated with an example tool")

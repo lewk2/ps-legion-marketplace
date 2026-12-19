@@ -24,6 +24,7 @@ BUSY_SECONDS = 5
 TERMINAL = ("done", "failed", "stopped", "lost")
 ACTIVE = ("starting", "running")
 UPDATE_FORCE_STOP = "force-stopped by legion update"
+COLLECT_COMMAND = "legion mcp dispatch -p action collect -p id"
 FORGET_CONTAINER_HINT = "if the recorded engine and its containers are permanently gone, run legion forget-container {id} --engine-gone"
 
 SCHEMA = """
@@ -67,6 +68,7 @@ BUSY = "dispatch journal is busy; try again"
 class Dispatch:
     id: str
     task: str | None
+    intent: str | None
     account: str
     mode: str
     state: str
@@ -74,6 +76,11 @@ class Dispatch:
     report: str
     runner_pid: int | None
     runner_started: float | None
+    ended_at: float | None = None
+
+    @property
+    def ended(self) -> str | None:
+        return _utc_timestamp(self.ended_at)
 
 
 # A regular file where the journal folder should be is unreadable, not a link; real links keep their refusal.
@@ -87,7 +94,28 @@ def _journal_path(home: Path) -> Path:
         raise
 
 
+def _utc_timestamp(value: float | None) -> str | None:
+    return datetime.fromtimestamp(value, UTC).isoformat().replace("+00:00", "Z") if value is not None else None
+
+
 def read_dispatches(home: Path, *, repo: Path | None = None, include_finished: bool = False, include_update_stopped: bool = False, busy_seconds: float = BUSY_SECONDS) -> list[Dispatch]:
+    query = "SELECT * FROM dispatches WHERE state IN ('starting', 'running')"
+    if include_finished:
+        query += " OR closed_at IS NULL"
+    parameters = ()
+    if include_update_stopped:
+        query += " OR (state = 'stopped' AND reason LIKE ? || '%')"
+        parameters = (UPDATE_FORCE_STOP,)
+    return _query_dispatches(home, repo, query + " ORDER BY requested_at, id", parameters, busy_seconds=busy_seconds)
+
+
+def read_recent_dispatches(home: Path, repo: Path) -> list[Dispatch]:
+    now = time.time()
+    query = "SELECT * FROM dispatches WHERE closed_at IS NOT NULL AND ended_at BETWEEN ? AND ? ORDER BY ended_at DESC, requested_at, id"
+    return _query_dispatches(home, repo, query, (now - 24 * 60 * 60, now), limit=20)
+
+
+def _query_dispatches(home: Path, repo: Path | None, query: str, parameters: tuple[str | float, ...], *, busy_seconds: float = BUSY_SECONDS, limit: int | None = None) -> list[Dispatch]:
     path = _journal_path(home)
     if not path.exists():
         return []
@@ -99,14 +127,8 @@ def read_dispatches(home: Path, *, repo: Path | None = None, include_finished: b
                 return []
             if not _current_format(connection, version):
                 raise DispatchError(f"{path} has another format; move it aside")
-            query = "SELECT * FROM dispatches WHERE state IN ('starting', 'running')"
-            if include_finished:
-                query += " OR closed_at IS NULL"
-            parameters = ()
-            if include_update_stopped:
-                query += " OR (state = 'stopped' AND reason LIKE ? || '%')"
-                parameters = (UPDATE_FORCE_STOP,)
-            rows = connection.execute(query + " ORDER BY requested_at, id", parameters).fetchall()
+            rows = connection.execute(query, parameters)
+            return _dispatches_for_repo(rows, repo, path, limit)
     except sqlite3.DatabaseError as error:
         # A read-only reader cannot recover a rollback journal left by a crashed writer.
         if getattr(error, "sqlite_errorcode", 0) & 0xFF == sqlite3.SQLITE_READONLY:
@@ -116,6 +138,9 @@ def read_dispatches(home: Path, *, repo: Path | None = None, include_finished: b
         raise DispatchError(UNREADABLE.format(path)) from error
     except OSError as error:
         raise DispatchError(UNREADABLE.format(path)) from error
+
+
+def _dispatches_for_repo(rows: sqlite3.Cursor, repo: Path | None, path: Path, limit: int | None) -> list[Dispatch]:
     repository = _home.resolve_directory(repo) if repo is not None else None
     dispatches = []
     try:
@@ -125,22 +150,28 @@ def read_dispatches(home: Path, *, repo: Path | None = None, include_finished: b
             if repository is not None and not _home.same_path(repository, _home.resolve_directory(row_repo)):
                 continue
             task, account, report = request.get("task"), request["account"], request["report"]
+            intent = request.get("intent")
             if not isinstance(account, str) or not isinstance(report, str) or not (task is None or isinstance(task, str)):
                 raise DispatchError(UNREADABLE.format(path))
-            started = row["started_at"]
+            if intent is not None and not isinstance(intent, str):
+                raise DispatchError(UNREADABLE.format(path))
             dispatches.append(
                 Dispatch(
                     id=row["id"],
                     task=task,
+                    intent=intent,
                     account=account,
                     mode=row["mode"],
                     state=row["state"],
-                    started=datetime.fromtimestamp(started, UTC).isoformat().replace("+00:00", "Z") if started is not None else None,
+                    started=_utc_timestamp(row["started_at"]),
+                    ended_at=row["ended_at"],
                     report=report,
                     runner_pid=row["runner_pid"],
                     runner_started=row["runner_started"],
                 )
             )
+            if len(dispatches) == limit:
+                break
     except (KeyError, TypeError, ValueError, OverflowError) as error:
         raise DispatchError(UNREADABLE.format(path)) from error
     return dispatches
@@ -236,6 +267,24 @@ def worktree_conflict(home: Path, key: str) -> tuple[str, str] | None:
     return (row["id"], row["conflict"]) if row else None
 
 
+def task_dispatch(home: Path, repo: Path, key: str, *, skip: str | None) -> str | None:
+    with _transaction(home, create=False) as connection:
+        if connection is None:
+            return None
+        rows = connection.execute(
+            """SELECT id, json_extract(request, '$.repo') AS repo FROM dispatches
+               WHERE json_extract(request, '$.task_key') = ? AND id IS NOT ?
+               AND (state IN (?, ?) OR json_extract(launch, '$.remote') IS NOT NULL)
+               ORDER BY requested_at, id""",
+            (key, skip, *ACTIVE),
+        ).fetchall()
+    repo = _home.resolve_directory(repo)
+    for row in rows:
+        if _home.same_path(repo, _home.resolve_directory(Path(row["repo"]))):
+            return row["id"]
+    return None
+
+
 # The active dispatch that holds an account's folder, if any.
 def account_dispatch(home: Path, account: str, folder: Path, *, contained_only: bool = False) -> str | None:
     with _transaction(home, create=False) as connection:
@@ -261,16 +310,22 @@ def account_dispatch(home: Path, account: str, folder: Path, *, contained_only: 
     return None
 
 
+def unimported_bundle(report: Path, id: str) -> Path:
+    return report.with_name(f"{report.name}.{id}.unimported.bundle")
+
+
 def reserved_outputs(home: Path) -> set[Path]:
     with _transaction(home, create=False) as connection:
         if connection is None:
             return set()
-        rows = connection.execute("SELECT request FROM dispatches WHERE state IN ('starting', 'running') OR json_extract(launch, '$.remote') IS NOT NULL").fetchall()
+        rows = connection.execute("SELECT id, request, mode FROM dispatches WHERE state IN ('starting', 'running') OR json_extract(launch, '$.remote') IS NOT NULL").fetchall()
     outputs = set()
     for row in rows:
         request = json.loads(row["request"])
         outputs.update(Path(request[key]) for key in ("report", "stdout", "log", "fallback"))
         outputs.update(Path(path) for path in request.get("streams", {}))
+        if row["mode"] == "build":
+            outputs.add(unimported_bundle(Path(request["report"]), row["id"]))
     return outputs
 
 
@@ -300,6 +355,7 @@ def reserve(
     worktree_key: str,
     brief: str,
     task: str | None,
+    intent: str,
     report: str,
     stdout: str,
     log: str,
@@ -316,12 +372,14 @@ def reserve(
     launch: Mapping[str, object] | None = None,
     claim_seconds: float = 60,
     requested_at: float | None = None,
+    task_key: str | None = None,
 ) -> bool:
     request = {
         "repo": repo,
         "worktree": worktree,
         "brief": brief,
         "task": task,
+        "intent": intent,
         "report": report,
         "stdout": stdout,
         "log": log,
@@ -335,6 +393,8 @@ def reserve(
         "caller": caller,
         "expected_minutes": expected_minutes,
     }
+    if task_key is not None:
+        request["task_key"] = task_key
     frozen = {**(launch or {}), "launch_id": launch_id}
     with _transaction(home) as connection:
         assert connection is not None
@@ -423,24 +483,25 @@ def finish_late(
     *,
     succeeded: bool,
     exit_code: int | None,
-    quota: str | None = None,
+    reason: str = "",
     checkout: str | None = None,
-) -> bool:
+) -> str | None:
     if previous not in ("lost", "stopped"):
         raise ValueError(f"cannot collect a dispatch in state {previous}")
     state = "stopped" if previous == "stopped" else ("done" if succeeded else "failed")
-    note = ". ".join(part for part in ("collected later" if previous == "lost" else None, quota) if part)
+    recovered_lost_run = previous == "lost"
+    note = ". ".join(part for part in ("collected later" if recovered_lost_run else None, reason) if part)
     with _transaction(home, create=False) as connection:
         if connection is None:
-            return False
+            return None
         recorded = connection.execute(
             "UPDATE dispatches SET state = ?, exit_code = ?, session_id = NULL, checkout = ?, "
-            "reason = CASE WHEN ? = '' THEN reason ELSE COALESCE(reason || '. ', '') || ? END, "
+            "reason = CASE WHEN ? THEN ? WHEN ? = '' THEN reason ELSE COALESCE(reason || '. ', '') || ? END, "
             "launch = json_set(launch, '$.remote', 'cleanup', '$.remote_outcome', 'collected') "
             "WHERE id = ? AND state = ? AND json_extract(launch, '$.remote') = 'pending'",
-            (state, exit_code, checkout, note, note, id, previous),
+            (state, exit_code, checkout, recovered_lost_run, note, note, note, id, previous),
         )
-    return recorded.rowcount == 1
+    return state if recorded.rowcount == 1 else None
 
 
 def abandon_result(home: Path, id: str, reason: str) -> bool:
@@ -596,10 +657,10 @@ def reconcile(home: Path, *, after_update_stop: bool = False, recover_contained:
             outcome = ("failed", "runner did not claim in time") if row["state"] == "starting" else ("lost", None)
             connection.execute(
                 "UPDATE dispatches SET state = ?, reason = CASE WHEN state = 'running' AND json_extract(launch, '$.remote') IS NOT NULL "
-                "THEN 'the host runner ended; legion collect ' || id ELSE COALESCE(?, reason) END, ended_at = ?, "
+                "THEN ? || id ELSE COALESCE(?, reason) END, ended_at = ?, "
                 "launch = CASE WHEN state = 'starting' THEN json_remove(launch, '$.remote') ELSE launch END "
                 "WHERE id = ? AND state = ? AND runner_pid IS ? AND runner_started IS ?",
-                (*outcome, now, row["id"], row["state"], row["runner_pid"], row["runner_started"]),
+                (outcome[0], f"the host runner ended; {COLLECT_COMMAND} ", outcome[1], now, row["id"], row["state"], row["runner_pid"], row["runner_started"]),
             )
     if recover_contained:
         _recover_containers(home, dispatch_id)
@@ -617,7 +678,7 @@ def close_dispatch(home: Path, id: str) -> str:
         if launch.get("remote"):
             alias = recorded_ssh_alias(launch)
             location = f" on worker {alias}" if alias is not None else ""
-            raise DispatchError(f"dispatch {id} still has a result to settle{location}; run legion collect {id}.")
+            raise DispatchError(f"dispatch {id} still has a result to settle{location}; run {COLLECT_COMMAND} {id}.")
         if launch.get("container_pending"):
             hint = FORGET_CONTAINER_HINT.format(id=id)
             raise DispatchError(f"dispatch {id} is waiting for Docker to confirm container removal. Retry after startup or recovery of the same engine. Otherwise, {hint}.")
