@@ -285,6 +285,12 @@ def inbox_root(home: Path) -> Path:
     return home / ".legion" / "inbox"
 
 
+def message_folder(home: Path, guardian: str, channel: str) -> Path:
+    check_guardian_id(guardian)
+    check_guardian_id(channel)
+    return home / ".legion" / "messages" / guardian / channel
+
+
 def channel_folder(folder: str, channel: str, home: Path) -> Path:
     return full_path(home) / ".legion" / folder / channel
 

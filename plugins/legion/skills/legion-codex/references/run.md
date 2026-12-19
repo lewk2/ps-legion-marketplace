@@ -16,7 +16,7 @@ For the Judge, read-only reviews and reviewer follow-ups, dispatch with `request
 
 ## Interactive launch
 
-Use the launcher to open a Guardian session. Once you approve the Legion hooks in Codex with `/hooks`, the first `SessionStart` event with a `session_id` records the thread for that launch. At exit Legion saves it for that repository and Guardian if the history still points to the launch. With a valid saved ID, the launcher uses `codex resume <id>`. Otherwise it starts a fresh conversation. Without hook approval, the launch leaves no thread ID for the next bare launch or for inbox nudges. [Launch guidance](../../legion-personalisation/SKILL.md#use-the-owners-settings)
+Use the launcher to open a Guardian session. Once you approve the Legion hooks in Codex with `/hooks`, the first `SessionStart` event with a `session_id` records the thread for that launch. At exit Legion saves it for that repository and Guardian if the history still points to the launch. With a valid saved ID, the launcher uses `codex resume <id>`. Otherwise it starts a fresh conversation. Without hook approval, the launch leaves no thread ID for the next bare launch or for message pointers. [Launch guidance](../../legion-personalisation/SKILL.md#use-the-owners-settings)
 
 The Codex skill's `plan.py` declares interactive launch modes and the settings that carry the launch ID and Legion home to both shell commands and the Legion MCP server.
 
@@ -26,7 +26,13 @@ Codex CLI has no launch option to name an overseer session.
 
 ## Keep the session responsive
 
+<<<<<<< HEAD
 Once the session hook has recorded the active thread, a queued inbox pointer can arrive there. [Inbox handling](../../legion-overseer/SKILL.md#take-over-and-advance) · [Teams bridge and replies](../../legion-teams/SKILL.md)
+||||||| 5bcfea52
+Once the session hook has recorded the active thread, a queued inbox pointer can arrive there. [Inbox handling](../../legion-overseer/SKILL.md#take-over-and-advance)
+=======
+Once the session hook records the active thread, a pointer can prompt you to read owner messages with `channel` or Guardian messages with `inbox`. Check both when connected to a channel. [Telegram guidance](../../legion-telegram/SKILL.md)
+>>>>>>> upstream/main
 
 Codex gets no completion notice. Use `legion wait <id> --timeout <seconds>` for dispatches in the overseer's bounded foreground cycle.
 

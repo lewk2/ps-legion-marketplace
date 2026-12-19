@@ -216,7 +216,9 @@ class DispatchBench:
                 assert self.wait(id).returncode == 0
 
     def wait_for_start(self) -> None:
-        self.wait_for_file(self.temp / "starts")
+        starts = self.temp / "starts"
+        # The fake creates the file before it writes the first record.
+        eventually(lambda: starts.is_file() and starts.read_bytes().endswith(b"\n"), "fake to record its start", timeout=MEMBER_START_TIMEOUT)
 
     def wait_for_file(self, path: Path) -> None:
         eventually(path.is_file, f"fake to create {path.name}", timeout=MEMBER_START_TIMEOUT)

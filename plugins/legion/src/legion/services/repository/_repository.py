@@ -215,12 +215,12 @@ def requesting_launch_id() -> str:
     return "" if is_member(os.environ) else os.environ.get(LAUNCH_ID, "")
 
 
-def require_registered_guardian(home: Path, tool: str) -> GuardianLaunch:
-    launch_id = requesting_launch_id()
-    registration = guardian_registration(home, launch_id)
+def require_registered_guardian(home: Path, tool: str, *, launch_id: str | None = None) -> GuardianLaunch:
+    identifier = requesting_launch_id() if launch_id is None else launch_id
+    registration = None if is_member(os.environ) else guardian_registration(home, identifier)
     if registration is not None:
         _, registered_tool, guardian, key = registration
-        launch = read_registered_guardian_launch(home, launch_id, guardian, key)
+        launch = read_registered_guardian_launch(home, identifier, guardian, key)
         if launch is not None and launch.tool == registered_tool:
             return launch
     raise RepositoryError(f"{tool} needs a Guardian launch; open this repository through Legion")

@@ -28,6 +28,7 @@ from mcp.types import (
     ToolAnnotations,
 )
 from pydantic import (
+    BaseModel,
     Field,
     JsonValue,
     TypeAdapter,
@@ -48,8 +49,12 @@ from legion.mcp._paging import (
     PageNumber,
     paged,
 )
-from legion.services.channels import _channel, _inbox, _outgoing
-from legion.services.channels._outgoing import Sent
+from legion.services.channels import (
+    _channel,
+    _inbox,
+    _queue,
+    _telegram,
+)
 from legion.services.channels._telegram import OutgoingFile
 from legion.services.dispatch import (
     CollectResult,
@@ -267,7 +272,19 @@ def _add_dispatch_tool(server: FastMCP, home: Path | None) -> None:
         return await _finish_in_thread(lambda: close_dispatch(dispatch_home, id, progress=progress, warn=_call_warnings.get().append))
 
 
+class Sent(BaseModel):
+    ids: list[str]
+
+
 def _add_channel_tools(server: FastMCP, home: Path | None) -> None:
+    @server.tool(
+        description="Read this launch's channel receiver state and unread owner messages. Marks the returned batch read. Read again while more is true.",
+        annotations=ToolAnnotations(readOnlyHint=True),
+    )
+    async def channel(max_tokens: PageBudget = None) -> _queue.ChannelBatch:
+        channel_home = legion_home(_resolve_home(home))
+        return await _finish_in_thread(lambda: _queue.read_batch(channel_home, max_tokens, _call_warnings.get().append))
+
     @server.tool(
         description=(
             "Send a message or files to the owner through this launch's channel, or react to one of the owner's messages. "
@@ -293,13 +310,15 @@ def _add_channel_tools(server: FastMCP, home: Path | None) -> None:
         def write() -> Sent:
             _, row = _channel.owned_channel(channel_home, "channel_write")
             if action == "send":
-                return Sent(ids=_outgoing.send(channel_home, row, text=text, fmt=format, reply_to=reply_to, files=files or [], deadline=deadline))
+                return Sent(ids=_telegram.send(row.id, row.target, text, format, reply_to, files or [], home=channel_home, deadline=deadline))
             assert message is not None  # Required by action validation.
             assert emoji is not None
-            _outgoing.react(channel_home, row, message=message, emoji=emoji, deadline=deadline)
+            _telegram.react(row.id, row.target, message, emoji, home=channel_home, deadline=deadline)
             return Sent(ids=[])
 
         return await _finish_in_thread(write)
+
+    _close_tool_schemas(server, "channel")
 
 
 def _add_inbox_tools(server: FastMCP, home: Path | None) -> None:

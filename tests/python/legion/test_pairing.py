@@ -424,7 +424,7 @@ def test_pairing_checks_both_receiver_pid_files(
     home, repo, record = session
     prepared(repo, "first")
     folder = configure(home)
-    for filename in ("bot.pid", "bridge.pid"):
+    for filename in ("bot.pid", "listener.pid"):
         path = folder / filename
         path.write_text(str(os.getpid()), encoding="utf-8")
         assert run(words(home, repo)) == 1

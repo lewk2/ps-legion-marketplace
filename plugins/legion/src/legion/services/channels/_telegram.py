@@ -6,9 +6,11 @@ import re
 import stat
 import time
 from collections.abc import Callable
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
+from datetime import datetime
 from pathlib import Path
 from typing import BinaryIO, Literal, Optional
+from urllib.parse import quote
 
 import httpx
 from filelock import Timeout
@@ -28,15 +30,18 @@ from legion.core._home import (
     link_refusal,
     owner_path_safe,
 )
-from legion.core._http import https_client
+from legion.core._http import HttpsError, https_client
 from legion.core._settings_models import ChannelState, NAME_PATTERN
 from legion.services.channels import _channel
 
 MESSAGE_LIMIT = 4096
 MAX_FILE_BYTES = 50 * 2**20
 MAX_PHOTO_BYTES = 10 * 2**20
+MAX_DOWNLOAD_BYTES = 20 * 2**20
+DOWNLOAD_TIMEOUT = 60.0
 PROVIDER_TIMEOUT = 60.0
 PHOTO_SUFFIXES = {".jpg", ".jpeg", ".png", ".gif", ".webp"}
+VOICE_SUFFIXES = {".ogg", ".oga", ".opus", ".mp3", ".m4a"}
 _BOT_TOKEN = re.compile(r"\d+:[A-Za-z0-9_-]+")
 _MENU_COMMANDS = [
     {"command": "where", "description": "Where we are"},
@@ -50,15 +55,10 @@ _MENU_COMMANDS = [
 Post = Callable[[str, str, dict[str, str], list[tuple[str, BinaryIO]]], JsonValue]
 
 
-# The Telegram plugin's access.json. The bridge reads only the policy and allowlist; the plugin's other
-# settings (groups, pending pairings, reactions) stay as they are.
+# The policy and allowlist in the Telegram plugin's access.json.
 class Access(BaseModel):
     model_config = ConfigDict(extra="allow")
     dm_policy: Literal["pairing", "allowlist", "disabled"] = Field("pairing", alias="dmPolicy")
-    allow_from: list[str] = Field(default_factory=list, alias="allowFrom")
-
-
-class _Allowlist(BaseModel):
     allow_from: list[str | int] = Field(default_factory=list, alias="allowFrom")
 
 
@@ -74,21 +74,37 @@ class Chat(BaseModel):
     type: str
 
 
+class ReplyParameters(BaseModel):
+    message_id: int
+
+
+class Attachment(BaseModel):
+    file_id: str
+    file_size: int | None = None
+    file_name: str | None = None
+    mime_type: str | None = None
+    width: int = 0
+    height: int = 0
+
+
 class Message(BaseModel):
     message_id: int
     chat: Chat
+    date: datetime | None = None
     sender: Optional[User] = Field(None, alias="from")
     text: Optional[str] = None
     caption: Optional[str] = None
+    reply_to_message: ReplyParameters | None = None
+    voice: Attachment | None = None
+    audio: Attachment | None = None
+    video: Attachment | None = None
+    document: Attachment | None = None
+    photo: list[Attachment] = Field(default_factory=list)
 
 
 class Update(BaseModel):
     update_id: int
     message: Optional[Message] = None
-
-
-class ReplyParameters(BaseModel):
-    message_id: int
 
 
 class EmojiReaction(BaseModel):
@@ -212,13 +228,85 @@ def call_bot(token: str, method: str, fields: dict[str, str], files: list[tuple[
     return reply.result
 
 
-def _approved_chat_ids(channel: str, home: Path) -> list[int]:
-    path = bot_folder(channel, home) / "access.json"
+def _download_size_error(size: int) -> TelegramError:
+    megabytes = (size + 2**20 - 1) // 2**20
+    limit = MAX_DOWNLOAD_BYTES // 2**20
+    return TelegramError(f"too large to download ({megabytes} MB; Telegram bots download up to {limit} MB)")
+
+
+def _download(token: str, attachment: Attachment, target: Path, home: Path) -> tuple[Path, int]:
+    deadline = time.monotonic() + DOWNLOAD_TIMEOUT
+
+    def remaining() -> float:
+        seconds = deadline - time.monotonic()
+        if seconds <= 0:
+            raise TelegramError("download took too long")
+        return seconds
+
+    with https_client(DOWNLOAD_TIMEOUT) as client:
+        response = client.post(f"https://api.telegram.org/bot{token}/getFile", data={"file_id": attachment.file_id}, timeout=remaining(), follow_redirects=False)
+        reply = _reply(response)
+        result = reply.result if response.is_success and reply and reply.ok else None
+        remote = result.get("file_path") if isinstance(result, dict) else None
+        if not isinstance(remote, str) or "\\" in remote or any(part in {"", ".", ".."} for part in remote.split("/")):
+            raise TelegramError("download failed")
+        announced = result.get("file_size") if isinstance(result, dict) else None
+        if isinstance(announced, int) and announced > MAX_DOWNLOAD_BYTES:
+            raise _download_size_error(announced)
+        suffix = Path(attachment.file_name or "").suffix.lower()
+        if not re.fullmatch(r"\.[a-z0-9]{1,8}", suffix):
+            suffix = Path(remote).suffix.lower()
+        path = target.with_suffix(suffix) if re.fullmatch(r"\.[a-z0-9]{1,8}", suffix) else target
+        if not owner_path_safe(path, home):
+            raise TelegramError("download failed")
+        path.parent.mkdir(parents=True, exist_ok=True)
+        size = 0
+        try:
+            url = f"https://api.telegram.org/file/bot{token}/{quote(remote)}"
+            with client.stream("GET", url, headers={"Accept-Encoding": "identity"}, timeout=remaining(), follow_redirects=False) as stream:
+                stream.raise_for_status()
+                remaining()
+                # The listener publishes the record after this returns. An interrupted file can be overwritten.
+                path.unlink(missing_ok=True)
+                with path.open("xb") as file:
+                    for block in stream.iter_bytes():
+                        remaining()
+                        size += len(block)
+                        if size > MAX_DOWNLOAD_BYTES:
+                            raise _download_size_error(size)
+                        file.write(block)
+                    remaining()
+                    file.flush()
+                    os.fsync(file.fileno())
+        except BaseException:
+            with suppress(OSError):
+                path.unlink(missing_ok=True)
+            raise
+        return path, size
+
+
+def download_file(token: str, attachment: Attachment, target: Path, home: Path) -> tuple[Path, int]:
+    if attachment.file_size is not None and attachment.file_size > MAX_DOWNLOAD_BYTES:
+        raise _download_size_error(attachment.file_size)
+    try:
+        return _download(token, attachment, target, home)
+    except httpx.TimeoutException:
+        reason = "download took too long"
+    except (httpx.HTTPError, httpx.InvalidURL, HttpsError):
+        reason = "download failed"
+    raise TelegramError(reason)
+
+
+def access(path: Path, home: Path) -> Access:
     if not owner_path_safe(path, home):
         raise TelegramError(link_refusal(path))
+    return Access.model_validate_json(path.read_text(encoding="utf-8"), strict=True)
+
+
+def _approved_chat_ids(channel: str, home: Path) -> list[int]:
+    path = bot_folder(channel, home) / "access.json"
     try:
-        access = _Allowlist.model_validate_json(path.read_text(encoding="utf-8"), strict=True)
-        return list(dict.fromkeys(map(int, access.allow_from)))
+        return list(dict.fromkeys(map(int, access(path, home).allow_from)))
     except FileNotFoundError:
         return []
     except (OSError, ValueError):
@@ -257,7 +345,10 @@ def finish_pairing(channel: str, home: Path, guardian: str) -> str:
     for binding in _settings_io.load(home).channels:
         if binding.id == channel or (binding.kind == "telegram" and binding.guardian == guardian):
             return f"skip: channel {binding.id} (already done)"
-    chat_ids = _approved_chat_ids(channel, home)
+    try:
+        chat_ids = _approved_chat_ids(channel, home)
+    except TelegramError as error:
+        return str(error)
     if not chat_ids:
         return ""
     if len(chat_ids) > 1:
@@ -319,7 +410,7 @@ def _split(text: str) -> list[str]:
 class OutgoingFile(BaseModel):
     model_config = ConfigDict(extra="forbid")
     path: str
-    send_as: Optional[Literal["photo", "document"]] = Field(default=None, alias="as")
+    send_as: Optional[Literal["photo", "document", "voice"]] = Field(default=None, alias="as")
 
 
 def _token_file_names() -> set[str]:
@@ -328,10 +419,10 @@ def _token_file_names() -> set[str]:
 
 # Every file is opened once, before anything is sent. The open handle is what gets checked and what gets uploaded:
 # a real file by absolute path, not a token file or inside the channels folders, within Telegram's size limits.
-def _open_files(files: list[OutgoingFile], home: Path, stack: ExitStack) -> list[tuple[BinaryIO, bool]]:
+def _open_files(files: list[OutgoingFile], home: Path, stack: ExitStack) -> list[tuple[BinaryIO, str]]:
     channels = home / ".legion" / "channels"
     token_names = _token_file_names()
-    opened: list[tuple[BinaryIO, bool]] = []
+    opened: list[tuple[BinaryIO, str]] = []
     for file in files:
         path = Path(file.path)
         if not path.is_absolute():
@@ -349,11 +440,14 @@ def _open_files(files: list[OutgoingFile], home: Path, stack: ExitStack) -> list
         size = os.fstat(handle.fileno())
         if not stat.S_ISREG(size.st_mode):
             raise TelegramError(f"{path} is not a file")
-        photo = file.send_as == "photo" or (file.send_as is None and path.suffix.lower() in PHOTO_SUFFIXES)
-        limit = MAX_PHOTO_BYTES if photo else MAX_FILE_BYTES
+        suffix = path.suffix.lower()
+        kind = file.send_as or ("photo" if suffix in PHOTO_SUFFIXES else "document")
+        if kind == "voice" and suffix not in VOICE_SUFFIXES:
+            raise TelegramError(f"{path.name}: Telegram sends voice from .ogg, .mp3 or .m4a")
+        limit = MAX_PHOTO_BYTES if kind == "photo" else MAX_FILE_BYTES
         if size.st_size > limit:
             raise TelegramError(f"{path.name} is {math.ceil(size.st_size / 2**20)} MB; Telegram accepts up to {limit // 2**20} MB")
-        opened.append((handle, photo))
+        opened.append((handle, kind))
     return opened
 
 
@@ -405,8 +499,8 @@ def send(
             if fmt == "markdown":
                 fields["parse_mode"] = "MarkdownV2"
             deliver("sendMessage", fields, [])
-        for handle, photo in uploads:
-            deliver("sendPhoto" if photo else "sendDocument", {"chat_id": chat}, [("photo" if photo else "document", handle)])
+        for handle, kind in uploads:
+            deliver(f"send{kind.title()}", {"chat_id": chat}, [(kind, handle)])
         return ids
 
 

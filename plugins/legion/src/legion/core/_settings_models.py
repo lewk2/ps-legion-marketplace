@@ -388,7 +388,7 @@ class ChannelTool(SettingsModel):
     state: Optional[ChannelState] = None
     receiver_pid_file: Optional[ReceiverFilename] = None
     pairing: Optional[ChannelPairing] = None
-    bridge: bool = False
+    listener: bool = False
     command: Optional[Text] = None
 
 

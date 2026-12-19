@@ -170,7 +170,7 @@ Use the [descriptor schema](../plugins/legion/schemas/tool.schema.json) and the 
 | `roles` | Required | A nonempty list of distinct roles, such as `["overseer", "member"]`. See the [role contract and feature tables](../DESIGN.md#tool-roles). |
 | `signinArgs` | Required | Sign-in arguments such as `["connect"]`. An empty list starts the client directly. |
 | `loginFiles`, `loginFiles.ready`, `loginFiles.link` | Required (`{}` if none) | Only two keys: `ready` names a sign-in file, for example `{"ready": "session.json"}`; `link` names a file Legion checks for filesystem links before reopening a run, such as Copilot's `config.json`. |
-| `inboxQueueArgs` | Optional | Arguments for a Guardian inbox notification. Use whole arguments `{session}` and `{pointer}` for the active thread and the message pointer. Omit for clients without notifications. |
+| `inboxQueueArgs` | Optional | Arguments for a channel or inbox wake pointer. Use whole arguments `{session}` and `{pointer}` for the active thread and the message pointer. Omit for clients without notifications. |
 | `foundry` | Required | Use `null` without Foundry support. |
 | `overseerArgs` | Required for `overseer` | Arguments for an interactive coordinating session, such as `["studio"]`. Use `[]` if the default invocation opens that session. |
 | `install`, `install.check`, `install.hint`, `install.windows`, `install.macos`, `install.linux` | Required | A check beginning with the executable basename, such as `["sample-cli", "--version"]`, an install hint, and a recipe per system. `install.windows` is `null` without an automatic recipe. |

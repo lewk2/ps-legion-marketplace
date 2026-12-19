@@ -168,7 +168,7 @@ def test_inbox_write_reports_nudge_failure_with_saved_receipt(tmp_path: Path, mo
     with registered(tmp_path, account=("codex", "codex-a"), launch_id=launch_id, guardian=guardian, repo=repo_key(tmp_path)):
         sent = asyncio.run(call(tmp_path, "inbox_write", lambda _: {"action": "send", "guardian": guardian, "text": "hello"}))
     assert sent.ok
-    assert sent.warnings == ["inbox message saved; Codex nudge failed."]
+    assert sent.warnings == ["message saved; Codex nudge failed."]
     assert _inbox.has_pending(guardian, tmp_path)
 
 

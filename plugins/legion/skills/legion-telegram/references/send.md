@@ -26,7 +26,7 @@ Check the attachment exists first. Inspect delivery evidence for both text and i
 
 ## channel_write
 
-Use the `channel_write` tool. It takes no channel or chat; an incoming message can supply an optional reply or reaction message ID when it belongs to this launch's channel. Pass `format` on every send using the profile's format: `text` or `markdown` (Telegram's MarkdownV2). A file is `{"path": "<absolute path>"}`; add `"as": "photo"` or `"as": "document"` to override the suffix. A session without MCP tools calls the same tool through the shell:
+Use the `channel_write` tool. It takes no channel or chat; an incoming message can supply an optional reply or reaction message ID when it belongs to this launch's channel. Pass `format` on every send using the profile's format: `text` or `markdown` (Telegram's MarkdownV2). A file is `{"path": "<absolute path>"}`. Add `"as": "photo"` or `"as": "document"` to override the suffix. For a voice message, use `"as": "voice"` with `.ogg`, `.oga`, `.opus`, `.mp3` or `.m4a`. A session without MCP tools can make the same calls through the shell.
 
 ```text
 legion mcp channel_write -p action send -p text <text> -p format <text|markdown> [-p reply_to <message id>] [-p files '[{"path": "<path>"}]']

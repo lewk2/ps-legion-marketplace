@@ -361,7 +361,7 @@ def test_channel_id_must_match_skill_directory(generator: ModuleType, plugin: Pa
         ("claude", {"attach": "not an array"}, "attach"),
         ("claude", {"attach": [], "pairing": {"label": "Telegram", "steps": []}}, "pairing.steps"),
         ("codex", {"attach": [], "pairing": {"label": "Pair", "steps": ["Start"]}}, "pairing requires one tool with channel state"),
-        ("codex", {"attach": [], "bridge": True}, "receiver PID file"),
+        ("codex", {"attach": [], "listener": True}, "receiver PID file"),
     ],
 )
 def test_rejects_invalid_channel_tool(generator: ModuleType, plugin: Path, tool: str, data: dict, message: str) -> None:

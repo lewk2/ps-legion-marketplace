@@ -2,7 +2,8 @@
 
 The answer format, shell bridge, JSON reads and [tools by noun](#tools-by-noun)
 are available. [AI.md](../../AI.md) holds their contracts. Channels and
-command forms are planned.
+command forms are planned. [Owner commands](#owner-commands) describes the
+short list a person types and the one look every command shares.
 
 ## Why one shape
 
@@ -70,6 +71,7 @@ unknown ID or bad usage, 3 for stopped, 4 for lost and 5 for pending or overdue.
 | `goals list`, `goals show <id>`, `backlog list`, `backlog show <id>` | Add `--json`. |
 | `update --check` | Add `--json` for a `data` object with `installed`, `available` and `newer`. |
 | `container info`, `channel check` | Add `--json` for an array in `data` with one string per line of the usual text output, in order. |
+| `account list`, `channel list` | Add `--json` for the same rows as `accounts` and `channels` in the status report. **Not built.** |
 | `mcp <tool>` | Calling a tool returns JSON automatically. Help is plain text. |
 
 For a whole response, `data` matches the MCP tool result for the same operation and inputs.
@@ -198,14 +200,15 @@ status report and `action` selects what to do. `context`, `limits` and
 | `goals_write`, `backlog_write` | `add`, `set`, `move`, `reorder`, `close` and, for backlog, `pick_up` take `tags` plus `item`, `repo`, `why`, `target` and `intent` as needed. |
 | `activity` | `since` gives the starting tag, with optional `repo`. |
 | `dispatch` | `start` takes `request`. `progress`, `collect` and `close` take `id`. Only `collect` accepts optional `abandon`. |
-| `channel_write` | `send` takes `text` or `files` (`path`, optional `as`), with optional `format` (`text` or `markdown`) and `reply_to`. `react` takes `message` and `emoji`. The channel comes from the launch. |
+| `channel` | Returns the launch's channel, receiver state and a batch of unread owner messages. Marks the returned messages read. Read again while `more` is true. |
+| `channel_write` | `send` takes `text` or `files` (`path`, optional `as` of `photo`, `document` or `voice`), with optional `format` (`text` or `markdown`) and `reply_to`. `react` takes `message` and `emoji`. The channel comes from the launch. |
 | `inbox` | Optional `max_tokens`. Returns an unread batch for the calling Guardian and marks those messages read. |
 | `inbox_write` | `send` takes nonempty `text` and exactly one of `guardian` or `repo`. The launch sets the sender. |
 
 Client permissions work by tool name, so a noun's reads and its writes
 are separate tools: `context` and `context_write`, `goals` and
-`goals_write`, `backlog` and `backlog_write`, and `inbox` and
-`inbox_write`. An owner can approve the
+`goals_write`, `backlog` and `backlog_write`, `channel` and
+`channel_write`, and `inbox` and `inbox_write`. An owner can approve the
 reads automatically and keep the writes on ask. `context` runs at every
 session start and reread, while `context_write` changes the owner's
 notes. `dispatch` is the one exception: its actions, including the
@@ -246,8 +249,8 @@ whole answer. An explicit `max_tokens` overrides either default.
 
 ### Shell commands
 
-Owners use `status`, `limits`, `goals`, `backlog`, `wait` and the bootstrap
-commands. Only the owner can run `forget-container` at the terminal.
+[Owner commands](#owner-commands) lists what a person types. Only the
+owner can run the hidden `forget-container` at the terminal.
 It has no MCP action because only someone at the machine can confirm
 that the engine is gone.
 
@@ -273,10 +276,223 @@ unreachable, use `legion mcp <tool>` to run the same tool in memory.
 legion mcp context
 ```
 
+## Owner commands
+
+People should not have to remember Legion. `legion --help` lists only the
+commands a person types, in groups that match what they want to do.
+Commands that skills, hooks, other machines or Legion itself call stay
+callable but out of that list. Every command looks and answers the same
+way, so learning one teaches the rest.
+
+**Not built:** the list below is the intended `legion --help`. Today it
+also shows `help`, `check`, `validate`, `setup`, `tool`, `wait`,
+`forget-container`, `repository`, `dismiss` and `repair`.
+
+### What a person sees
+
+| Group | Commands | For |
+| --- | --- | --- |
+| Start work | `legion`, `pick`, `run` | Open the overseer, choose which account leads it, or run an account's own CLI. |
+| See how things are | `status`, `limits`, `goals`, `backlog` | Everything about this machine and repository, account quota, the roadmap and parked requests. |
+| Keep Legion installed | `install`, `update`, `uninstall` | Set up, refresh or remove Legion. |
+| Accounts and machines | `account`, `remote`, `container` | Add, list, sign in to, rename or remove accounts; prepare SSH workers; approve container environments. |
+| Talking to the overseer | `channel` | List, add, remove or check the owner's chat bindings. |
+| Tools from a shell | `mcp` | Call any Legion tool, as described above. |
+
+`--help`, `--version` and `--home` work before any command. `legion
+<command> --help` explains one command, hidden or not.
+
+`account list` and `channel list` show what `status` already knows: the
+registered accounts with tool, placement and plugin version, and the
+channel bindings with kind, Guardian and supported tools. They start no
+CLI, open no SSH connection and read no quota or sign-in state; `limits`,
+`account signin` and `channel check` do that. **Not built:** both lists.
+
+### What is hidden and why it still exists
+
+Hidden commands run exactly as before. Docs for people name one only where
+it is the answer, such as a printed recovery hint.
+
+| Command | Who calls it | Why it stays |
+| --- | --- | --- |
+| `wait` | CLI skills and the overseer while a member runs | Waiting for a member is the overseer's job. Its exit codes above are a contract. |
+| `repository setup`, `dismiss` | The overseer's setup skill, at the owner's request | The owner asks in words; the skill runs the plan. |
+| `repair` | The overseer, after an interrupted strategy write | Error messages print it as the fix. |
+| `forget-container` | The owner at the terminal, led by the printed recovery hint | Only a person at the machine can confirm the Docker engine is gone. The name stays. |
+| `tool install` | Skills, after the owner's yes | Installs helper tools such as Git, Bun and the Azure CLI. |
+| `channel listen`, `_dispatch-run`, `_turn-end`, `_remote`, `_worker-apply` | The launcher, the dispatch runner, client hooks, the SSH host and the installer script | Another program spells these. They never change, so an older Legion, a cached hook or a worker on another version keeps working. |
+
+The installer scripts keep calling `install`, `update` and `uninstall` with
+`--source`, `--ref`, `--dry-run` and `--yes`, and `update` keeps `--check`
+and `--json`. Those spellings do not change either.
+
+Four commands go away because a visible one covers them. **Not built.**
+
+| Gone | Covered by |
+| --- | --- |
+| `help` | `legion --help`. |
+| `validate` | `status`, which shows every problem it found with the fix. |
+| `setup` | `install`, which finishes setup in the same plan. |
+| `check push` | A plain Git step in the skills that commit or push. |
+
+No program calls these four. Older Legion output and cached skills can
+still mention them as words for a person or agent; after an update the new
+hints and skills replace them, and an old spelling gets the usual unknown
+command error with exit 2.
+
+Public hints point to a command the owner types. A missing coding CLI
+points to `legion account add <tool>`, which offers to install it. A
+missing helper tool is named in plain words with "open `legion` and ask to
+install it"; the skill then previews the hidden `tool install` and runs it
+after the owner's yes. **Not built:** today these hints print
+`legion tool install --tool <id>`.
+
+### One look
+
+| Rule | Example |
+| --- | --- |
+| Results go to standard output. Progress, warnings and errors go to standard error, in text and JSON mode alike. | `Checking limits for codex-a...` |
+| A list is a section name on its own line, then rows indented two spaces with columns aligned. | See below. |
+| An empty list says so and names the next step. | `No accounts yet. Add one: legion account add <tool>` |
+| A step already done is skipped in the same words everywhere. | `skip: channel my-telegram (already done)` |
+| A problem names what is wrong, then one fix. | `Guardian guardian-b has no profile.md. Fix: run legion install.` |
+| Anything that takes more than a few seconds shows each step and ends with one plain result line. | `Install completed.` |
+| An error is one line, then the exit code says it failed. | `Error: account codex-z does not exist.` |
+
+**Not built:** today some progress goes to standard output in text mode,
+lists use single spaces, and error lines have no common prefix.
+
+```text
+$ legion status
+accounts
+  codex-a   codex   local      ~/.codex-a  legion 0.48.1
+  claude-b  claude  container  login file present
+channels
+  my-telegram  telegram  guardian-a  supports: claude, codex
+guardians
+  guardian-a  asleep
+knowledge: on
+repo private   newest tag: none   handoff: yes
+problems
+  Guardian guardian-b has no profile.md. Fix: run legion install.
+1 problem found.
+```
+
+```text
+$ legion account list
+accounts
+  codex-a   codex   local      legion 0.48.1
+  claude-b  claude  container  login file present
+  codex-w   codex   ssh        worker build-box
+```
+
+```text
+$ legion install
+Install plan:
+  Source: stable release
+  Install the legion plugin for codex in ~/.codex
+  Create notes.md
+  Add the uv tool folder to your PATH
+Apply? [y/N]
+y
+...
+Install completed.
+```
+
+### Questions and approvals
+
+A command that changes the machine shows one plan and asks one question,
+`Apply? [y/N]`. Only `y` or `yes` approves; closed input, an empty line or
+anything else changes nothing and prints `Nothing changed. Run again with
+--yes to apply.` (`-Yes` from the PowerShell installer). `--yes` approves
+without asking and `--dry-run` shows the plan only. Running a command
+again is safe: finished steps print `skip:` and change nothing.
+
+Other questions exist only where a person must choose: the account picker
+of `legion` and `pick`, and whether `uninstall --purge` also deletes the
+knowledge hub. A member gets no question; Legion refuses it first.
+
+### Install finishes setup
+
+`install` is the one way to set Legion up and to repair it. Its plan covers
+the plugin for each eligible CLI and each registered local account, the
+first settings and notes when missing, the knowledge choice
+(`--knowledge` or `--no-knowledge`), the `legion` command and its PATH
+entry, and the home's version record. One plan, one yes, safe to run again.
+
+The bare launcher and text `status` keep finishing the steps that need no
+yes, such as restoring missing notes, then say `Some steps need approval.
+Run legion install.` when more remains. **Not built:** today `setup` holds
+this plan and `install` covers only the plugins and the command.
+
+### Status shows problems
+
+`status` checks everything `validate` checks: the settings file and what it
+refers to, each Guardian's folder and profile, the Guardians that channels
+name, and this repository's project file. Each problem is one plain line
+with its fix, and the last line says how many were found. A problem never
+quotes a value from the settings file, so a mistyped token cannot leak.
+
+A script runs `legion status --json` and reads `data.problems`: a list of
+`{"problem": ..., "fix": ...}` objects, empty when everything is valid.
+`data.warnings` keeps things worth knowing that do not make setup invalid,
+such as a stray bot token file. `status` exits 0 whenever it could build
+the report, problems or not, because the call itself worked. **Not built:**
+`problems` and the checks status does not yet run.
+
+### Push and author check in skills
+
+The skills that commit or push run a plain Git step before publishing:
+compare every commit author in `<base>..HEAD` with `git config user.email`,
+look for `Co-Authored-By` trailers with Git's own trailer reading, and
+search the commits and the pull request body for a `Generated with`
+footer. Git runs the same way in every shell, so the step needs no Legion
+command and a member reaches no Legion command at all. The exact commands
+live in the skills' references. **Not built:** today the skills run
+`legion check push`.
+
+The agent reads Git's output and judges it; no program compares the
+addresses or stops a push. A repository that needs a hard stop adds a check
+to its own CI.
+
+### JSON and exit codes
+
+`--json` exists only on reads; it gives [the answer](#the-answer). Commands
+that change things print text only. Every command uses the same exit codes.
+
+| Exit | Meaning |
+| --- | --- |
+| 0 | Done, nothing to do, or the owner declined the plan. `status` with problems is still 0. |
+| 1 | Failed, including any failed plan step. The last line or `error.message` says why. |
+| 2 | The command line was wrong. Usage goes to standard error. |
+
+`wait` keeps its own codes, listed under [the answer](#the-answer).
+
+### When something goes wrong
+
+| Case | What happens |
+| --- | --- |
+| A plan step fails | Later steps run unless the failed one stops the plan. A `Results:` table shows each step, the last line is `<Plan> failed.` and the exit is 1. Run the command again to finish. |
+| Settings are missing, unreadable or invalid | `status` shows it as a problem with the fix. Other commands stop with the same line and exit 1. |
+| A tool is missing | The line names the tool and the owner command or request that installs it. |
+| A member calls a command | Legion refuses it before reading anything, except the hook, the runner and `mcp`, which keeps its own refusal. |
+| JSON was asked for | Failure is still one answer object on standard output. |
+
+### Adding a command
+
+1. Decide who types it. A person: add it to a group above and give it a
+   one-line help. A skill, hook or program: mark it hidden and add it to
+   the hidden table with its caller.
+2. Prefer a new subcommand under an existing noun to a new top-level word.
+3. Changes go through one plan with one yes, safe to run again. Reads may
+   add `--json` and return the same data as the matching MCP tool.
+4. Use the shared plan, list and answer output so the command looks like
+   the rest.
+5. Update [AI.md](../../AI.md) and `docs/reference.md` in the same pull
+   request. Never rename a spelling another program calls.
+
 ## Channels and command forms
 
-`channel_write`, `inbox` and `inbox_write` find the Guardian's channel or
-inbox from the live launch, for every channel kind.
-
-**Not built:** `channel`, which reads the channel the same way.
+`channel` and `channel_write` find the channel from the live Guardian launch.
+`inbox` and `inbox_write` use the same launch check for Guardian messages.
 [Channels and Guardian messages](channels.md) holds the design.

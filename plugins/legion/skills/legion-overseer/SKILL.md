@@ -53,7 +53,7 @@ Skill rules state their reason. A short form of a rule is valid only if it keeps
 4. Consult `legion-knowledge` at research, when planning, when a backlog item is added or a milestone is named or started, after two failed attempts or a familiar failure. Reflect uses only its own row in [milestone-flow.md](references/milestone-flow.md), never this consultation. Save milestone evidence and the exact next action as each step changes. Archive finished detail using [takeover.md](references/takeover.md).
 5. Before ending, confirm the milestone records its current stage, the handoff reflects the current activity, no completed row remains “running,” fixed steps used indexed scripts, and the handoff is final before the owner hands over or ends overseer work, not while waiting for the owner.
 
-Follow the [Guardian inbox](references/inbox.md). Follow the [account warning check](references/read-tools.md#overseer-account-warnings) at takeover and after each finished task.
+Follow the [Guardian inbox](references/inbox.md) and read owner messages as your channel skill directs. Follow the [account warning check](references/read-tools.md#overseer-account-warnings) at takeover and after each finished task.
 
 For an update request, let running members finish first. They keep their current plugin until they exit. Give the owner the [terminal update steps](references/setup.md#update-legion).
 

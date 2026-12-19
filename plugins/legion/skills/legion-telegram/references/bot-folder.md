@@ -1,6 +1,6 @@
 # Bot folder
 
-Legion clears inherited channel state variables and token overrides before starting an account program. For an admitted Telegram channel, it sets `TELEGRAM_STATE_DIR` to `<session home>/.legion/channels/telegram/<channel id>` using `channel.json`. Console-only sessions, direct runs, members, probes and inbox nudges use the empty `<session home>/.legion/channels/telegram/.none` folder. Keep that folder empty.
+Legion clears inherited channel state variables and token overrides before starting an account program. For an admitted Telegram channel, it sets `TELEGRAM_STATE_DIR` to `<session home>/.legion/channels/telegram/<channel id>` using `channel.json`. Console-only sessions, direct runs, members, probes and message nudges use the empty `<session home>/.legion/channels/telegram/.none` folder. Keep that folder empty.
 
 Follow the [connection steps](connect.md) to prepare the folder, pair and relaunch. Use real folders and files for channel state.
 

@@ -4,6 +4,7 @@ import os
 import time
 from collections.abc import Callable
 from pathlib import Path
+from urllib.parse import parse_qs
 from typing import Any, BinaryIO
 
 import anyio
@@ -16,10 +17,8 @@ from test_mcp_bridge import mcp_call
 from legion.core._home import repo_key, run_folder
 from legion.core._http import https_client
 from legion.core._launch_record import launch_path, publish_launch
-from legion.core._settings_models import Channel
 from legion.mcp import server
-from legion.services.channels import _outgoing, _telegram
-from legion.services.channels._channel import ChannelError
+from legion.services.channels import _telegram
 from legion.services.channels._telegram import OutgoingFile, TelegramError
 
 BOT_KEY = "123456:secret-token"
@@ -106,7 +105,8 @@ def test_channel_write_schema_names_no_chat_or_channel() -> None:
 
 
 @pytest.mark.parametrize("case", ["no-launch", "console-only", "row-removed", "other-guardian", "other-kind", "dead-registration", "other-repository", "linked-receipt"])
-def test_channel_write_refusals(bound: Path, bot: Bot, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], case: str) -> None:
+@pytest.mark.parametrize("tool", ["channel", "channel_write"])
+def test_channel_refusals(bound: Path, bot: Bot, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], case: str, tool: str) -> None:
     expected = "does not own channel main"
     if case == "no-launch":
         monkeypatch.delenv("LEGION_LAUNCH_ID")
@@ -136,9 +136,10 @@ def test_channel_write_refusals(bound: Path, bot: Bot, monkeypatch: pytest.Monke
         except OSError as error:
             pytest.skip(f"symlinks unavailable: {error}")
         expected = "channel_write needs a Guardian launch"
-    code, result = call(capsys, bound, "-p", "action", "send", "-p", "text", "hi")
-    assert code == 1
-    assert expected in result["error"]["message"]
+    args = ["-p", "action", "send", "-p", "text", "hi"] if tool == "channel_write" else []
+    code, result = mcp_call(capsys, tool, *args, home=bound)
+    assert (code, result["error"]["code"]) == (1, "failed")
+    assert expected.replace("channel_write", tool) in result["error"]["message"]
     assert bot.requests == []
 
 
@@ -210,6 +211,22 @@ def test_files_go_out_as_photo_or_document(bound: Path, bot: Bot, pictures: Path
     assert b"parse_mode" in bot.requests[0].content
 
 
+@pytest.mark.parametrize("suffix", [".ogg", ".oga", ".opus", ".mp3", ".m4a", ".wav"])
+def test_send_as_voice_checks_suffix_before_sending(bound: Path, bot: Bot, pictures: Path, capsys: pytest.CaptureFixture[str], suffix: str) -> None:
+    voice = pictures / f"voice{suffix}"
+    voice.write_bytes(b"voice")
+    files = json.dumps([{"path": str(voice), "as": "voice"}])
+    code, result = call(capsys, bound, "-p", "action", "send", "-p", "text", "listen", "-p", "files", files)
+    if suffix == ".wav":
+        assert code == 1
+        assert "voice.wav: Telegram sends voice from .ogg, .mp3 or .m4a" in result["error"]["message"]
+        assert not bot.requests
+    else:
+        assert code == 0
+        assert bot.methods() == ["sendMessage", "sendVoice"]
+        assert b'name="voice"' in bot.requests[1].content
+
+
 def test_the_sent_bytes_are_those_of_the_checked_file(bound: Path, pictures: Path) -> None:
     document = pictures / "notes.txt"
     document.write_bytes(b"checked")
@@ -246,6 +263,9 @@ def test_react_sets_the_reaction_on_the_target_chat(bound: Path, bot: Bot, capsy
     assert (code, result["data"]) == (0, {"ids": []})
     assert bot.methods() == ["setMessageReaction"]
     assert b"chat_id=42" in bot.requests[0].content
+    fields = parse_qs(bot.requests[0].content.decode())
+    assert fields["message_id"] == ["9"]
+    assert json.loads(fields["reaction"][0]) == [{"type": "emoji", "emoji": "👍"}]
 
 
 def test_send_over_deadline_reports_sent_ids(bound: Path) -> None:
@@ -308,12 +328,5 @@ def test_rejected_reaction_is_a_plain_error(bound: Path, bot: Bot, capsys: pytes
     assert BOT_KEY not in json.dumps(result)
 
 
-def test_unknown_kind_cannot_send(bound: Path) -> None:
-    row = Channel.model_construct(id="main", kind="slack", target=TARGET, guardian="fixture")
-    with pytest.raises(ChannelError, match="channel kind slack cannot send"):
-        _outgoing.send(bound, row, text="hi", fmt=None, reply_to=None, files=[], deadline=time.monotonic() + 5)
-
-
-@pytest.mark.parametrize("verb", ["send", "react"])
-def test_the_old_commands_are_gone(verb: str) -> None:
-    assert run(["telegram", verb]) == 2
+def test_the_telegram_group_is_gone() -> None:
+    assert run(["telegram"]) == 2

@@ -7,6 +7,7 @@ from collections.abc import Callable
 from contextlib import ExitStack
 from pathlib import Path
 
+import psutil
 from filelock import FileLock
 
 from legion.core import _settings_io, _stop_event
@@ -31,9 +32,15 @@ from legion.core._settings_models import (
 from legion.core._validate import load_descriptors
 from legion.services.accounts._accounts import get_tool
 from legion.services.accounts._launchers import nonlocal_refusal
+<<<<<<< HEAD
 from legion.services.channels import _bridge, _teams
 from legion.services.lifecycle import _targets
 from legion.services.repository._repository import requesting_launch_id
+||||||| 5bcfea52
+from legion.services.repository._repository import requesting_launch_id
+=======
+from legion.services.repository._repository import RepositoryError, require_registered_guardian
+>>>>>>> upstream/main
 
 
 class ChannelError(Exception):
@@ -177,13 +184,12 @@ def _reserve_teams_removal(home: Path, channel_id: str, claim: ExitStack) -> Non
 
 
 # The channel row this live Guardian launch owns. The receipt counts only when it matches the live registration, and
-# settings are read on every call, so a removed or changed row stops the next send.
-def owned_channel(home: Path, tool: str) -> tuple[GuardianLaunch, Channel]:
-    launch_id = requesting_launch_id()
-    registration = _stop_event.guardian_registration(home, launch_id)
-    launch = read_registered_guardian_launch(home, launch_id, registration[2], registration[3]) if registration else None
-    if registration is None or launch is None or launch.tool != registration[1]:
-        raise ChannelError(f"{tool} needs a Guardian launch; open this repository through Legion")
+# settings are read on every call, so a removed or changed row stops the next operation.
+def owned_channel(home: Path, tool: str, *, launch_id: str | None = None) -> tuple[GuardianLaunch, Channel]:
+    try:
+        launch = require_registered_guardian(home, tool, launch_id=launch_id)
+    except RepositoryError as error:
+        raise ChannelError(str(error)) from None
     if not launch.channel:
         raise ChannelError("this launch has no channel; relaunch with --channel <id>")
     settings = _settings_io.load(home)
@@ -202,7 +208,44 @@ def owned_channel(home: Path, tool: str) -> tuple[GuardianLaunch, Channel]:
     raise ChannelError(f"this launch does not own channel {launch.channel}")
 
 
+<<<<<<< HEAD
 # Explicit readiness checks probe the Teams vault and check Telegram's token path.
+||||||| 5bcfea52
+# Reads files only and starts no CLI. A bot folder's token file is looked for, never opened.
+=======
+def receiver_identity(pid: int) -> tuple[int, float | None] | None:
+    if pid <= 0:
+        return None
+    try:
+        process = psutil.Process(pid)
+        if _stop_event.still_running(process):
+            return pid, process.create_time()
+    except psutil.AccessDenied:
+        # The process can hold the receiver even if its creation time is unavailable.
+        return pid, None
+    except (psutil.NoSuchProcess, OverflowError):
+        pass
+    return None
+
+
+def read_receiver(pid_file: Path, home: Path, *, strict: bool = False) -> tuple[int, float | None] | None:
+    if not owner_path_safe(pid_file, home):
+        if strict:
+            raise ChannelError(link_refusal(pid_file))
+        return None
+    try:
+        pid = int(pid_file.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError) as error:
+        if strict and not isinstance(error, FileNotFoundError):
+            raise ChannelError(f"cannot read {pid_file}") from None
+        return None
+    except ValueError:
+        return None
+    return receiver_identity(pid)
+
+
+# Reads files only and starts no CLI. A bot folder's token file is looked for, never opened.
+>>>>>>> upstream/main
 def check(home: Path, kind: str, accounts: list[str]) -> list[str]:
     settings = _settings_io.load(home)
     descriptor = _descriptor(kind)

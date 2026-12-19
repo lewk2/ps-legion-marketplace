@@ -160,6 +160,7 @@ def test_telegram_pairing_comes_before_attention(pairing: tuple[Path, Path, Path
     ("access", "answer"),
     [
         (None, {}),
+        ("{", "unreadable"),
         ('{"allowFrom":[],"pending":{"code":{"chatId":"42"}}}', {}),
         (
             '{"allowFrom":["42","77"]}',
@@ -167,11 +168,13 @@ def test_telegram_pairing_comes_before_attention(pairing: tuple[Path, Path, Path
         ),
     ],
 )
-def test_telegram_turn_end_requires_one_approved_chat(pairing: tuple[Path, Path, Path], access: str | None, answer: dict[str, str]) -> None:
+def test_telegram_turn_end_requires_one_approved_chat(pairing: tuple[Path, Path, Path], access: str | None, answer: dict[str, str] | str) -> None:
     home, repo, folder = pairing
     if access is not None:
         (folder / "access.json").write_text(access, encoding="utf-8")
     saved = settings_path(home).read_bytes()
+    if answer == "unreadable":
+        answer = {"systemMessage": f"cannot read allowed chat IDs from {folder / 'access.json'}"}
     assert pairing_stop(home, repo) == answer
     assert settings_path(home).read_bytes() == saved
 

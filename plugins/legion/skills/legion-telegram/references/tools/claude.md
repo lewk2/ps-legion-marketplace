@@ -32,12 +32,14 @@ After approval, run `/plugin install telegram@claude-plugins-official` inside th
 
 Use an interactive local Claude subscription account for [pairing](../connect.md). The second launch holds `pairing.lock` until Claude exits. Follow the setup steps above. Only the owner approves access. [Telegram access commands](https://github.com/anthropics/claude-plugins-official/blob/main/external_plugins/telegram/skills/access/SKILL.md)
 
-At turn end Legion checks that the same single chat remains approved in `allowFrom` in `access.json` before saving the binding. If several chats are approved, have the owner use `/telegram:access` to leave only the intended chat approved. This revokes access for the other chats. If Legion reports a retry, another turn will check access again.
+At turn end Legion checks that the same single chat remains approved in `allowFrom` in `access.json` before saving the binding. If Legion says it cannot read the access file, have the owner check the Telegram plugin's access settings. If several chats are approved, have the owner use `/telegram:access` to leave only the intended chat approved. This revokes access for the other chats. If Legion reports a retry, another turn will check access again.
 
 ## Receive and reply
 
 The plugin answers `/start`, `/help` and `/status` itself. If the receiver fails to start within 60 seconds or the session stays open for three seconds after it exits, Legion warns once in the terminal and sends the warning to the connected chat. Close and reopen the session.
 
-Follow [sending](../send.md). Reply and react through `channel_write`, never through the plugin's own reply and reaction tools, so every message goes to the chat bound to this launch. Supply an explicit format. Use the message ID of the owner's message for `reply_to` and for `react`, and absolute paths in `files` up to 50 MB each (10 MB for a photo). Images appear inline and other files arrive as documents. Check returned message IDs.
+If takeover reports unread channel messages, read them with `channel`.
 
-For incoming audio pass `attachment_file_id` to `download_attachment` as `file_id` to obtain a local path. To send audio, include the absolute path in `files`. [Plugin tools](https://github.com/anthropics/claude-plugins-official/blob/main/external_plugins/telegram/server.ts)
+Follow [sending](../send.md). Reply and react through `channel_write`, never through the plugin's own reply and reaction tools, so every message goes to the chat bound to this launch. Supply an explicit format. Use the message ID of the owner's message for `reply_to` and for `react`, and absolute paths in `files` up to 50 MB each (10 MB for a photo). Images go as photos by default and other files go as documents. Check returned message IDs.
+
+For incoming audio pass `attachment_file_id` to `download_attachment` as `file_id` to obtain a local path. To send a voice message, put the audio's absolute path and `"as": "voice"` in `files`. You can also send audio as a document. [Plugin tools](https://github.com/anthropics/claude-plugins-official/blob/main/external_plugins/telegram/server.ts)

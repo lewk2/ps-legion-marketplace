@@ -392,7 +392,7 @@ A blocked run fails with `limit reached on <account>, resets <time>` in `wait`. 
 
 ##### Wait, settle and close
 
-1. Use `legion mcp dispatch -p action progress -p id <id>` for the latest 64 KiB of available member output and skipped-byte count. Use `legion wait <id>` for the journaled outcome. Claude Code overseers wait in the background and repeat after `overdue`. Codex and Copilot use bounded `--timeout 60` cycles and check the inbox between waits.
+1. Use `legion mcp dispatch -p action progress -p id <id>` for the latest 64 KiB of available member output and skipped-byte count. Use `legion wait <id>` for the journaled outcome. Claude Code overseers wait in the background and repeat after `overdue`. Codex and Copilot use bounded `--timeout 60` cycles and check the inbox between waits. A connected Codex Guardian also checks its channel.
 2. After restart, reconcile dispatch IDs from the takeover brief and handoff. The runner normally collects automatically, even after the starting Guardian exits. Any Guardian of the run's repository can run `legion mcp dispatch -p action collect -p id <id>` to settle it.
 3. Once collected, call `dispatch` with `action: close` and the ID or run `legion mcp dispatch -p action close -p id <id>` from a Guardian session for the run's repository. Closing removes the private attachment snapshot, preserves the journal and evidence, and prints one line of account limits after the result. [Dispatch tool inputs and results](../AI.md#mcp-tools)
 
@@ -491,7 +491,6 @@ The check is read-only. It prints one line per finding and exits 1 if it finds a
 | `legion channel add --id <id> --kind telegram --target <chat> --guardian <id>` | Bind a verified Telegram destination to a Guardian |
 | `legion channel check --kind telegram --account <account> [--account <account>]... [--json]` | Show prerequisites for the requested accounts without launching a tool. Only Claude checks for Bun. JSON puts each report line in `data` in the order shown in text. |
 | `legion channel remove --id <id>` | Remove a channel binding while its Guardian is asleep |
-| `legion telegram menu --channel <id>` | Set the selected channel bot's command menu |
 
 On first assignment, an eligible Claude subscription account lets Legion offer `Console only` and pairing options such as `Pair a Telegram channel`. `Console only` skips pairing and keeps existing channels supported by the chosen account. The channel list shows available IDs on their own and marks bound channels with `(occupied by <Guardian name>)`. Legion uses the Guardian ID when the profile has no name heading. Pick an available ID to continue pairing, or choose `Create a new channel` to use the suggested `<guardian>-<kind>` ID. Picking an occupied channel shows `<id> is occupied by <name>.` and asks again. Legion finishes asking about the Guardian, connection, account and repository before saving the assignment or preparing the repository.
 
@@ -511,7 +510,7 @@ Claude receives Teams channel events and Codex reads verified Teams messages wit
 
 ### Telegram command menu
 
-Legion checks the bot's command menu on each Guardian launch with Telegram connected. If the check fails, Legion prints a warning and continues the launch. To refresh a menu outside a launch, run `legion --home <session home> telegram menu --channel <id>`. Use the session's `LEGION_HOME` value for `<session home>`. The channel ID selects the folder under `<session home>/.legion/channels/telegram/`.
+Legion checks the bot's command menu on each Guardian launch with Telegram connected. If the check fails, Legion prints a warning and continues the launch. The launch's channel ID selects the folder under `<session home>/.legion/channels/telegram/`.
 
 Legion reads the bot token from the selected folder's `.env` in-process and keeps it out of the output. It compares the five fixed commands against the bot's default menu and the menu for each chat in `access.json` under `allowFrom`. A chat-specific menu takes precedence over the private-chat menu the Telegram plugin sets on startup. Legion updates only scopes that differ and ends with `set: telegram menu` or `skip: telegram menu (already done)`.
 
@@ -519,11 +518,21 @@ Legion reads the bot token from the selected folder's `.env` in-process and keep
 
 Run `legion status` to find bot token files in tool-default channel folders. A second poller can take messages meant for the Guardian. Move the token into the Guardian's channel folder or delete the extra file.
 
+<<<<<<< HEAD
 - Launch refuses a bot folder missing its token or naming a live receiver for either tool. The refusal names the file and next action. Console-only sessions, members, direct account runs, probes and inbox nudges use `~/.legion/channels/telegram/.none`. Keep it empty.
 - Codex waits five seconds before retrying a crashed bridge, with up to five restarts in any rolling ten minutes. The terminal warns once when retries run out.
 - For Telegram on Claude, Legion warns once in the terminal and connected chat if the receiver fails to start within 60 seconds or the session stays open three seconds after the receiver exits. Close and reopen the session to reconnect.
+||||||| 5bcfea52
+- Launch refuses a bot folder missing its token or naming a live receiver for either tool. The refusal names the file and next action. Console-only sessions, members, direct account runs, probes and inbox nudges use `~/.legion/channels/telegram/.none`. Keep it empty.
+- Codex waits five seconds before retrying a crashed bridge, with up to five restarts in any rolling ten minutes. The terminal warns once when retries run out.
+- Claude warns once in the terminal and connected Telegram chat if the receiver fails to start within 60 seconds or the session stays open three seconds after the receiver exits. Close and reopen the session to reconnect.
+=======
+- Launch refuses a bot folder missing its token or naming a live receiver for either tool. The refusal names the file and next action. Console-only sessions, members, direct account runs, probes and message nudges use `~/.legion/channels/telegram/.none`. Keep it empty.
+- Codex waits five seconds before retrying a crashed listener, with up to five restarts in any rolling ten minutes. While the session is active, Legion warns in the terminal and tries once to warn the connected Telegram chat if retries run out, the listener refuses the channel, another program is polling, or the bot token is rejected. If the chat send fails, the terminal shows the reason.
+- Claude warns once in the terminal, tries once to send the warning to the connected Telegram chat, and shows the reason on the console if that fails, when the receiver fails to start within 60 seconds or the session stays open three seconds after the receiver exits. Close and reopen the session to reconnect.
+>>>>>>> upstream/main
 
-Claude sessions can download incoming Telegram audio to a file. The Codex inbox receives text or captions only. Both send audio as a document through `channel_write`. [Claude audio](../plugins/legion/skills/legion-telegram/references/tools/claude.md#receive-and-reply) and [Codex audio](../plugins/legion/skills/legion-telegram/references/tools/codex.md)
+Claude sessions can download incoming Telegram attachments through their plugin. The Codex listener queues approved messages for the Guardian and channel, with local file paths or the reason a file was skipped. The Guardian can read that queue with `channel` or `legion mcp channel`, including after reopening on Claude. A different Guardian has its own queue for the same channel. Both can send supported audio as a voice message with `channel_write` or send it as a document. [Claude audio](../plugins/legion/skills/legion-telegram/references/tools/claude.md#receive-and-reply) and [Codex audio](../plugins/legion/skills/legion-telegram/references/tools/codex.md)
 
 For offline voice recognition and spoken replies on any channel, see [legion-voice](../plugins/legion/skills/legion-voice/SKILL.md). For incoming voice messages, the overseer checks for usable audio before asking to set up transcription. When audio is unavailable, it uses a usable caption or asks for text or a caption. The overseer sets up voice with the owner's approval in `<home>/.legion/temp/voice`, shared across repositories. uv and ffmpeg are host prerequisites.
 

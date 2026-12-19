@@ -616,6 +616,7 @@ def backlog_show(item: str, as_json: bool, all_items: bool) -> None:
     _print_strategy(lambda: strategy.backlog_show(Path.cwd(), item, all_items), _view.backlog_lines, as_json)
 
 
+<<<<<<< HEAD
 @main.group(help="Manage the Telegram bot or bridge its messages into the inbox")
 def telegram() -> None:
     pass
@@ -689,6 +690,40 @@ def teams_channel(context: click.Context) -> None:
     context.exit(serve(context.meta["session_home"]))
 
 
+||||||| 5bcfea52
+@main.group(help="Manage the Telegram bot or bridge its messages into the inbox")
+def telegram() -> None:
+    pass
+
+
+@telegram.command("menu", help="Set the bot's command menu")
+@click.option("--channel", required=True, help="Use this channel's Telegram bot folder.")
+@click.pass_context
+def telegram_menu(context: click.Context, channel: str) -> None:
+    from legion.services.channels import _telegram
+    from legion.services.channels._channel import ChannelError
+
+    try:
+        result = _telegram.menu(channel, _home.legion_home(context.meta["session_home"]))
+    except (_telegram.TelegramError, ChannelError, OSError, RuntimeError) as error:
+        click.echo(f"telegram: {' '.join(str(error).split())}", err=True)
+        context.exit(1)
+    click.echo(result)
+
+
+@telegram.command("bridge", help="Poll a channel's bot and write owner messages into its Guardian's inbox")
+@click.option("--channel", required=True)
+@click.option("--repo", required=True, type=click.Path(path_type=Path))
+@click.option("--launch", "launch_id", required=True)
+@click.pass_context
+def telegram_bridge(context: click.Context, channel: str, repo: Path, launch_id: str) -> None:
+    from legion.services.channels import _bridge
+
+    context.exit(_bridge.run(channel, repo, launch_id, home=context.obj))
+
+
+=======
+>>>>>>> upstream/main
 _repo_option = click.option("--repo", type=click.Path(path_type=Path), default=None, help="the repository (default: current folder)")
 
 
@@ -756,6 +791,17 @@ def repository_setup(context: click.Context, repo: Optional[Path], mode: Literal
 @main.group(help="Add, remove or check the owner's channel bindings")
 def channel() -> None:
     pass
+
+
+@channel.command("listen", hidden=True)
+@click.option("--channel", required=True)
+@click.option("--repo", required=True, type=click.Path(path_type=Path))
+@click.option("--launch", "launch_id", required=True)
+@click.pass_context
+def channel_listen(context: click.Context, channel: str, repo: Path, launch_id: str) -> None:
+    from legion.services.channels import _listener
+
+    context.exit(_listener.run(channel, repo, launch_id, home=context.obj))
 
 
 def _report_channel(context: click.Context, change: Callable[[], list[str]], *, as_json: bool = False) -> None:

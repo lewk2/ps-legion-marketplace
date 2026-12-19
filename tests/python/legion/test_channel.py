@@ -343,6 +343,7 @@ def test_check_reports_bun_and_each_account_plugin(home: Path, monkeypatch: pyte
     assert _channel.check(home, "telegram", ["claude1"]) == ["bun        not found", "claude1    telegram plugin found"]
 
 
+<<<<<<< HEAD
 def test_teams_channel_uses_shared_vault_state_and_tool_receivers() -> None:
     teams = _channel._descriptor("teams")
     assert teams.state is not None
@@ -355,12 +356,25 @@ def test_teams_channel_uses_shared_vault_state_and_tool_receivers() -> None:
 
 
 def test_rejects_unsupported_bridge(tmp_path: Path) -> None:
+||||||| 5bcfea52
+def test_rejects_non_telegram_bridge(tmp_path: Path) -> None:
+=======
+def test_rejects_non_telegram_listener(tmp_path: Path) -> None:
+>>>>>>> upstream/main
     path = tmp_path / "channel.json"
     path.write_text('{"schemaVersion":1,"id":"fixture"}', encoding="utf-8")
     tools = tmp_path / "references/tools"
     tools.mkdir(parents=True)
+<<<<<<< HEAD
     (tools / "fourth.md").write_text('~~~json\n{"attach":[],"bridge":true,"receiverPidFile":"test.pid"}\n~~~', encoding="utf-8")
     with pytest.raises(ValueError, match="bridge is only supported for Telegram and Teams"):
+||||||| 5bcfea52
+    (tools / "fourth.md").write_text('~~~json\n{"attach":[],"bridge":true,"receiverPidFile":"test.pid"}\n~~~', encoding="utf-8")
+    with pytest.raises(ValueError, match="bridge is only supported for Telegram"):
+=======
+    (tools / "fourth.md").write_text('~~~json\n{"attach":[],"listener":true,"receiverPidFile":"test.pid"}\n~~~', encoding="utf-8")
+    with pytest.raises(ValueError, match="listener is only supported for Telegram"):
+>>>>>>> upstream/main
         _validate.read_channel(path)
 
 

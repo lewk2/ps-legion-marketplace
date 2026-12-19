@@ -30,7 +30,7 @@ from settings_fakes import save_settings
 from teams_fakes import patch_probe, write_teams_binding
 
 from legion.services.channels import (
-    _bridge,
+    _listener,
     _channel,
     _inbox,
     _overseer,
@@ -267,7 +267,7 @@ def test_tab_admission_refuses_when_the_row_changed_after_build(
 
 
 @pytest.mark.integration
-@pytest.mark.parametrize(("kind", "filename"), [("telegram", "bot.pid"), ("telegram", "bridge.pid"), ("fixture-renamed", "one.pid"), ("fixture-renamed", "two.pid")])
+@pytest.mark.parametrize(("kind", "filename"), [("telegram", "bot.pid"), ("telegram", "listener.pid"), ("fixture-renamed", "one.pid"), ("fixture-renamed", "two.pid")])
 @pytest.mark.parametrize("contents", ["live", "stale", "garbage", "unreadable"])
 def test_live_receiver_pid_of_either_tool_refuses_with_the_declared_file_name(
     repo: Path,
@@ -319,14 +319,36 @@ def test_missing_token_file_refuses_for_claude_and_codex_naming_the_file(
     if kind != "telegram":
         renamed_channel(home, tmp_path, monkeypatch)
     token = home / f".legion/channels/{kind}/main" / (".env" if kind == "telegram" else "secret.txt")
+<<<<<<< HEAD
 
     # Stock Codex previously tried to start a bridge, so trap that external launch as well.
     class Child(subprocess.Popen[bytes]):
         def __init__(self, words: list[str], **kwargs: Any) -> None:
             assert "bridge" not in words
             super().__init__(words, **kwargs)
+||||||| 5bcfea52
+    # Stock Codex previously tried to start a bridge, so trap that external launch as well.
+    real_popen = subprocess.Popen
+=======
+    # Check that a missing token refuses the launch before the listener starts.
+    real_popen = subprocess.Popen
+>>>>>>> upstream/main
 
+<<<<<<< HEAD
     monkeypatch.setattr(subprocess, "Popen", Child)
+||||||| 5bcfea52
+    def child(words: list[str], **kwargs: Any) -> Any:
+        assert "bridge" not in words
+        return real_popen(words, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", child)
+=======
+    def child(words: list[str], **kwargs: Any) -> Any:
+        assert words[5:7] != ["channel", "listen"]
+        return real_popen(words, **kwargs)
+
+    monkeypatch.setattr(subprocess, "Popen", child)
+>>>>>>> upstream/main
     assert run(["--home", str(home), "--repo", str(unassigned_repo), "--guardian", "fixture", "--account", f"{tool}-a"]) == 1
     setup = TELEGRAM_SETUP if kind == "telegram" else "configure the fixture"
     assert capsys.readouterr().err.splitlines() == [f"{token} is missing; {setup}"]
@@ -404,12 +426,12 @@ def test_status_warns_once_per_tool_default_token_folder(repo: Path, home: Path,
 
 @pytest.mark.integration
 @pytest.mark.parametrize("mode", ["connected", "console", "resume"])
-def test_receipt_names_the_admitted_channel_before_the_bridge_starts(repo: Path, home: Path, recording_account: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
+def test_receipt_names_the_admitted_channel_before_the_listener_starts(repo: Path, home: Path, recording_account: Path, monkeypatch: pytest.MonkeyPatch, mode: str) -> None:
     folder = home / ".legion/channels/telegram/main"
     folder.mkdir(parents=True)
     (folder / ".env").write_text("TELEGRAM_BOT_TOKEN=123:fixture\n", encoding="utf-8")
     real_popen = subprocess.Popen
-    bridge_receipts = []
+    listener_receipts = []
     menu_calls = []
 
     def bot(_token: str, method: str, _fields: dict[str, str], _files: list[tuple[str, Path]]) -> JsonValue:
@@ -417,13 +439,13 @@ def test_receipt_names_the_admitted_channel_before_the_bridge_starts(repo: Path,
         return [] if method == "getMyCommands" else True
 
     def child(words: list[str], **kwargs: Any) -> Any:
-        if words[1:3] == ["-m", "legion.cli"] and "bridge" in words:
+        if words[1:3] == ["-m", "legion.cli"] and words[5:7] == ["channel", "listen"]:
             assert menu_calls == ["getMyCommands", "setMyCommands"]
             [registration] = _home.run_folder(home).glob("*.pid")
             launch_id = registration.read_text(encoding="utf-8").splitlines()[3]
             path = _launch_record.launch_path(home, launch_id)
             assert kwargs["env"]["LEGION_LAUNCH_ID"] == launch_id
-            bridge_receipts.append(json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None)
+            listener_receipts.append(json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None)
             return real_popen([sys.executable, "-c", "pass"], **kwargs)
         return real_popen(words, **kwargs)
 
@@ -441,7 +463,7 @@ def test_receipt_names_the_admitted_channel_before_the_bridge_starts(repo: Path,
     if mode == "console":
         assert menu_calls == []
         assert recorded["environment"]["TELEGRAM_STATE_DIR"] == str(folder.with_name(".none"))
-    assert bridge_receipts == ([] if mode == "console" else [receipt])
+    assert listener_receipts == ([] if mode == "console" else [receipt])
     if mode == "resume":
         assert receipt["launchId"] != "a" * 32
         arguments = recorded["argv"]
@@ -781,18 +803,19 @@ def live_codex(repo: Path, home: Path, recording_account: Path) -> Iterator[tupl
     script.write_text(
         "import json, sys, time\nfrom pathlib import Path\n"
         "if sys.argv[1:2] == ['queue']:\n"
-        f"    Path({str(queued)!r}).write_text(json.dumps(sys.argv[1:]), encoding='utf-8')\n"
+        f"    with Path({str(queued)!r}).open('a', encoding='utf-8') as stream:\n"
+        "        stream.write(json.dumps(sys.argv[1:]) + '\\n')\n"
         "    raise SystemExit(0)\n" + script.read_text(encoding="utf-8") + f"Path({str(started)!r}).touch()\nwhile not Path({str(release)!r}).exists(): time.sleep(0.05)\n",
         encoding="utf-8",
     )
     launch = _overseer.Launch(account="codex-a", tool="codex", home=str(home), arguments=[], guardian="fixture", channels={"telegram": "main"})
-    # The launcher installs POSIX signal handlers on its main thread. The tests drive the bridge themselves.
+    # The launcher installs POSIX signal handlers on its main thread. The tests drive the listener themselves.
     launcher = (
         "import sys\n"
         "from pathlib import Path\n"
-        "from legion.services.channels import _overseer, _telegram\n"
+        "from legion.services.channels import _overseer, _receivers, _telegram\n"
         "_telegram.call_bot = lambda _token, method, *_args: [] if method == 'getMyCommands' else True\n"
-        "_overseer.start_bridge = lambda *_args: None\n"
+        "_receivers.start_listener = lambda *_args: None\n"
         "launch = _overseer.Launch.model_validate_json(sys.argv[2])\n"
         "raise SystemExit(_overseer.start_launch(Path(sys.argv[1]), launch, in_place=True))\n"
     )
@@ -820,22 +843,29 @@ def live_codex(repo: Path, home: Path, recording_account: Path) -> Iterator[tupl
 
 
 @pytest.mark.integration
-def test_real_registration_reaches_status_bridge_and_inbox(repo: Path, home: Path, live_codex: tuple[_overseer.Launch, Path]) -> None:
+def test_real_registration_reaches_status_listener_and_queues(repo: Path, home: Path, live_codex: tuple[_overseer.Launch, Path]) -> None:
     launch, queued = live_codex
     alias = repo / ".." / repo.name
 
-    def stop_polling(*_args: object) -> JsonValue:
-        raise KeyboardInterrupt
+    def poll_once(_token: str, _method: str, fields: dict[str, str], _files: object) -> JsonValue:
+        if "offset" in fields:
+            raise KeyboardInterrupt
+        return [{"update_id": number, "message": {"message_id": number, "chat": {"id": 123, "type": "private"}, "from": {"id": 123}, "text": "hello"}} for number in (1, 2)]
 
     [guardian] = status(repo, home).guardians
-    bridge = _bridge.run("main", alias, launch.launch_id, home=home, post=stop_polling)
+    listener = _listener.run("main", alias, launch.launch_id, home=home, post=poll_once)
+    [owner_pointer] = queued.read_text(encoding="utf-8").splitlines()
+    assert json.loads(owner_pointer) == ["queue", "--thread", THREAD, "--message", "New owner message on channel main; read it with the channel tool."]
+    assert len(list((_home.message_folder(home, "fixture", "main") / "new").glob("*.json"))) == 2
+    assert not _inbox.has_pending("fixture", home)
     _inbox.send("fixture", "repo-a", "hello", home)
-    nudge = json.loads(queued.read_text(encoding="utf-8")) if queued.is_file() else None
+    [_, guardian_pointer] = queued.read_text(encoding="utf-8").splitlines()
+    nudge = json.loads(guardian_pointer)
 
-    assert (guardian.awake_in, guardian.channel, bridge, nudge) == (
+    assert (guardian.awake_in, guardian.channel, listener, nudge) == (
         str(_home.resolve_directory(repo)),
         "main",
-        _bridge.STOPPED,
+        _receivers.STOPPED,
         ["queue", "--thread", THREAD, "--message", "New Guardian message from repo-a; read it with the inbox tool."],
     )
 
@@ -847,16 +877,16 @@ def test_registration_rejects_wrong_repo_and_stale_receipt(repo: Path, home: Pat
     other.mkdir()
 
     def unexpected_poll(*_args: object) -> JsonValue:
-        pytest.fail("bridge polled without a matching repository and receipt")
+        pytest.fail("listener polled without a matching repository and receipt")
 
     receipt = _launch_record.launch_path(home, launch.launch_id)
     published = json.loads(receipt.read_text(encoding="utf-8"))
     receipt.write_text(json.dumps(published | {"repo": str(other)}), encoding="utf-8")
-    assert _bridge.run("main", other, launch.launch_id, home=home, post=unexpected_poll) == _bridge.REFUSED
+    assert _listener.run("main", other, launch.launch_id, home=home, post=unexpected_poll) == _receivers.REFUSED
     receipt.write_text(json.dumps(published | {"launchId": "a" * 32}), encoding="utf-8")
     [guardian] = status(repo, home).guardians
     assert (guardian.awake_in, guardian.channel) == (None, None)
-    assert _bridge.run("main", repo, launch.launch_id, home=home, post=unexpected_poll) == _bridge.REFUSED
+    assert _listener.run("main", repo, launch.launch_id, home=home, post=unexpected_poll) == _receivers.REFUSED
     _inbox.send("fixture", "repo-a", "hello", home)
     assert not queued.exists()
     with pytest.raises(_overseer.OverseerError, match=r"^fixture is already awake; close that session first$"):
@@ -1347,7 +1377,7 @@ def test_selected_launch_ignores_inherited_and_default_bot_folders(home: Path, r
 
 
 @pytest.mark.integration
-def test_contaminated_unselected_kind_refuses_before_starting_the_selected_bridge(
+def test_contaminated_unselected_kind_refuses_before_starting_the_selected_listener(
     home: Path, repo: Path, recording_account: Path, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     settings = _settings_io.load(home)
@@ -1423,11 +1453,67 @@ def test_claude_receiver_stops_without_warning_on_normal_close(home: Path, repo:
         monkeypatch.setattr(_overseer, "run_account", child)
         try:
             assert _overseer.start_launch(repo, launch, in_place=True) == 0
-            assert "telegram receiver for channel" not in capsys.readouterr().err
+            assert "telegram: receiver for channel" not in capsys.readouterr().err
         finally:
             if receiver.poll() is None:
                 receiver.kill()
             receiver.wait(timeout=5)
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize(
+    ("exit_code", "send_fails", "expected_starts", "reason"),
+    [
+        (1, False, 6, "the listener stopped 6 times in 10 minutes"),
+        (1, True, 6, "the listener stopped 6 times in 10 minutes"),
+        (_receivers.CONFLICT, False, 1, "another receiver is polling this bot"),
+        (_receivers.UNAUTHORIZED, True, 1, "the bot token was rejected"),
+        (_receivers.STOPPED, False, 1, ""),
+    ],
+)
+def test_codex_listener_warns_once_on_the_bound_chat_unless_stopped_intentionally(
+    repo: Path, home: Path, recording_account: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], exit_code: int, send_fails: bool, expected_starts: int, reason: str
+) -> None:
+    folder = home / ".legion/channels/telegram/main"
+    folder.mkdir(parents=True)
+    (folder / ".env").write_text("TELEGRAM_BOT_TOKEN=123:fixture\n", encoding="utf-8")
+    script = recording_account.parent / "bin/record.py"
+    with script.open("a", encoding="utf-8") as stream:
+        stream.write("import time\ntime.sleep(2)\n")
+    monkeypatch.setattr(_receivers, "RESTART_DELAY", 0)
+    starts = []
+    sends = []
+    timeouts = []
+
+    def crashed(*_args: object) -> SimpleNamespace:
+        starts.append(1)
+        return SimpleNamespace(pid=os.getpid() + 1_000_000, poll=lambda: exit_code, kill=lambda: None, wait=lambda **_: exit_code)
+
+    def post(_token, method, fields, files, **options):
+        if method in ("getMyCommands", "setMyCommands"):
+            return [] if method == "getMyCommands" else True
+        sends.append((method, fields, files))
+        timeouts.append(options.get("timeout"))
+        if send_fails:
+            raise _telegram.TelegramError("fixture send failed")
+        return {"message_id": 7}
+
+    monkeypatch.setattr(_receivers, "start_listener", crashed)
+    monkeypatch.setattr(_telegram, "call_bot", post)
+    monkeypatch.chdir(repo)
+    assert run(["--home", str(home), "--account", "codex-a"]) == 0
+    assert len(starts) == expected_starts
+    lines = capsys.readouterr().err.splitlines()
+    if not reason:
+        assert not sends
+        assert not lines
+        return
+    assert sends == [("sendMessage", {"chat_id": "123", "text": f"Telegram stopped listening for this session: {reason}. Close and reopen it to hear you again."}, [])]
+    assert lines.count(f"telegram: {reason}; close and reopen this session") == 1
+    assert len(timeouts) == 1
+    assert timeouts[0] is not None
+    assert 0 < timeouts[0] <= _receivers.WARNING_SECONDS
+    assert lines.count("Telegram: fixture send failed") == (1 if send_fails else 0)
 
 
 @pytest.mark.integration
@@ -1458,9 +1544,9 @@ def test_claude_receiver_warning_while_the_fake_tool_runs(repo: Path, home: Path
         assert sends == []
         assert output.err == ""
     else:
-        assert sends == [("sendMessage", {"chat_id": "123", "text": "Telegram stopped listening for this session; close and reopen it to hear you again."}, [])]
+        assert sends == [("sendMessage", {"chat_id": "123", "text": "Telegram stopped listening for this session: receiver for channel main stopped. Close and reopen it to hear you again."}, [])]
         assert output.err.splitlines() == [
-            "telegram receiver for channel main stopped; close and reopen this session",
+            "telegram: receiver for channel main stopped; close and reopen this session",
             "Telegram: fixture send failed",
         ]
 
@@ -2079,7 +2165,7 @@ def test_terminal_payload_survives_rejoin_and_module_entry(repo: Path, home: Pat
 
 @pytest.mark.integration
 @pytest.mark.parametrize("fails", [False, True])
-def test_bridge_surrounds_child_even_on_failure(repo: Path, home: Path, monkeypatch: pytest.MonkeyPatch, fails: bool) -> None:
+def test_listener_surrounds_child_even_on_failure(repo: Path, home: Path, monkeypatch: pytest.MonkeyPatch, fails: bool) -> None:
     events = []
     folder = home / ".legion/channels/telegram/main"
     folder.mkdir(parents=True)
@@ -2124,16 +2210,16 @@ def test_supervision_stops_before_the_registration_is_released(home: Path, repo:
     folder.mkdir(parents=True)
     (folder / ".env").write_text("TELEGRAM_BOT_TOKEN=123:fixture\n", encoding="utf-8")
     monkeypatch.setattr(_telegram, "call_bot", lambda _token, method, _fields, _files: [] if method == "getMyCommands" else True)
-    bridge_pid = folder / "bridge.pid"
+    listener_pid = folder / "listener.pid"
     crashed = folder / "crashed"
-    bridge_script = folder / "fake_bridge.py"
-    bridge_script.write_text(
+    listener_script = folder / "fake_listener.py"
+    listener_script.write_text(
         "import os, time\nfrom pathlib import Path\n"
         f"marker = Path({str(crashed)!r})\n"
         "if not marker.exists():\n"
         "    marker.touch()\n"
         "    raise SystemExit(1)\n"
-        f"pid_file = Path({str(bridge_pid)!r})\n"
+        f"pid_file = Path({str(listener_pid)!r})\n"
         "pending_pid = pid_file.with_suffix('.tmp')\n"
         "pending_pid.write_text(str(os.getpid()), encoding='ascii')\n"
         "pending_pid.replace(pid_file)\n"
@@ -2142,7 +2228,7 @@ def test_supervision_stops_before_the_registration_is_released(home: Path, repo:
     )
     actual_popen = subprocess.Popen
     stopped = []
-    bridge_children = []
+    listener_children = []
     client_ready = threading.Event()
 
     def request_global_stop() -> None:
@@ -2166,7 +2252,7 @@ def test_supervision_stops_before_the_registration_is_released(home: Path, repo:
         actual_open = Path.open
 
         def open_path(path: Path, *args: Any, **kwargs: Any) -> Any:
-            if bridge_children and path == folder / "bridge.err":
+            if listener_children and path == folder / "listener.err":
                 request_global_stop()
             return actual_open(path, *args, **kwargs)
 
@@ -2174,9 +2260,9 @@ def test_supervision_stops_before_the_registration_is_released(home: Path, repo:
         monkeypatch.setattr(Path, "open", open_path)
 
     def start(words: list[str], **kwargs: Any) -> Any:
-        if words[1:3] == ["-m", "legion.cli"] and "bridge" in words:
-            child = actual_popen([words[0], str(bridge_script)], **kwargs)
-            bridge_children.append(child)
+        if words[1:3] == ["-m", "legion.cli"] and words[5:7] == ["channel", "listen"]:
+            child = actual_popen([words[0], str(listener_script)], **kwargs)
+            listener_children.append(child)
             actual_wait = child.wait
 
             def wait(**wait_kwargs: Any) -> int:
@@ -2194,13 +2280,13 @@ def test_supervision_stops_before_the_registration_is_released(home: Path, repo:
                 client_ready.set()
                 return child
             code = (
-                f"import time\nfrom pathlib import Path\npid_file = Path({str(bridge_pid)!r})\n"
+                f"import time\nfrom pathlib import Path\npid_file = Path({str(listener_pid)!r})\n"
                 "for _ in range(200):\n"
                 "    if pid_file.exists():\n"
                 "        break\n"
                 "    time.sleep(0.05)\n"
                 "else:\n"
-                "    raise SystemExit('bridge never restarted')\n"
+                "    raise SystemExit('listener never restarted')\n"
             )
             return actual_popen([sys.executable, "-c", code], **kwargs)
         return actual_popen(words, **kwargs)
@@ -2209,12 +2295,12 @@ def test_supervision_stops_before_the_registration_is_released(home: Path, repo:
     monkeypatch.chdir(repo)
     try:
         assert run(["--home", str(home), "--account", "codex-a"]) == 0
-        assert len(bridge_children) == (1 if stop_at else 2)
+        assert len(listener_children) == (1 if stop_at else 2)
         assert stopped
         assert all(registered == [("fixture", _home.repo_key(repo))] for _, registered in stopped)
         assert all(worker != threading.get_ident() for worker, _ in stopped)
-        assert all(child.poll() is not None for child in bridge_children)  # wait-ok: bridge shutdown waits for its child before the launch returns
-        assert not bridge_pid.exists()
+        assert all(child.poll() is not None for child in listener_children)  # wait-ok: listener shutdown waits for its child before the launch returns
+        assert not listener_pid.exists()
         assert list(_stop_event.awake_guardians(home)) == []
         if stop_at:
             assert saved_launch(repo, home).session == THREAD
@@ -2222,16 +2308,16 @@ def test_supervision_stops_before_the_registration_is_released(home: Path, repo:
             assert output.err.splitlines() == [_launch.UPDATE_STOP]
             assert "launched " not in output.out
     finally:
-        for child in bridge_children:
+        for child in listener_children:
             child.kill()
             child.wait(timeout=5)
 
 
 @pytest.mark.parametrize("pid", [123, 456])
-@pytest.mark.parametrize("stop_error", [None, PermissionError("access denied"), subprocess.TimeoutExpired("bridge", 5)])
-def test_bridge_stops_only_owned_process_and_clears_only_its_pid(home: Path, pid: int, stop_error: Exception | None) -> None:
+@pytest.mark.parametrize("stop_error", [None, PermissionError("access denied"), subprocess.TimeoutExpired("listener", 5)])
+def test_listener_stops_only_owned_process_and_clears_only_its_pid(home: Path, pid: int, stop_error: Exception | None) -> None:
     home.mkdir(exist_ok=True)
-    pid_file = home / "bridge.pid"
+    pid_file = home / "listener.pid"
     pid_file.write_text(str(pid), encoding="utf-8")
     events = []
 
@@ -2247,13 +2333,19 @@ def test_bridge_stops_only_owned_process_and_clears_only_its_pid(home: Path, pid
             raise stop_error
 
     process = SimpleNamespace(pid=123, kill=kill, wait=wait)
+<<<<<<< HEAD
     _overseer.stop_bridge(cast(subprocess.Popen[bytes], process), pid_file, home, kind="telegram", launch_id="a" * 32)
+||||||| 5bcfea52
+    _overseer.stop_bridge(cast(subprocess.Popen[bytes], process), pid_file, home)
+=======
+    _receivers.stop_listener(cast(subprocess.Popen[bytes], process), pid_file, home)
+>>>>>>> upstream/main
     assert events == (["kill"] if isinstance(stop_error, PermissionError) else ["kill", "wait"])
     assert pid_file.exists() == (pid != process.pid)
 
 
 @pytest.mark.integration
-def test_bridge_start_uses_direct_python_logs_and_repo(home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_listener_start_uses_direct_python_logs_and_repo(home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     launch = _overseer.Launch(account="codex-a", tool="codex", home=str(home), guardian="fixture", arguments=[], channels={"telegram": "main"})
     folder = home / ".legion/channels/telegram/main"
     folder.mkdir(parents=True)
@@ -2264,20 +2356,20 @@ def test_bridge_start_uses_direct_python_logs_and_repo(home: Path, repo: Path, m
         return SimpleNamespace(pid=123)
 
     monkeypatch.setattr(_overseer.subprocess, "Popen", start)
-    assert _overseer.start_bridge(launch, repo, home, {"telegram": folder}, {}) is not None
+    assert _receivers.start_listener(launch, repo, home, {"telegram": folder}, {}) is not None
     python = sys.executable
     if sys.platform == "win32" and sys.prefix != sys.base_prefix:
         python = getattr(sys, "_base_executable", sys.executable)
         assert calls[0][1]["env"]["__PYVENV_LAUNCHER__"] == sys.executable
-    assert calls[0][0] == [python, "-m", "legion.cli", "--home", str(home), "telegram", "bridge", "--channel", "main", "--repo", str(repo), "--launch", launch.launch_id]
+    assert calls[0][0] == [python, "-m", "legion.cli", "--home", str(home), "channel", "listen", "--channel", "main", "--repo", str(repo), "--launch", launch.launch_id]
     assert calls[0][1]["cwd"] == repo
     assert "creationflags" not in calls[0][1]
     assert calls[0][1]["stdin"] == subprocess.DEVNULL
     assert calls[0][1]["env"]["LEGION_LAUNCH_ID"] == launch.launch_id
-    assert calls[0][1]["stdout"].name == str(folder / "bridge.log")
-    assert calls[0][1]["stderr"].name == str(folder / "bridge.err")
-    assert (folder / "bridge.log").exists()
-    assert (folder / "bridge.err").exists()
+    assert calls[0][1]["stdout"].name == str(folder / "listener.log")
+    assert calls[0][1]["stderr"].name == str(folder / "listener.err")
+    assert (folder / "listener.log").exists()
+    assert (folder / "listener.err").exists()
 
 
 # The overseer names the account and its home; no per-account launcher path is part of the launch.
@@ -2291,9 +2383,9 @@ def test_overseer_launch_has_no_wrapper_path(home: Path, repo: Path, monkeypatch
 
 
 @pytest.mark.integration
-def test_python_module_bridge_needs_no_uv(home: Path, repo: Path) -> None:
+def test_python_module_listener_needs_no_uv(home: Path, repo: Path) -> None:
     result = subprocess.run(
-        [sys.executable, "-m", "legion.cli", "--home", str(home), "telegram", "bridge", "--channel", "main", "--repo", str(repo), "--launch", "a" * 32],
+        [sys.executable, "-m", "legion.cli", "--home", str(home), "channel", "listen", "--channel", "main", "--repo", str(repo), "--launch", "a" * 32],
         env={**os.environ, "PATH": ""},
         capture_output=True,
         text=True,
