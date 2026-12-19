@@ -616,157 +616,7 @@ def backlog_show(item: str, as_json: bool, all_items: bool) -> None:
     _print_strategy(lambda: strategy.backlog_show(Path.cwd(), item, all_items), _view.backlog_lines, as_json)
 
 
-<<<<<<< HEAD
-@main.group(help="Send or read Guardian messages")
-@click.pass_context
-def inbox(context: click.Context) -> None:
-    _select_home(context, context.obj)
-
-
-@inbox.command("send", help="Send a message to a Guardian")
-@click.option("--guardian", help="the recipient Guardian ID")
-@click.option("--to", "target", type=click.Path(path_type=Path), help="the repository whose assigned Guardian receives the message")
-@click.option("--from", "sender", help="the sender in an owner shell (default: current folder)")
-@click.option("--text", required=True)
-@click.pass_context
-def inbox_send(context: click.Context, guardian: str | None, target: Path | None, sender: str | None, text: str) -> None:
-    from legion.core._launch_record import read_guardian_launch
-    from legion.services.channels import _inbox
-    from legion.services.repository._repository import requesting_launch_id
-
-    if (guardian is None) == (target is None):
-        raise click.UsageError("specify exactly one of --guardian or --to")
-    if sender and (kind := sender.strip().lower()) in ("telegram", "teams"):
-        raise click.UsageError(f"--from {kind} is reserved for the {kind.title()} bridge")
-    home = _home.legion_home(context.meta["session_home"])
-    if target is not None:
-        if not target.is_dir():
-            raise click.UsageError(f"--to {target} is not an existing folder")
-        recipient = _inbox_guardian(target, home)
-        if recipient is None:
-            raise click.UsageError(f"--to {target} has no assigned Guardian")
-    else:
-        assert guardian is not None
-        try:
-            exists = _home.guardian_profile(home, guardian).is_file()
-        except ValueError as error:
-            raise click.UsageError(f"unknown Guardian {guardian}: {error}") from None
-        if not exists:
-            raise click.UsageError(f"unknown Guardian {guardian}")
-        recipient = guardian
-    launch = read_guardian_launch(home, requesting_launch_id())
-    origin = f"Guardian {launch.guardian}" if launch else sender or str(_home.resolve_directory(Path.cwd()))
-    _inbox.send(recipient, origin, text, home)
-
-
-def _inbox_guardian(repo: Path, home: Path) -> str | None:
-    from legion.services.repository._repository import RepositoryError, read_guardian
-
-    try:
-        return read_guardian(_home.resolve_directory(repo), home)
-    except (RepositoryError, OSError) as error:
-        raise click.ClickException(str(error)) from None
-
-
-@inbox.command("read", help="Read this Guardian's inbox, or the assigned Guardian's inbox with --repo")
-@click.option("--repo", type=click.Path(path_type=Path), default=None)
-@click.pass_context
-def inbox_read(context: click.Context, repo: Optional[Path]) -> None:
-    from legion.services.channels import _inbox
-    from legion.services.repository._repository import RepositoryError
-
-    home = _home.legion_home(context.meta["session_home"])
-    if repo is not None:
-        guardian = _inbox_guardian(repo, home)
-        if guardian is None:
-            raise click.UsageError(f"--repo {repo} has no assigned Guardian")
-        _inbox.read(guardian, home)
-        return
-    try:
-        _inbox.read_caller(home)
-    except RepositoryError as error:
-        click.echo(str(error), err=True)
-        context.exit(1)
-
-
-@main.group(help="Manage the Telegram bot, send messages or bridge them into the inbox")
-||||||| 50bfa50d
-@main.group(help="Send or read Guardian messages")
-@click.pass_context
-def inbox(context: click.Context) -> None:
-    _select_home(context, context.obj)
-
-
-@inbox.command("send", help="Send a message to a Guardian")
-@click.option("--guardian", help="the recipient Guardian ID")
-@click.option("--to", "target", type=click.Path(path_type=Path), help="the repository whose assigned Guardian receives the message")
-@click.option("--from", "sender", help="the sender in an owner shell (default: current folder)")
-@click.option("--text", required=True)
-@click.pass_context
-def inbox_send(context: click.Context, guardian: str | None, target: Path | None, sender: str | None, text: str) -> None:
-    from legion.core._launch_record import read_guardian_launch
-    from legion.services.channels import _inbox
-    from legion.services.repository._repository import requesting_launch_id
-
-    if (guardian is None) == (target is None):
-        raise click.UsageError("specify exactly one of --guardian or --to")
-    if sender and sender.strip().lower() == "telegram":
-        raise click.UsageError("--from telegram is reserved for the Telegram bridge")
-    home = _home.legion_home(context.meta["session_home"])
-    if target is not None:
-        if not target.is_dir():
-            raise click.UsageError(f"--to {target} is not an existing folder")
-        recipient = _inbox_guardian(target, home)
-        if recipient is None:
-            raise click.UsageError(f"--to {target} has no assigned Guardian")
-    else:
-        assert guardian is not None
-        try:
-            exists = _home.guardian_profile(home, guardian).is_file()
-        except ValueError as error:
-            raise click.UsageError(f"unknown Guardian {guardian}: {error}") from None
-        if not exists:
-            raise click.UsageError(f"unknown Guardian {guardian}")
-        recipient = guardian
-    launch = read_guardian_launch(home, requesting_launch_id())
-    origin = f"Guardian {launch.guardian}" if launch else sender or str(_home.resolve_directory(Path.cwd()))
-    _inbox.send(recipient, origin, text, home)
-
-
-def _inbox_guardian(repo: Path, home: Path) -> str | None:
-    from legion.services.repository._repository import RepositoryError, read_guardian
-
-    try:
-        return read_guardian(_home.resolve_directory(repo), home)
-    except (RepositoryError, OSError) as error:
-        raise click.ClickException(str(error)) from None
-
-
-@inbox.command("read", help="Read this Guardian's inbox, or the assigned Guardian's inbox with --repo")
-@click.option("--repo", type=click.Path(path_type=Path), default=None)
-@click.pass_context
-def inbox_read(context: click.Context, repo: Optional[Path]) -> None:
-    from legion.services.channels import _inbox
-    from legion.services.repository._repository import RepositoryError
-
-    home = _home.legion_home(context.meta["session_home"])
-    if repo is not None:
-        guardian = _inbox_guardian(repo, home)
-        if guardian is None:
-            raise click.UsageError(f"--repo {repo} has no assigned Guardian")
-        _inbox.read(guardian, home)
-        return
-    try:
-        _inbox.read_caller(home)
-    except RepositoryError as error:
-        click.echo(str(error), err=True)
-        context.exit(1)
-
-
-@main.group(help="Manage the Telegram bot, send messages or bridge them into the inbox")
-=======
 @main.group(help="Manage the Telegram bot or bridge its messages into the inbox")
->>>>>>> upstream/main
 def telegram() -> None:
     pass
 
@@ -797,7 +647,7 @@ def telegram_bridge(context: click.Context, channel: str, repo: Path, launch_id:
     context.exit(_bridge.run(channel, repo, launch_id, home=context.obj))
 
 
-@main.group(help="Send messages through a connected Teams channel")
+@main.group(help="Check or receive messages through a Teams channel")
 def teams() -> None:
     pass
 
@@ -837,31 +687,6 @@ def teams_channel(context: click.Context) -> None:
     from legion.mcp.teams_channel import main as serve
 
     context.exit(serve(context.meta["session_home"]))
-
-
-@teams.command("send", help="Send a message to the verified Teams chat from its active Claude or Codex Guardian. Reads UTF-8 text from standard input.")
-@click.option("--channel", required=True, help="The connected Teams channel ID.")
-@click.pass_context
-def teams_send(context: click.Context, channel: str) -> None:
-    from legion.core._launch_record import LAUNCH_ID
-    from legion.services.channels import _teams
-
-    if sys.stdin.isatty():
-        raise click.UsageError("Pipe the message text to legion teams send on standard input.")
-    launch_id = os.environ.get(LAUNCH_ID, "")
-    if not launch_id:
-        raise click.ClickException("Teams send requires an active Claude or Codex Guardian")
-    launch = (_home.find_repo_root(Path.cwd()), launch_id)
-    try:
-        text = sys.stdin.buffer.read().decode("utf-8")
-    except (OSError, ValueError):
-        click.echo("Teams send could not read UTF-8 message text", err=True)
-        context.exit(1)
-    click.echo("Sending to the verified Teams chat...", err=True)
-    code = _teams.send(channel, text, home=context.meta["session_home"], launch=launch)
-    if code == 0:
-        click.echo("Teams confirmed delivery.")
-    context.exit(code)
 
 
 _repo_option = click.option("--repo", type=click.Path(path_type=Path), default=None, help="the repository (default: current folder)")

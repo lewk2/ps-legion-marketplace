@@ -69,6 +69,7 @@ def patch_probe(monkeypatch: pytest.MonkeyPatch, run: Callable[..., object]) -> 
 class FakeApp:
     def __init__(self, **options: Any) -> None:
         self.options = options
+        self.api: SimpleNamespace
         self.handlers: dict[str, Callable[[Any], None]] = {}
         self.socket_mode = SimpleNamespace(status="idle", events=SimpleNamespace(on=self.handlers.__setitem__))
         self.message: Callable[[Any], Awaitable[None]]

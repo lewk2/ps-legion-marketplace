@@ -80,8 +80,8 @@ flowchart LR
   explicit `--channel` request fails before launch.
 - **Guardian messages** go to the recipient's inbox. The recipient can be asleep when the
   message is saved. Codex gets a wake pointer for a live thread. Every
-  Guardian checks its inbox at takeover and after each task. The Telegram
-  bridge delivers owner text to this queue with `from: telegram`.
+  Guardian checks its inbox at takeover and after each task. The Telegram and Teams
+  bridges deliver owner text to this queue with `from: telegram` or `from: teams`.
 
 ## How a reply goes out
 
@@ -100,9 +100,13 @@ sequenceDiagram
 ```
 
 All sending goes through `channel_write`, Claude included.
-Claude's plugin also offers its own reply tools; the Claude channel
+Claude's Telegram plugin also offers its own reply tools; the Claude channel
 reference tells the session to leave them unused. The launcher's warnings
-about a stopped receiver use the same sender.
+about a stopped Telegram receiver use the same sender.
+
+Teams accepts text and Markdown. It refuses files before sending. The
+Claude push and Codex inbox include a numeric Teams activity ID when
+available. Pass it as `reply_to` to quote that DM or as `message` to react.
 
 ## Rules and what they protect
 
@@ -110,7 +114,7 @@ about a stopped receiver use the same sender.
 | --- | --- |
 | The server resolves the channel from the launch receipt; no tool takes a channel or chat. | A message reaches only the chat the owner bound, whatever text the session reads. |
 | A call needs a live Guardian launch that owns and admitted the channel. A shell without that launch is refused. | Another terminal or another Guardian cannot speak with this Guardian's bot. |
-| Owner messages arrive only through the channel (or the Claude push); Guardian messages only through the inbox. **Not built:** until the channel queue is built, the Telegram bridge saves owner text in the inbox as `telegram`. | A peer's message can never pass as the owner's approval. |
+| Owner messages arrive only through the channel (or the Claude push); Guardian messages only through the inbox. **Not built:** until the channel queue is built, the Telegram and Teams bridges save owner text in the inbox as `telegram` or `teams`. | A peer's message can never pass as the owner's approval. |
 | The server sets the sender of an inbox message from the launch. | A Guardian cannot sign as someone else. |
 | Message text is a field, never a header line. | Text cannot fake a sender or a second message. |
 | Reading marks a message read; nothing unread expires. | The owner's words are not lost while a session is busy. |

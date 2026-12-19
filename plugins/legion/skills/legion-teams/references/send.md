@@ -1,20 +1,13 @@
 # Reply in Teams
 
-In Claude, acknowledge and answer incoming Teams channel events with the `reply` tool, passing only `text`. The tool sends to the verified chat and quotes the latest accepted DM when available. In Codex, read the Guardian's inbox with `legion inbox read` and reply with the shell command below. A message headed `from: teams` came from the verified personal chat.
+In Claude, acknowledge and answer incoming Teams channel events. In Codex, read the Guardian's messages with `inbox`. A message with `from: teams` came from the verified personal chat.
 
-From the repository of the active Claude or Codex Guardian, run `legion teams send --channel <id>` with the connected ID from the hook. Pipe the plain UTF-8 message on standard input.
+From the active Claude or Codex Guardian, reply with `channel_write` using `action: send` and `text`. Legion selects the verified chat from the launch. The shell form is
 
 ```sh
-printf '%s\n' 'Hello from your Guardian.' | legion teams send --channel my-teams
+legion mcp channel_write -p action send -p text "Hello from your Guardian."
 ```
 
-In PowerShell, set `$OutputEncoding` to UTF-8 for the text pipe.
+When the first line gives a numeric `teams message_id`, pass that ID as `reply_to` to quote the DM or as `message` with `action: react` and an `emoji` such as 👍. The inbox record's `id` belongs to Legion. Teams accepts text or Markdown and no files.
 
-```powershell
-& {
-    $OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-    'Hello from your Guardian.' | legion teams send --channel my-teams
-}
-```
-
-Both paths report `Teams confirmed delivery.` only after Teams confirms. You can send before the first DM once the tool is ready or the shell sender is authorized. If delivery fails or is unconfirmed, report it in the console and leave any resend to the owner.
+The tool returns the sent activity ID after Teams confirms. You can send before the first DM. If delivery fails or is unconfirmed, report it in the console and leave any resend to the owner.

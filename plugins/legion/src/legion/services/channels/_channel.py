@@ -31,13 +31,9 @@ from legion.core._settings_models import (
 from legion.core._validate import load_descriptors
 from legion.services.accounts._accounts import get_tool
 from legion.services.accounts._launchers import nonlocal_refusal
-<<<<<<< HEAD
 from legion.services.channels import _bridge, _teams
 from legion.services.lifecycle import _targets
-||||||| 50bfa50d
-=======
 from legion.services.repository._repository import requesting_launch_id
->>>>>>> upstream/main
 
 
 class ChannelError(Exception):
@@ -155,7 +151,6 @@ def remove(home: Path, channel_id: str, *, warn: Callable[[str], None] = print) 
     return f"removed: channel {channel_id}"
 
 
-<<<<<<< HEAD
 def _remove_rows(home: Path, settings: PersonalisationSettings, channel_id: str) -> None:
     kept = [channel for channel in settings.channels if channel.id != channel_id]
     _settings_io.save_locked(home, settings.model_copy(update={"channels": kept}))
@@ -181,10 +176,6 @@ def _reserve_teams_removal(home: Path, channel_id: str, claim: ExitStack) -> Non
     claim.callback(_bridge.release_pid_file, pid_file, os.getpid(), home)
 
 
-# Explicit readiness checks probe the Teams vault and check Telegram's token path.
-||||||| 50bfa50d
-# Reads files only and starts no CLI. A bot folder's token file is looked for, never opened.
-=======
 # The channel row this live Guardian launch owns. The receipt counts only when it matches the live registration, and
 # settings are read on every call, so a removed or changed row stops the next send.
 def owned_channel(home: Path, tool: str) -> tuple[GuardianLaunch, Channel]:
@@ -195,14 +186,23 @@ def owned_channel(home: Path, tool: str) -> tuple[GuardianLaunch, Channel]:
         raise ChannelError(f"{tool} needs a Guardian launch; open this repository through Legion")
     if not launch.channel:
         raise ChannelError("this launch has no channel; relaunch with --channel <id>")
-    for row in _settings_io.load(home).channels:
+    settings = _settings_io.load(home)
+    if launch.channel_kind == "teams":
+        if _stop_event.stop_raised(home, pid=os.getpid()) or _stop_event.stop_raised(home, pid=registration[0].pid):
+            raise ChannelError("the Teams launch is stopping")
+        if (
+            _stop_event.guardian_registration(home, launch_id, account=launch.account) != registration
+            or not _bridge.local_subscription(settings, launch)
+            or launch.tool not in _descriptor("teams").tools
+        ):
+            raise ChannelError("Teams requires the active local Claude or Codex subscription account")
+    for row in settings.channels:
         if row.id == launch.channel and row.kind == launch.channel_kind and row.guardian == launch.guardian:
             return launch, row
     raise ChannelError(f"this launch does not own channel {launch.channel}")
 
 
-# Reads files only and starts no CLI. A bot folder's token file is looked for, never opened.
->>>>>>> upstream/main
+# Explicit readiness checks probe the Teams vault and check Telegram's token path.
 def check(home: Path, kind: str, accounts: list[str]) -> list[str]:
     settings = _settings_io.load(home)
     descriptor = _descriptor(kind)

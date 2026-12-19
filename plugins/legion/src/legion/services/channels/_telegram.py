@@ -323,7 +323,7 @@ class OutgoingFile(BaseModel):
 
 
 def _token_file_names() -> set[str]:
-    return {state.token_file.casefold() for descriptor in _channel.descriptors() for state in descriptor.states.values()}
+    return {state.token_file.casefold() for descriptor in _channel.descriptors() for state in descriptor.states.values() if state.token_file is not None}
 
 
 # Every file is opened once, before anything is sent. The open handle is what gets checked and what gets uploaded:

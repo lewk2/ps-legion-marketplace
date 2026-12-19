@@ -1,11 +1,9 @@
 import asyncio
-import json
 import logging
 import os
 import sys
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 from teams_fakes import FakeApp, activity, patch_socket_app
@@ -19,6 +17,7 @@ def serve(fixture: Path) -> None:
     class App(FakeApp):
         async def start(self, *, port: int) -> None:
             print("sensitive fixture SDK print")
+            logging.getLogger("microsoft_teams.apps").error("sensitive fixture SDK log")
             self.socket_mode.status = "ready"
             self.handlers["ready"](SimpleNamespace())
             (fixture / "ready").touch()
@@ -26,15 +25,6 @@ def serve(fixture: Path) -> None:
                 await asyncio.sleep(0.01)
             await self.message(activity(id="123", text="Hello from Teams", service_url="https://wrong.invalid", reply_to_id="another-thread"))
             await asyncio.Event().wait()
-
-        async def send(self, conversation_id: str, text: Any) -> object:
-            assert self.options["service_url"] == "https://smba.trafficmanager.net/teams"
-            sent = fixture / "sent.json"
-            if sent.is_file():
-                logging.getLogger("microsoft_teams.apps").error("sensitive fixture SDK log")
-                raise ValueError("sensitive fixture SDK exception")
-            sent.write_text(json.dumps([conversation_id, text.text]), encoding="utf-8")
-            return SimpleNamespace(id="fixture-confirmation")
 
         async def stop(self) -> None:
             (fixture / "stopped").touch()

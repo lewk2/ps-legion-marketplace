@@ -507,7 +507,7 @@ Close the Guardian's session and run `legion --pair <id> --kind teams` from the 
 
 Run `legion channel check --kind teams --account <account>` for an active check or `legion status` for passive status. Open the channel with `legion --account <account> --channel <id>` using a local Claude or Codex subscription account. Legion reminds Claude users to check channel registration in the MCP log. A ready socket means the bot is connected. Claude delivery also requires registration under the organization's policy. [Teams diagnostics](../plugins/legion/skills/legion-teams/references/connect.md#check-and-open-the-channel)
 
-Claude replies with the `reply` tool and Codex reads Teams messages in the Guardian's inbox. Either Guardian can pipe a reply to `legion teams send --channel <id>` from the active repository. [Teams sending guide](../plugins/legion/skills/legion-teams/references/send.md)
+Claude receives Teams channel events and Codex reads verified Teams messages with `inbox`. Both Guardians reply or react through `channel_write` on the Teams launch. [Teams sending guide](../plugins/legion/skills/legion-teams/references/send.md)
 
 ### Telegram command menu
 

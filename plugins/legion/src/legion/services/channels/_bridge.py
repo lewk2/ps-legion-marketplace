@@ -92,6 +92,10 @@ def _require_real_file(path: Path, home: Path) -> None:
         raise ClaimError(link_refusal(path))
 
 
+def local_subscription(settings: PersonalisationSettings, receipt: GuardianLaunch) -> bool:
+    return any(agent.id == receipt.account and agent.tool == receipt.tool and agent.provider is None and placement(agent) == "local" for agent in settings.agents)
+
+
 def launch_owner(home: Path, launch_id: str, repo: Path, channel: str, refusal: str, *, tool: str | None = None) -> tuple[psutil.Process, GuardianLaunch, PersonalisationSettings]:
     if not LAUNCH_ID_PATTERN.fullmatch(launch_id):
         raise ClaimError(refusal, stage="launch ID")
@@ -113,7 +117,7 @@ def launch_owner(home: Path, launch_id: str, repo: Path, channel: str, refusal: 
     if not same_path(resolve_directory(repo), receipt.repo):
         raise ClaimError(refusal, stage="repository")
     settings = _settings_io.load(home)
-    if not any(agent.id == receipt.account and agent.tool == registered_tool and agent.provider is None and placement(agent) == "local" for agent in settings.agents):
+    if not local_subscription(settings, receipt):
         raise ClaimError(refusal, stage="account")
     return process, receipt, settings
 

@@ -519,92 +519,6 @@ def test_read_skips_bad_files_with_one_warning_each(inbox_home: Path) -> None:
     (new / "004-number.json").write_text(json.dumps({"from": "repo-a", "at": "t", "text": 1}), encoding="utf-8")
     (new / "004-unicode.json").write_bytes(rb'{"from":"repo-a","at":"t","text":"\ud800"}')
     (new / "005-good.json").write_text(json.dumps({"from": "repo-a", "at": "t", "text": "ok"}), encoding="utf-8")
-<<<<<<< HEAD
-    assert run(["inbox", "read", "--repo", str(repo)]) == 0
-    output = capsys.readouterr()
-    assert output.out == "from: repo-a\nat: t\ntext:\n    ok\n\n"
-    assert output.err.splitlines() == [f"warning: skipped unreadable inbox file {name}" for name in ("001-broken.json", "002-incomplete.json", "003-list.json", "004-number.json")]
-    assert list(new.iterdir()) == []
-    assert len(list((root / "done").iterdir())) == 5
-    assert run(["inbox", "read", "--repo", str(repo)]) == 0
-    assert capsys.readouterr().out == "inbox: empty\n"
-
-
-def test_send_refuses_missing_folder_and_reserved_senders(inbox_home: Path, repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    for arguments in (["--to", str(tmp_path / "nowhere"), "--from", "repo-a"], ["--to", str(repo), "--from", "Telegram"], ["--to", str(repo), "--from", " Teams "]):
-        assert run(["inbox", "send", *arguments, "--text", "hello"]) == 2
-    error = capsys.readouterr().err
-    assert "is not an existing folder" in error
-    assert "reserved for the Telegram bridge" in error
-    assert "reserved for the Teams bridge" in error
-    assert not (inbox_home / "inbox").exists()
-
-
-def test_send_defaults_sender_to_current_folder_and_read_shows_it(inbox_home: Path, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    assert inbox_home.name == ".legion"
-    other = tmp_path / "other"
-    other.mkdir()
-    monkeypatch.chdir(other)
-    assert run(["inbox", "send", "--to", str(repo), "--text", "hello"]) == 0
-    capsys.readouterr()
-    assert run(["inbox", "read", "--repo", str(repo)]) == 0
-    assert capsys.readouterr().out.startswith(f"from: {other.resolve()}\n")
-
-
-def test_emoji_and_cyrillic_survive_a_narrow_default_encoding(inbox_home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert inbox_home.name == ".legion"
-    text = "Привіт 👋"
-    assert run(["inbox", "send", "--to", str(repo), "--from", "repo-a", "--text", text]) == 0
-    raw = io.BytesIO()
-    pipe = io.TextIOWrapper(raw, encoding="cp1252", errors="strict")
-    monkeypatch.setattr(sys, "stdout", pipe)
-    assert run(["inbox", "read", "--repo", str(repo)]) == 0
-    pipe.flush()
-    lines = raw.getvalue().decode("utf-8").splitlines()
-    assert [lines[0], lines[2], lines[3]] == ["from: repo-a", "text:", f"    {text}"]
-||||||| 50bfa50d
-    assert run(["inbox", "read", "--repo", str(repo)]) == 0
-    output = capsys.readouterr()
-    assert output.out == "from: repo-a\nat: t\ntext:\n    ok\n\n"
-    assert output.err.splitlines() == [f"warning: skipped unreadable inbox file {name}" for name in ("001-broken.json", "002-incomplete.json", "003-list.json", "004-number.json")]
-    assert list(new.iterdir()) == []
-    assert len(list((root / "done").iterdir())) == 5
-    assert run(["inbox", "read", "--repo", str(repo)]) == 0
-    assert capsys.readouterr().out == "inbox: empty\n"
-
-
-def test_send_refuses_missing_folder_and_telegram_sender(inbox_home: Path, repo: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    for arguments in (["--to", str(tmp_path / "nowhere"), "--from", "repo-a"], ["--to", str(repo), "--from", "Telegram"]):
-        assert run(["inbox", "send", *arguments, "--text", "hello"]) == 2
-    error = capsys.readouterr().err
-    assert "is not an existing folder" in error
-    assert "reserved for the Telegram bridge" in error
-    assert not (inbox_home / "inbox").exists()
-
-
-def test_send_defaults_sender_to_current_folder_and_read_shows_it(inbox_home: Path, repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
-    assert inbox_home.name == ".legion"
-    other = tmp_path / "other"
-    other.mkdir()
-    monkeypatch.chdir(other)
-    assert run(["inbox", "send", "--to", str(repo), "--text", "hello"]) == 0
-    capsys.readouterr()
-    assert run(["inbox", "read", "--repo", str(repo)]) == 0
-    assert capsys.readouterr().out.startswith(f"from: {other.resolve()}\n")
-
-
-def test_emoji_and_cyrillic_survive_a_narrow_default_encoding(inbox_home: Path, repo: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    assert inbox_home.name == ".legion"
-    text = "Привіт 👋"
-    assert run(["inbox", "send", "--to", str(repo), "--from", "repo-a", "--text", text]) == 0
-    raw = io.BytesIO()
-    pipe = io.TextIOWrapper(raw, encoding="cp1252", errors="strict")
-    monkeypatch.setattr(sys, "stdout", pipe)
-    assert run(["inbox", "read", "--repo", str(repo)]) == 0
-    pipe.flush()
-    lines = raw.getvalue().decode("utf-8").splitlines()
-    assert [lines[0], lines[2], lines[3]] == ["from: repo-a", "text:", f"    {text}"]
-=======
     warnings: list[str] = []
     messages, more = _inbox.take(root, InboxMessage, None, warn=warnings.append)
     assert [(item.id, item.text) for item in messages] == [("005-good", "ok")]
@@ -612,7 +526,6 @@ def test_emoji_and_cyrillic_survive_a_narrow_default_encoding(inbox_home: Path, 
     assert warnings == [f"skipped unreadable message file {name}" for name in ("001-broken.json", "002-incomplete.json", "003-list.json", "004-number.json", "004-unicode.json")]
     assert sorted(path.name for path in new.iterdir()) == [f".invalid-{warning.split()[-1]}" for warning in warnings]
     assert [path.name for path in (root / "done").iterdir()] == ["005-good.json"]
->>>>>>> upstream/main
 
 
 # The account codex-a as a Foundry account whose Azure login has expired; returns the token check timeouts.

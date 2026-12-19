@@ -20,7 +20,7 @@ from legion.core._launch_record import (
 from legion.services.channels import _teams
 
 _OWNERSHIP_INTERVAL = 1
-_INSTRUCTIONS = "Teams messages arrive as channel events. Answer in the verified chat with the reply tool."
+_INSTRUCTIONS = "Teams messages arrive as channel events. Reply with Legion’s channel_write tool."
 
 
 def _candidate(home: Path) -> GuardianLaunch | None:
@@ -45,26 +45,6 @@ async def _watch_claim(require_claim: Callable[[], None], receiver: asyncio.Task
             return
 
 
-async def _reply(sender: _teams.Reply | None, name: str, arguments: dict[str, object]) -> None:
-    if name != "reply":
-        raise ValueError("Unknown Teams tool")
-    text = arguments.get("text")
-    if not isinstance(text, str) or len(arguments) != 1:
-        raise ValueError("Teams reply accepts only a text string")
-    if not text.strip():
-        raise ValueError("Teams reply requires message text")
-    if sender is None:
-        raise ValueError("Teams receiver is unavailable")
-    try:
-        await sender(text)
-    except _teams.TeamsError:
-        raise
-    except TimeoutError:
-        raise ValueError("Teams send did not confirm message delivery") from None
-    except Exception:
-        raise ValueError("Teams send failed for message delivery") from None
-
-
 async def _serve(home: Path, candidate: GuardianLaunch | None, protocol: TextIO) -> None:
     # Decide the receipt path before loading the optional MCP extra. Its stdio
     # transport handles UTF-8 JSON-RPC and the pinned server negotiates revisions.
@@ -77,16 +57,11 @@ async def _serve(home: Path, candidate: GuardianLaunch | None, protocol: TextIO)
     async with stdio_server(stdout=wrap_file(protocol)) as (incoming, outgoing):
         initialized = asyncio.Event()
         admission: asyncio.Future[Callable[[], None] | None] = asyncio.get_running_loop().create_future()
-        sender: _teams.Reply | None = None
         tasks: list[asyncio.Task[Any]] = []
 
         async def on_claim(require_claim: Callable[[], None]) -> None:
             admission.set_result(require_claim)
             await initialized.wait()
-
-        def publish_reply(reply: _teams.Reply | None) -> None:
-            nonlocal sender
-            sender = reply
 
         async def notify(text: str) -> None:
             frame = types.JSONRPCNotification(jsonrpc="2.0", method="notifications/claude/channel", params={"content": text})
@@ -102,7 +77,6 @@ async def _serve(home: Path, candidate: GuardianLaunch | None, protocol: TextIO)
                     tool="claude",
                     home=home,
                     on_claim=on_claim,
-                    publish_reply=publish_reply,
                 )
             finally:
                 if not admission.done():
@@ -124,27 +98,6 @@ async def _serve(home: Path, candidate: GuardianLaunch | None, protocol: TextIO)
                         initialized.set()
 
                     server.notification_handlers[types.InitializedNotification] = on_initialized
-
-                    @server.list_tools()
-                    async def list_tools() -> list[types.Tool]:
-                        return [
-                            types.Tool(
-                                name="reply",
-                                description="Send text to the verified Teams chat.",
-                                inputSchema={
-                                    "type": "object",
-                                    "properties": {"text": {"type": "string"}},
-                                    "required": ["text"],
-                                    "additionalProperties": False,
-                                },
-                            )
-                        ]
-
-                    # The SDK's default validation includes user input in errors.
-                    @server.call_tool(validate_input=False)
-                    async def call_tool(name: str, arguments: dict[str, object]) -> list[types.TextContent]:
-                        await _reply(sender, name, arguments)
-                        return [types.TextContent(type="text", text="Teams confirmed delivery.")]
 
             options = server.create_initialization_options(experimental_capabilities=capabilities)
             if not capabilities:

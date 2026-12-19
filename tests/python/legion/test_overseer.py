@@ -2603,7 +2603,7 @@ def test_claude_teams_watcher_announces_only_failures(home: Path, repo: Path, te
         pytest.fail("the watcher touched the vault or sent a channel message")
 
     monkeypatch.setattr(_teams, "import_module", forbidden)
-    monkeypatch.setattr(_teams, "send", forbidden)
+    monkeypatch.setattr(_teams, "write", forbidden)
     monkeypatch.setattr(_telegram, "send", forbidden)
     now = 0.0
     step = 0

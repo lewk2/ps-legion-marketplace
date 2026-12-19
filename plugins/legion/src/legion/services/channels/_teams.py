@@ -10,6 +10,7 @@ import stat
 import subprocess
 import sys
 import threading
+import time
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterator
 from concurrent.futures import Future
@@ -41,7 +42,6 @@ from legion.core._settings_models import (
 from legion.services.channels import _bridge, _channel, _inbox
 
 VAULT_CHECK_TIMEOUT = 10
-SEND_TIMEOUT = 10
 MISSING_EXTRA = "Teams dependencies are missing; run legion setup --teams"
 _VAULT_TIMEOUT = "Teams vault check for client secret timed out; check the OS vault and try again"
 _VAULT_ACCOUNT = "client-secret"
@@ -50,7 +50,6 @@ _SERVICE_URL = "https://smba.trafficmanager.net/teams"
 _RECENT_ACTIVITIES = 1024
 _LAUNCH_REFUSAL = "Teams authorization failed for the active launch"
 
-type Reply = Callable[[str], Awaitable[None]]
 type OnText = Callable[[str], Awaitable[None] | None]
 type OnClaim = Callable[[Callable[[], None]], Awaitable[None]]
 type HealthState = Literal["starting", "ready", "disconnected", "stale", "stopped"]
@@ -248,7 +247,7 @@ def read_secret(home: Path, channel_id: str) -> str:
     return secret
 
 
-def _read_send_secret(home: Path, channel_id: str) -> str:
+def _read_send_secret(home: Path, channel_id: str, deadline: float) -> str:
     result: Future[str] = Future()
 
     def read() -> None:
@@ -260,7 +259,7 @@ def _read_send_secret(home: Path, channel_id: str) -> str:
     # An OS vault call can block. The sender and interpreter can exit while the vault is busy.
     threading.Thread(target=read, daemon=True).start()
     try:
-        return result.result(timeout=VAULT_CHECK_TIMEOUT)
+        return result.result(timeout=min(VAULT_CHECK_TIMEOUT, deadline - time.monotonic()))
     except TimeoutError:
         raise TeamsError(_VAULT_TIMEOUT, CheckCode.UNAVAILABLE_VAULT) from None
 
@@ -510,16 +509,6 @@ def new_app(client_id: str, tenant_id: str, secret: str) -> Any:
     )
 
 
-async def _send_confirmed(app: Any, binding: TeamsBinding, text: Any) -> None:
-    try:
-        sent = await app.send(binding.conversation_id, text)
-        activity_id = getattr(sent, "id", None)
-    except Exception:
-        raise TeamsError("Teams send failed for message delivery") from None
-    if not isinstance(activity_id, str) or not activity_id.strip():
-        raise TeamsError("Teams send did not confirm message delivery")
-
-
 def _track_health(
     socket_mode: Any,
     require_active: Callable[[bool], None],
@@ -562,15 +551,6 @@ async def _stop_socket(app: Any) -> None:
         raise
 
 
-def _quoted_reply(message: PersonalMessage, text: str) -> Any:
-    # Quote the accepted activity without letting its URL or thread metadata route the reply.
-    if message.activity_id.isascii() and message.activity_id.isdecimal():
-        api = import_module("microsoft_teams.api")
-        return api.MessageActivityInput(text=text).prepend_quote(message.activity_id)
-    quote = "\n".join(f"> {line}" for line in message.text.split("\n"))
-    return f"{quote}\n\n{text}"
-
-
 def _message_handler(binding: TeamsBinding, require_active: Callable[[], None], deliver: Callable[[PersonalMessage], Awaitable[None]]) -> Callable[[Any], Awaitable[None]]:
     recent: set[str] = set()
     order: deque[str] = deque()
@@ -600,10 +580,8 @@ async def _receive(
     write_health: Callable[[Literal["ready", "disconnected"]], None],
     *,
     channel: str,
-    publish_reply: Callable[[Reply | None], None] | None,
 ) -> None:
     refusal: TeamsError | None = None
-    latest: PersonalMessage | None = None
     available = False
 
     def require_active(terminal_disconnect: bool = False) -> None:
@@ -619,33 +597,17 @@ async def _receive(
             start.cancel()
             raise
 
-    async def reply(text: str) -> None:
-        message = latest
-        try:
-            require_active()
-        except TeamsError:
-            raise TeamsError("Teams receiver is unavailable") from None
-
-        payload = _quoted_reply(message, text) if message is not None else text
-        async with asyncio.timeout(SEND_TIMEOUT):
-            await _send_confirmed(app, binding, payload)
-
     async def deliver(message: PersonalMessage) -> None:
-        nonlocal latest
-        latest = message
-        result = on_text(message.text)
+        # Only expose IDs safe to use in the SDK's quote markup and reaction URL.
+        header = f"teams message_id={message.activity_id}\n" if _message_id(message.activity_id) else ""
+        result = on_text(header + message.text)
         if result is not None:
             await result
 
     try:
-        if publish_reply is not None:
-            await app.initialize()
-            require_claim()
         _track_health(app.socket_mode, require_active, write_health)
         app.on_message(_message_handler(binding, require_active, deliver))
         available = True
-        if publish_reply is not None:
-            publish_reply(reply)
         # Socket Mode dials out and ignores the port. Supplying it bypasses the SDK's PORT fallback.
         start = asyncio.create_task(app.start(port=3978))
         await start
@@ -653,8 +615,6 @@ async def _receive(
         raise (refusal or error) from None
     finally:
         available = False
-        if publish_reply is not None:
-            publish_reply(None)
         await _stop_socket(app)
     # The SDK can handle cancellation and return from start normally.
     if refusal is not None:
@@ -671,7 +631,6 @@ async def run(
     tool: str | None = None,
     home: Path | None = None,
     on_claim: OnClaim | None = None,
-    publish_reply: Callable[[Reply | None], None] | None = None,
 ) -> int:
     root = _home.legion_home(home)
     repo = _home.resolve_directory(repo)
@@ -719,14 +678,17 @@ async def run(
                 del secret
             require_claim()
             path = pid_file.parent / _HEALTH_FILE
+
+            def deliver_to_inbox(text: str) -> None:
+                _inbox.send(receipt.guardian, "teams", text, home=root)
+
             await _receive(
                 app,
                 binding,
-                on_text or (lambda text: _inbox.send(receipt.guardian, "teams", text, home=root)),
+                on_text or deliver_to_inbox,
                 require_claim,
                 lambda state: _write_health(path, root, launch_id, state),
                 channel=channel,
-                publish_reply=publish_reply,
             )
         return _bridge.STOPPED
     except TeamsError as error:
@@ -747,36 +709,55 @@ def bridge(channel: str, repo: Path, launch_id: str, *, home: Path | None = None
         return _bridge.STOPPED
 
 
-async def _send(home: Path, channel: str, text: str, launch: tuple[Path, str]) -> None:
-    owner = _launch_binding(home, channel, *launch)
-    _, receipt, binding = owner
-    tool = receipt.tool
-    if tool not in _channel._descriptor("teams").tools:
-        raise _launch_refusal("account")
-    secret = _read_send_secret(home, channel)
-    with quiet_sdk():
+_REACTIONS = {"👍": "like", "❤": "heart", "👀": "1f440_eyes", "✅": "2705_whiteheavycheckmark", "🚀": "launch", "📌": "1f4cc_pushpin"}
+
+
+def _message_id(value: str) -> bool:
+    return value.isascii() and value.isdecimal()
+
+
+def write(home: Path, channel: Channel, deadline: float, *, message: str | None, text: str | None = None, fmt: str | None = None, emoji: str | None = None) -> list[str]:
+    if message is not None and not _message_id(message):
+        raise TeamsError("Teams requires a numeric message ID")
+    reaction = _REACTIONS.get(emoji.removesuffix("\ufe0f")) if emoji is not None else None
+    if emoji is not None and not reaction:
+        raise TeamsError("Teams does not accept this reaction")
+    binding = read_binding(home, channel)
+
+    async def deliver() -> list[str]:
+        secret = _read_send_secret(home, channel.id, deadline)
         try:
             app = new_app(binding.client_id, binding.tenant_id, secret)
         finally:
             del secret
-        async with asyncio.timeout(SEND_TIMEOUT):
+        if time.monotonic() >= deadline:
+            raise TeamsError("Teams setup took too long")
+        async with asyncio.timeout(deadline - time.monotonic()):
             await app.initialize()
-            try:
-                current = _launch_binding(home, channel, *launch, tool)
-            except TeamsError:
-                current = None
-            if current != owner:
+            _, current = _channel.owned_channel(home, "channel_write")
+            if current != channel or read_binding(home, current) != binding:
                 raise _launch_refusal("changed during send")
-            await _send_confirmed(app, binding, text)
+            if time.monotonic() >= deadline:
+                raise TimeoutError
+            if reaction:
+                await app.api.conversations.add_reaction(binding.conversation_id, message, reaction)
+                return []
+            api = import_module("microsoft_teams.api")
+            payload = api.MessageActivityInput(text=text, text_format="markdown" if fmt == "markdown" else "plain")
+            if message is not None:
+                payload.prepend_quote(message)
+            sent = await app.send(binding.conversation_id, payload)
+            activity_id = getattr(sent, "id", None)
+            if not isinstance(activity_id, str) or not activity_id.strip():
+                raise TeamsError("Teams did not confirm delivery. The message may have arrived")
+            return [activity_id]
 
-
-# Send plain text to the currently registered binding. Exit 0 requires confirmation.
-def send(channel: str, text: str, *, home: Path | None = None, launch: tuple[Path, str]) -> int:
-    try:
-        if not text.strip():
-            raise TeamsError("Teams send requires plain message text")
-        asyncio.run(_send(_home.legion_home(home), channel, text, launch))
-    except Exception as error:
-        print(str(error) if isinstance(error, TeamsError) else "Teams send failed during message setup or delivery", file=sys.stderr)
-        return 1
-    return 0
+    with quiet_sdk():
+        try:
+            return asyncio.run(deliver())
+        except (TeamsError, _channel.ChannelError):
+            raise
+        except Exception:
+            if reaction:
+                raise TeamsError("Teams could not confirm the reaction") from None
+            raise TeamsError("Teams send failed. The message may have arrived") from None

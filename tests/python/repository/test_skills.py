@@ -209,11 +209,11 @@ def test_teams_skill_guides_private_setup_and_confirmed_replies() -> None:
     send = read("legion-teams/references/send.md")
     assert sum(len(text.splitlines()) for text in (skill, install, connect, send)) <= 75
     for phrase in (
-        "legion teams send --channel <id>",
-        "standard input",
+        "legion mcp channel_write -p action send -p text",
+        "reply_to",
         "after Teams confirms",
         "active Claude or Codex Guardian",
-        "`reply` tool",
+        "`action: react`",
         "inbox",
         "before the first DM",
     ):

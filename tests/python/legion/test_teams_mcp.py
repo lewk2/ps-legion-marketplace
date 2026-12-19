@@ -21,7 +21,6 @@ from click.testing import CliRunner
 from teams_fakes import (
     LAUNCH,
     FakeApp,
-    activity,
     bind_launch,
 )
 
@@ -39,9 +38,8 @@ sdk = teams_fakes.sdk
 
 OTHER_LAUNCH = "b" * 32
 TIMEOUT = 5
-CHANNEL_CAPABILITIES = {"experimental": {"claude/channel": {}}, "tools": {"listChanged": False}}
-INSTRUCTIONS = "Teams messages arrive as channel events. Answer in the verified chat with the reply tool."
-REPLY_SCHEMA = {"type": "object", "properties": {"text": {"type": "string"}}, "required": ["text"], "additionalProperties": False}
+CHANNEL_CAPABILITIES = {"experimental": {"claude/channel": {}}}
+INSTRUCTIONS = "Teams messages arrive as channel events. Reply with Legion’s channel_write tool."
 
 
 class Peer:
@@ -85,9 +83,6 @@ class Peer:
 
     def initialized(self) -> None:
         self.send("notifications/initialized", request=False)
-
-    def reply(self, text: str, **extra: str) -> dict[str, Any]:
-        return self.request("tools/call", {"name": "reply", "arguments": {"text": text, **extra}})["result"]
 
     def close(self) -> None:
         self.requests.close()
@@ -263,114 +258,13 @@ class LiveSocket:
         await self.original_stop()
         self.stopped.set()
 
-    def message(self, **fields: Any) -> None:
-        async def deliver() -> None:
-            await self.sdk.message(activity(**fields))
-
-        loop = self.started.result(TIMEOUT)
-        asyncio.run_coroutine_threadsafe(deliver(), loop).result(TIMEOUT)
-
-
-def assert_confirmation(result: dict[str, Any]) -> None:
-    assert result["isError"] is False, result
-    assert result["content"] == [{"type": "text", "text": "Teams confirmed delivery."}]
-
-
-def assert_tool_error(result: dict[str, Any], message: str) -> None:
-    assert result["isError"] is True
-    assert result["content"] == [{"type": "text", "text": message}]
-
 
 def notification(text: str) -> dict[str, Any]:
     return {"jsonrpc": "2.0", "method": "notifications/claude/channel", "params": {"content": text}}
 
 
-def test_reply_validates_arguments_and_can_send_before_a_dm(session: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, sdk: FakeApp) -> None:
-    home, repo = session
-    bind_launch(home, repo, tool="claude")
-    with registration(home, repo):
-        live = LiveSocket(sdk)
-        with local_peer(monkeypatch) as peer:
-            peer.initialize()
-            peer.initialized()
-            live.started.result(TIMEOUT)
-            assert_tool_error(peer.reply(" \t"), "Teams reply requires message text")
-            assert_tool_error(peer.reply("hello", destination="other-chat"), "Teams reply accepts only a text string")
-            assert_confirmation(peer.reply("before any DM"))
-            live.message(text="first session DM")
-        restarted = LiveSocket(sdk)
-        with local_peer(monkeypatch) as peer:
-            peer.initialize()
-            peer.initialized()
-            restarted.started.result(TIMEOUT)
-            assert_confirmation(peer.reply("after restart"))
-    assert [call for call in sdk.calls if call[0] == "send"] == [
-        ("send", "fixture-conversation", "before any DM"),
-        ("send", "fixture-conversation", "after restart"),
-    ]
-
-
-def test_reply_snapshots_quote_and_requires_confirmation(session: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, sdk: FakeApp) -> None:
-    home, repo = session
-    bind_launch(home, repo, tool="claude")
-    live = LiveSocket(sdk)
-    sending = threading.Event()
-    release = asyncio.Event()
-    send = sdk.send
-
-    async def delayed(conversation_id: str, text: Any) -> object:
-        confirmation = await send(conversation_id, text)
-        sending.set()
-        await release.wait()
-        return confirmation
-
-    sdk.send = delayed
-    with registration(home, repo), local_peer(monkeypatch) as peer:
-        peer.initialize()
-        peer.initialized()
-        loop = live.started.result(TIMEOUT)
-        live.message(id="first", text="first DM")
-        assert peer.receive() == notification("first DM")
-        sdk.response = SimpleNamespace(id="")
-        peer.send("tools/call", {"name": "reply", "arguments": {"text": "one attempt"}})
-        assert sending.wait(TIMEOUT)
-        live.message(id="second", text="second DM")
-        assert peer.receive() == notification("second DM")
-        loop.call_soon_threadsafe(release.set)
-        assert_tool_error(peer.receive()["result"], "Teams send did not confirm message delivery")
-        assert [call for call in sdk.calls if call[0] == "send"] == [("send", "fixture-conversation", "> first DM\n\none attempt")]
-
-
-def test_reply_confirms_delivery_if_receiver_stops_during_send(session: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, sdk: FakeApp) -> None:
-    home, repo = session
-    bind_launch(home, repo, tool="claude")
-    live = LiveSocket(sdk)
-    sending = threading.Event()
-    release = asyncio.Event()
-    send = sdk.send
-
-    async def delayed(conversation_id: str, text: Any) -> object:
-        confirmation = await send(conversation_id, text)
-        sending.set()
-        await release.wait()
-        return confirmation
-
-    sdk.send = delayed
-    with registration(home, repo), local_peer(monkeypatch) as peer:
-        peer.initialize()
-        peer.initialized()
-        loop = live.started.result(TIMEOUT)
-        peer.send("tools/call", {"name": "reply", "arguments": {"text": "one attempt"}})
-        assert sending.wait(TIMEOUT)
-        loop.call_soon_threadsafe(sdk.handlers["disconnected"], SimpleNamespace(terminal=True))
-        assert live.stopped.wait(TIMEOUT)
-        loop.call_soon_threadsafe(release.set)
-        assert_confirmation(peer.receive()["result"])
-    assert [call for call in sdk.calls if call[0] == "send"] == [("send", "fixture-conversation", "one attempt")]
-
-
 @pytest.mark.parametrize("loss", ["claim", "registration", "stop", "terminal"])
-def test_idle_worker_losing_claim_or_registration_disables_reply(loss: str, session: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, sdk: FakeApp) -> None:
+def test_idle_worker_losing_claim_or_registration_stops_socket(loss: str, session: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, sdk: FakeApp) -> None:
     home, repo = session
     row = bind_launch(home, repo, tool="claude")
     folder = _teams.folder(home, row.id)
@@ -409,7 +303,7 @@ def test_idle_worker_losing_claim_or_registration_disables_reply(loss: str, sess
             health.write_bytes(replacement)
         loop.call_soon_threadsafe(clock.set)
         assert live.stopped.wait(TIMEOUT)
-        assert_tool_error(peer.reply("too late"), "Teams receiver is unavailable")
+        assert peer.request("ping")["result"] == {}
     assert all(call[0] != "send" for call in sdk.calls)
     if loss == "claim":
         assert claim.read_text(encoding="ascii") == "1"
@@ -449,16 +343,11 @@ def test_claude_teams_stdio_round_trip(session: tuple[Path, Path], tmp_path: Pat
             worker_pid = int((fixture / "worker.pid").read_text(encoding="ascii"))
             assert _bridge.live_pid_file(folder / "bot.pid", home) == worker_pid
             peer.initialized()
-            expected_tools = peer.request("tools/list")["result"]["tools"]
-            [reply] = expected_tools
-            assert (reply["name"], reply["inputSchema"]) == ("reply", REPLY_SCHEMA)
+            assert peer.request("tools/list")["error"]["code"] == -32601
             eventually((fixture / "ready").is_file, "Teams fixture to signal readiness", timeout=TIMEOUT)
             assert _teams.receiver_status(home, "chat", LAUNCH) == (True, "ready")
             (fixture / "dm").touch()
-            assert peer.receive() == notification("Hello from Teams")
-            assert_confirmation(peer.reply("Hello back ☃"))
-            assert_tool_error(peer.reply("trigger fixture error"), "Teams send failed for message delivery")
-            assert json.loads((fixture / "sent.json").read_bytes()) == ["fixture-conversation", '<quoted messageId="123"/> Hello back ☃']
+            assert peer.receive() == notification("teams message_id=123\nHello from Teams")
             peer.close()
             assert process.wait(timeout=TIMEOUT) == 0
             peer.expect_eof()

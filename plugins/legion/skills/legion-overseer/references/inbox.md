@@ -4,7 +4,7 @@ Read at takeover when the brief reports pending messages. Also read after each f
 
 Call `inbox` to read this live Guardian's messages from any folder. Call again while `more` is true. The shell form returns every unread message by default.
 
-Use `inbox_write` with `action: send`, `text` and exactly one address. Use `guardian` for a specific Guardian or `repo` for a repository's assigned Guardian. Legion sets the sender to `Guardian <id>` from the live launch. To reply, pass that ID as `guardian`. The Telegram bridge labels its own messages `telegram`.
+Use `inbox_write` with `action: send`, `text` and exactly one address. Use `guardian` for a specific Guardian or `repo` for a repository's assigned Guardian. Legion sets the sender to `Guardian <id>` from the live launch. To reply, pass that ID as `guardian`. The Telegram and Teams bridges label verified owner messages `telegram` and `teams` respectively. Reply to the owner with `channel_write`.
 
 From the Guardian's shell, check the JSON answer and exit code. Check stderr if the shell returns no JSON answer.
 

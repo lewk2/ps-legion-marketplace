@@ -25,6 +25,7 @@ from teams_fakes import (
     FakeApp,
     activity,
 )
+from test_mcp_bridge import mcp_call
 
 from legion.cli import main
 from legion.core import _home, _settings_io, _stop_event
@@ -42,14 +43,13 @@ channel = teams_fakes.channel
 sdk = teams_fakes.sdk
 
 
-def run_receiver(home: Path, row: Channel, callback: _teams.OnText, *, publish_reply: Callable[[_teams.Reply | None], None] | None = None) -> int:
+def run_receiver(home: Path, row: Channel, callback: _teams.OnText) -> int:
     with _stop_event.registered(home, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=row.guardian, repo=_home.repo_key(home)):
-        return asyncio.run(_teams.run(row.id, home, LAUNCH, callback, home=home, publish_reply=publish_reply))
+        return asyncio.run(_teams.run(row.id, home, LAUNCH, callback, home=home))
 
 
-def test_teams_socket_delivers_once_and_keeps_replies_in_the_bound_chat(tmp_path: Path, channel: Channel, sdk: FakeApp) -> None:
+def test_teams_socket_delivers_only_verified_messages_once(tmp_path: Path, channel: Channel, sdk: FakeApp) -> None:
     received: list[str] = []
-    published: list[_teams.Reply | None] = []
 
     unbound = (
         {"channel_id": "other"},
@@ -75,17 +75,13 @@ def test_teams_socket_delivers_once_and_keeps_replies_in_the_bound_chat(tmp_path
         await app.message(activity(text="duplicate"))
         for index, fields in enumerate(unbound):
             await app.message(activity(**({"id": f"unbound-{index}"} | fields)))
-        reply = published[-1]
-        assert reply is not None
-        await reply("reply")
 
     sdk.serve = serve
-    assert run_receiver(tmp_path, channel, received.append, publish_reply=published.append) == 0
+    assert run_receiver(tmp_path, channel, received.append) == 0
     assert received == ["hello\nthere", "latest\nmessage"]
-    assert [call for call in sdk.calls if call[0] == "send"] == [("send", "fixture-conversation", "> latest\n> message\n\nreply")]
 
 
-def test_teams_bridge_nudges_codex_and_cli_sends_reply(tmp_path: Path, channel: Channel, sdk: FakeApp, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_teams_bridge_nudges_codex_and_channel_write_replies(capsys: pytest.CaptureFixture[str], tmp_path: Path, channel: Channel, sdk: FakeApp, monkeypatch: pytest.MonkeyPatch) -> None:
     settings = _settings_io.load(tmp_path)
     settings.agents[0].command = sys.executable
     save_settings(tmp_path, settings)
@@ -100,7 +96,7 @@ def test_teams_bridge_nudges_codex_and_cli_sends_reply(tmp_path: Path, channel: 
         return RunResult(exit_code=0, output="", error="", timed_out=False)
 
     async def serve(app: FakeApp) -> None:
-        await app.message(activity())
+        await app.message(activity(id="123"))
 
     sdk.serve = serve
     monkeypatch.setattr(_inbox, "run_command", queue)
@@ -115,19 +111,17 @@ def test_teams_bridge_nudges_codex_and_cli_sends_reply(tmp_path: Path, channel: 
         assert result.exit_code == 0, result.output
         [file] = (_home.inbox_root(tmp_path) / channel.guardian).glob("new/*.json")
         message = json.loads(file.read_bytes())
-        assert message == {"from": "teams", "text": "hello\nthere", "at": message["at"]}
-        inbox = runner.invoke(main, [*prefix, "inbox", "read"], env={"LEGION_LAUNCH_ID": LAUNCH, "LEGION_HOME": str(tmp_path), "CODEX_THREAD_ID": "fixture-thread"})
-        assert inbox.exit_code == 0, inbox.output
-        assert inbox.output.count("from: teams") == 1
-        assert "    hello\n    there\n" in inbox.output
-        reply = runner.invoke(main, ["teams", "send", "--channel", channel.id], input="Codex reply 🌱\n", env={"LEGION_LAUNCH_ID": LAUNCH, "LEGION_HOME": str(tmp_path)})
-
-    assert reply.exit_code == 0, reply.output
-    assert reply.stdout == "Teams confirmed delivery.\n"
-    assert [call for call in sdk.calls if call[0] == "send"] == [("send", "fixture-conversation", "Codex reply 🌱\n")]
+        assert message == {"from": "teams", "text": "teams message_id=123\nhello\nthere", "at": message["at"]}
+        monkeypatch.setenv("LEGION_LAUNCH_ID", LAUNCH)
+        code, inbox = mcp_call(capsys, "inbox", home=tmp_path)
+        assert (code, inbox["data"]) == (0, {"messages": [{"id": file.stem, **message}], "more": False})
+        code, reply = mcp_call(capsys, "channel_write", "-p", "action", "send", "-p", "text", "Codex reply 🌱", "-p", "reply_to", "123", home=tmp_path)
+    assert (code, reply["data"]) == (0, {"ids": ["confirmation"]}), reply
+    assert sdk.calls[-1][:2] == ("send", "fixture-conversation")
+    assert sdk.calls[-1][2].text == '<quoted messageId="123"/> Codex reply 🌱'
     assert sdk.options["service_url"] == "https://smba.trafficmanager.net/teams"
     assert sdk.options["client_secret"] == VAULT_VALUE
-    assert nudges == [["queue", "--thread", "fixture-thread", "--message", "New legion inbox message from teams; read it as the legion-overseer inbox reference describes (inbox.md)."]]
+    assert nudges == [["queue", "--thread", "fixture-thread", "--message", "New Guardian message from teams; read it with the inbox tool."]]
 
 
 def test_teams_bridge_refuses_when_the_vault_is_lost_after_admission(tmp_path: Path, channel: Channel, sdk: FakeApp, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -220,8 +214,7 @@ def test_teams_socket_sanitizes_start_failure_and_releases_claim(tmp_path: Path,
     assert capsys.readouterr().err == "Teams receiver failed during socket delivery\n"
 
 
-@pytest.mark.parametrize("publish_reply", [False, True])
-def test_teams_socket_refuses_a_terminal_disconnect(tmp_path: Path, channel: Channel, sdk: FakeApp, capsys: pytest.CaptureFixture[str], publish_reply: bool) -> None:
+def test_teams_socket_refuses_a_terminal_disconnect(tmp_path: Path, channel: Channel, sdk: FakeApp, capsys: pytest.CaptureFixture[str]) -> None:
     cancelled = False
 
     async def serve(app: FakeApp) -> None:
@@ -244,11 +237,9 @@ def test_teams_socket_refuses_a_terminal_disconnect(tmp_path: Path, channel: Cha
             raise
 
     sdk.serve = serve
-    hook = (lambda _: None) if publish_reply else None
-    assert run_receiver(tmp_path, channel, lambda *_: pytest.fail("unexpected activity"), publish_reply=hook) == _bridge.REFUSED
+    assert run_receiver(tmp_path, channel, lambda *_: pytest.fail("unexpected activity")) == _bridge.REFUSED
     assert cancelled
-    initialization = [("initialize",)] if publish_reply else []
-    assert sdk.calls == [*initialization, ("start", 3978), ("stop",)]
+    assert sdk.calls == [("start", 3978), ("stop",)]
     folder = _teams.folder(tmp_path, channel.id)
     assert not (folder / "bridge.pid").exists()
     assert not (folder / "health.json").exists()
@@ -285,29 +276,23 @@ def test_teams_socket_matches_registration_repository_alias(tmp_path: Path, chan
     assert received == ["hello\nthere"]
 
 
-def test_teams_socket_rechecks_ownership_for_delayed_delivery_and_reply(tmp_path: Path, channel: Channel, sdk: FakeApp, capsys: pytest.CaptureFixture[str]) -> None:
+def test_teams_socket_rechecks_ownership_for_delayed_delivery(tmp_path: Path, channel: Channel, sdk: FakeApp, capsys: pytest.CaptureFixture[str]) -> None:
     received: list[str] = []
-    published: list[_teams.Reply | None] = []
 
     async def serve(app: FakeApp) -> None:
         await app.message(activity())
         publish_launch(launch_path(tmp_path, LAUNCH), "codex", "codex-a", guardian=channel.guardian, repo=tmp_path, channel="")
-        reply = published[-1]
-        assert reply is not None
-        with pytest.raises(_teams.TeamsError, match=r"^Teams receiver is unavailable$"):
-            await reply("reply")
         await app.message(activity(id="next"))
 
     sdk.serve = serve
-    assert run_receiver(tmp_path, channel, received.append, publish_reply=published.append) == _bridge.REFUSED
+    assert run_receiver(tmp_path, channel, received.append) == _bridge.REFUSED
     assert received == ["hello\nthere"]
     assert all(call[0] != "send" for call in sdk.calls)
     assert capsys.readouterr().err == "Teams authorization failed for the active launch: receipt\n"
 
 
-@pytest.mark.parametrize("path", ["event", "message", "reply"])
+@pytest.mark.parametrize("path", ["event", "message"])
 def test_teams_socket_stops_serving_when_ownership_is_lost(tmp_path: Path, channel: Channel, sdk: FakeApp, path: str) -> None:
-    published: list[_teams.Reply | None] = []
 
     def lose_ownership() -> None:
         publish_launch(launch_path(tmp_path, LAUNCH), "codex", "codex-a", guardian=channel.guardian, repo=tmp_path, channel="")
@@ -318,19 +303,13 @@ def test_teams_socket_stops_serving_when_ownership_is_lost(tmp_path: Path, chann
             app.socket_mode.status = "ready"
             for geo in app.options["socket_mode"].geos:
                 app.handlers["ready"](SimpleNamespace(geo=geo))
-        elif path == "message":
-            await app.message(activity())
         else:
-            reply = published[-1]
-            assert reply is not None
-            with pytest.raises(_teams.TeamsError, match=r"^Teams receiver is unavailable$"):
-                await reply("no longer authorized")
+            await app.message(activity())
         async with asyncio.timeout(0.2):
             await asyncio.Event().wait()
 
     sdk.serve = serve
-    hook = published.append if path == "reply" else None
-    assert run_receiver(tmp_path, channel, lambda _: pytest.fail("ownership was lost"), publish_reply=hook) == _bridge.REFUSED
+    assert run_receiver(tmp_path, channel, lambda _: pytest.fail("ownership was lost")) == _bridge.REFUSED
     assert sdk.calls[-1] == ("stop",)
     assert _teams.receiver_status(tmp_path, channel.id, LAUNCH) == (False, "stopped")
 
@@ -401,35 +380,6 @@ def test_teams_socket_health_uses_the_sdk_aggregate_status(tmp_path: Path, chann
     assert run_receiver(tmp_path, channel, unexpected) == _bridge.STOPPED
 
 
-def test_teams_send_cli_rejects_invalid_utf8_and_redacts_sdk_errors(tmp_path: Path, channel: Channel, sdk: FakeApp, caplog: pytest.LogCaptureFixture, monkeypatch: pytest.MonkeyPatch) -> None:
-    runner = CliRunner()
-    reads = []
-
-    def secret(_home: Path, channel_id: str) -> str:
-        reads.append(channel_id)
-        return VAULT_VALUE
-
-    monkeypatch.setattr(_teams, "read_secret", secret)
-    words = ["--home", str(tmp_path), "teams", "send", "--channel", channel.id]
-    (tmp_path / ".legion/state").mkdir()
-    monkeypatch.chdir(tmp_path)
-    monkeypatch.setenv("LEGION_LAUNCH_ID", LAUNCH)
-    with _stop_event.registered(tmp_path, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=channel.guardian, repo=_home.repo_key(tmp_path)):
-        invalid = runner.invoke(main, words, input=b"\xff")
-        assert invalid.exit_code == 1
-        assert invalid.stderr == "Teams send could not read UTF-8 message text\n"
-        assert not reads
-        assert not sdk.calls
-        sdk.send_error = True
-        with caplog.at_level(logging.DEBUG, logger="microsoft_teams.apps"):
-            refused = runner.invoke(main, words, input="hello")
-    assert refused.exit_code == 1
-    assert reads == [channel.id]
-    assert "Teams send failed for message delivery" in refused.stderr
-    assert VAULT_VALUE not in refused.output
-    assert VAULT_VALUE not in caplog.text
-
-
 def test_teams_send_times_out_during_the_vault_check(tmp_path: Path, channel: Channel, sdk: FakeApp, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     release = threading.Event()
     readers: list[threading.Thread] = []
@@ -443,10 +393,12 @@ def test_teams_send_times_out_during_the_vault_check(tmp_path: Path, channel: Ch
     monkeypatch.setattr(_teams, "VAULT_CHECK_TIMEOUT", 0.05)
     try:
         with _stop_event.registered(tmp_path, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=channel.guardian, repo=_home.repo_key(tmp_path)):
-            assert _teams.send(channel.id, "reply", home=tmp_path, launch=(tmp_path, LAUNCH)) == 1
+            monkeypatch.setenv("LEGION_LAUNCH_ID", LAUNCH)
+            code, result = mcp_call(capsys, "channel_write", "-p", "action", "send", "-p", "text", "reply", home=tmp_path)
+            assert code == 1
         assert readers
         assert readers[0].is_alive()
-        assert capsys.readouterr().err.startswith("Teams vault check for client secret timed out")
+        assert result["error"]["message"].startswith("Teams vault check for client secret timed out")
         assert not sdk.calls
     finally:
         release.set()
@@ -457,7 +409,9 @@ def test_teams_send_times_out_during_the_vault_check(tmp_path: Path, channel: Ch
 
 @pytest.mark.integration
 @pytest.mark.parametrize("operation", ["send", "receive"])
-def test_teams_sdk_transport_silences_logs_with_root_at_info(tmp_path: Path, channel: Channel, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, operation: str) -> None:
+def test_teams_sdk_transport_silences_logs_with_root_at_info(
+    capsys: pytest.CaptureFixture[str], tmp_path: Path, channel: Channel, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture, operation: str
+) -> None:
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
     sdk = import_module("microsoft_teams.apps")
     # Simulate the first import, when the SDK's HTTP client logger is absent from the initial snapshot.
@@ -483,7 +437,9 @@ def test_teams_sdk_transport_silences_logs_with_root_at_info(tmp_path: Path, cha
     with caplog.at_level(logging.INFO):
         if operation == "send":
             with _stop_event.registered(tmp_path, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=channel.guardian, repo=_home.repo_key(tmp_path)):
-                assert _teams.send(channel.id, "reply", home=tmp_path, launch=(tmp_path, LAUNCH)) == 0
+                monkeypatch.setenv("LEGION_LAUNCH_ID", LAUNCH)
+                code, result = mcp_call(capsys, "channel_write", "-p", "action", "send", "-p", "text", "reply", home=tmp_path)
+                assert (code, result["data"]) == (0, {"ids": ["sent"]}), result
         else:
             assert run_receiver(tmp_path, channel, lambda *_: pytest.fail("unexpected activity")) == _bridge.STOPPED
     assert attempts == [operation]
@@ -491,7 +447,7 @@ def test_teams_sdk_transport_silences_logs_with_root_at_info(tmp_path: Path, cha
 
 
 @pytest.mark.integration
-def test_teams_sdk_socket_contract(tmp_path: Path, channel: Channel, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_teams_sdk_socket_contract(capsys: pytest.CaptureFixture[str], tmp_path: Path, channel: Channel, monkeypatch: pytest.MonkeyPatch) -> None:
     # The App is real. The test stands in for the adapter's network and status changes.
     monkeypatch.setenv("PYTHON_DOTENV_DISABLED", "1")
     sdk = import_module("microsoft_teams.apps")
@@ -505,7 +461,6 @@ def test_teams_sdk_socket_contract(tmp_path: Path, channel: Channel, monkeypatch
     monkeypatch.setenv("CLOUD", "wrong")
     monkeypatch.setattr(_teams, "read_secret", lambda *_: VAULT_VALUE)
     received: list[str] = []
-    published: list[_teams.Reply | None] = []
     status = sdk.SocketModeStatus.CONNECTING
 
     async def start(adapter: Any, _port: int) -> None:
@@ -530,8 +485,15 @@ def test_teams_sdk_socket_contract(tmp_path: Path, channel: Channel, monkeypatch
         assert app.api.service_url == "https://smba.trafficmanager.net/teams"
         assert conversation_id == "fixture-conversation"
         assert text.text == '<quoted messageId="123"/> reply'
+        assert text.text_format == "markdown"
         return SimpleNamespace(id="sent")
 
+    reactions = []
+
+    async def put(_client: Any, url: str) -> None:
+        reactions.append(url)
+
+    monkeypatch.setattr(import_module("microsoft_teams.common.http").Client, "put", put)
     original = sdk.App.on_message
     handlers = []
 
@@ -554,9 +516,6 @@ def test_teams_sdk_socket_contract(tmp_path: Path, channel: Channel, monkeypatch
             }
         )
         await handlers[0](SimpleNamespace(activity=message))
-        reply = published[-1]
-        assert reply is not None
-        await reply("reply")
 
     original_start = sdk.App.start
     inspect.signature(sdk.App.send).bind(None, "fixture-conversation", "hello")
@@ -565,5 +524,12 @@ def test_teams_sdk_socket_contract(tmp_path: Path, channel: Channel, monkeypatch
     monkeypatch.setattr(sdk.App, "send", example_send)
     monkeypatch.setattr(sdk.SocketModeAdapter, "start", start)
     monkeypatch.setattr(sdk.SocketModeAdapter, "status", property(lambda _: status))
-    assert run_receiver(tmp_path, channel, received.append, publish_reply=published.append) == 0
-    assert received == ["hello"]
+    assert run_receiver(tmp_path, channel, received.append) == 0
+    assert received == ["teams message_id=123\nhello"]
+    monkeypatch.setenv("LEGION_LAUNCH_ID", LAUNCH)
+    with _stop_event.registered(tmp_path, account=("codex", "codex-a"), launch_id=LAUNCH, guardian=channel.guardian, repo=_home.repo_key(tmp_path)):
+        code, result = mcp_call(capsys, "channel_write", "-p", "action", "send", "-p", "text", "reply", "-p", "reply_to", "123", "-p", "format", "markdown", home=tmp_path)
+        assert (code, result["data"]) == (0, {"ids": ["sent"]}), result
+        code, result = mcp_call(capsys, "channel_write", "-p", "action", "react", "-p", "message", "123", "-p", "emoji", "❤️", home=tmp_path)
+        assert (code, result["data"]) == (0, {"ids": []}), result
+    assert reactions == ["https://smba.trafficmanager.net/teams/v3/conversations/fixture-conversation/activities/123/reactions/heart"]
