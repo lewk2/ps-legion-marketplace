@@ -28,7 +28,6 @@ from legion.core._settings_models import (
     Channel,
     ChannelDescriptor,
     PersonalisationSettings,
-    placement,
     resolve_worker,
 )
 from legion.core._validate import load_descriptors
@@ -203,9 +202,11 @@ def owned_channel(home: Path, tool: str, *, launch_id: str | None = None) -> tup
         registration = _stop_event.guardian_registration(home, launch.launch_id, account=launch.account)
         if registration is None or _stop_event.stop_raised(home, pid=os.getpid()) or _stop_event.stop_raised(home, pid=registration[0].pid):
             raise ChannelError("the channel launch is no longer active")
-        if launch.tool not in _descriptor(launch.channel_kind).tools or not any(
-            agent.id == launch.account and agent.tool == launch.tool and agent.provider is None and placement(agent) == "local" for agent in settings.agents
-        ):
+        try:
+            agent = require_agent(settings, launch.account)
+        except ChannelError:
+            agent = None
+        if agent is None or agent.tool != launch.tool or agent.provider is not None or launch.tool not in _descriptor(launch.channel_kind).tools:
             raise ChannelError("the channel requires the active local subscription account")
     for row in settings.channels:
         if row.id == launch.channel and row.kind == launch.channel_kind and row.guardian == launch.guardian:

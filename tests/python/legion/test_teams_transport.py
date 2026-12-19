@@ -190,8 +190,11 @@ def test_teams_socket_tracks_health_and_releases_claim_on_cancel(tmp_path: Path,
     record = folder / "health.json"
 
     async def serve(app: FakeApp) -> None:
-        assert _teams.receiver_status(tmp_path, channel.id, LAUNCH) == (True, "starting")
         geos = app.options["socket_mode"].geos
+        event = SimpleNamespace(geo=geos[0])
+        app.socket_mode.status = "connecting"
+        app.handlers["ready"](event)
+        assert _teams.receiver_status(tmp_path, channel.id, LAUNCH) == (True, "starting")
         app.socket_mode.status = "ready"
         for geo in geos:
             app.handlers["ready"](SimpleNamespace(geo=geo))
@@ -199,9 +202,9 @@ def test_teams_socket_tracks_health_and_releases_claim_on_cancel(tmp_path: Path,
         first = json.loads(record.read_bytes())
         assert first == {"launch": LAUNCH, "pid": os.getpid(), "since": first["since"], "state": "ready"}
         assert _teams.receiver_status(tmp_path, channel.id, "b" * 32) == (True, "stale")
-        event = SimpleNamespace(geo=geos[0])
         app.socket_mode.status = "disconnected"
         app.handlers["disconnected"](event)
+        app.handlers["reconnected"](event)
         assert _teams.receiver_status(tmp_path, channel.id, LAUNCH) == (True, "disconnected")
         app.socket_mode.status = "ready"
         app.handlers["ready"](event)
@@ -311,41 +314,26 @@ def test_teams_socket_matches_registration_repository_alias(tmp_path: Path, chan
     assert [record["text"] for record in queued(tmp_path, channel)] == ["hello\nthere"]
 
 
-def test_teams_socket_rechecks_ownership_for_delayed_delivery(tmp_path: Path, channel: Channel, sdk: FakeApp, capsys: pytest.CaptureFixture[str]) -> None:
-
-    async def serve(app: FakeApp) -> None:
-        await app.message(activity())
-        publish_launch(launch_path(tmp_path, LAUNCH), "codex", "codex-a", guardian=channel.guardian, repo=tmp_path, channel="")
-        await app.message(activity(id="next"))
-
-    sdk.serve = serve
-    assert run_receiver(tmp_path, channel) == _receivers.REFUSED
-    assert [record["text"] for record in queued(tmp_path, channel)] == ["hello\nthere"]
-    assert all(call[0] != "send" for call in sdk.calls)
-    assert capsys.readouterr().err == "Teams authorization failed for the active launch: receipt\n"
-
-
 @pytest.mark.parametrize("path", ["event", "message"])
-def test_teams_socket_stops_serving_when_ownership_is_lost(tmp_path: Path, channel: Channel, sdk: FakeApp, path: str) -> None:
-
-    def lose_ownership() -> None:
-        publish_launch(launch_path(tmp_path, LAUNCH), "codex", "codex-a", guardian=channel.guardian, repo=tmp_path, channel="")
-
+def test_teams_socket_stops_serving_when_ownership_is_lost(tmp_path: Path, channel: Channel, sdk: FakeApp, path: str, capsys: pytest.CaptureFixture[str]) -> None:
     async def serve(app: FakeApp) -> None:
-        lose_ownership()
+        if path == "message":
+            await app.message(activity())
+        publish_launch(launch_path(tmp_path, LAUNCH), "codex", "codex-a", guardian=channel.guardian, repo=tmp_path, channel="")
         if path == "event":
             app.socket_mode.status = "ready"
             for geo in app.options["socket_mode"].geos:
                 app.handlers["ready"](SimpleNamespace(geo=geo))
         else:
-            await app.message(activity())
+            await app.message(activity(id="next"))
         async with asyncio.timeout(0.2):
             await asyncio.Event().wait()
 
     sdk.serve = serve
     assert run_receiver(tmp_path, channel) == _receivers.REFUSED
-    assert not queued(tmp_path, channel)
-    assert sdk.calls[-1] == ("stop",)
+    assert [record["text"] for record in queued(tmp_path, channel)] == (["hello\nthere"] if path == "message" else [])
+    assert capsys.readouterr().err == "Teams authorization failed for the active launch: receipt\n"
+    assert sdk.calls == [("start", 3978), ("stop",)]
     assert _teams.receiver_status(tmp_path, channel.id, LAUNCH) == (False, "stopped")
 
 
@@ -389,24 +377,6 @@ def test_teams_socket_only_cleans_up_health_it_owns(tmp_path: Path, channel: Cha
     assert run_receiver(tmp_path, channel) == _receivers.STOPPED
     assert record.is_file()
     assert not (folder / "listener.pid").exists()
-
-
-def test_teams_socket_health_uses_the_sdk_aggregate_status(tmp_path: Path, channel: Channel, sdk: FakeApp) -> None:
-    async def serve(app: FakeApp) -> None:
-        event = SimpleNamespace(geo=app.options["socket_mode"].geos[0])
-        app.socket_mode.status = "connecting"
-        app.handlers["ready"](event)
-        assert _teams.receiver_status(tmp_path, channel.id, LAUNCH) == (True, "starting")
-        app.socket_mode.status = "ready"
-        app.handlers["ready"](event)
-        assert _teams.receiver_status(tmp_path, channel.id, LAUNCH) == (True, "ready")
-        app.socket_mode.status = "disconnected"
-        app.handlers["disconnected"](event)
-        app.handlers["reconnected"](event)
-        assert _teams.receiver_status(tmp_path, channel.id, LAUNCH) == (True, "disconnected")
-
-    sdk.serve = serve
-    assert run_receiver(tmp_path, channel) == _receivers.STOPPED
 
 
 def test_teams_send_times_out_during_the_vault_check(tmp_path: Path, channel: Channel, sdk: FakeApp, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

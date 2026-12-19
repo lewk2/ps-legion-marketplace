@@ -207,9 +207,10 @@ def _unsupported_channel(settings: PersonalisationSettings, agent: Agent, guardi
     for row in settings.channels:
         if row.guardian != guardian:
             continue
-        provider = _channel.vault_provider(row.kind)
-        if provider and (agent.provider is not None or agent.tool not in _channel._descriptor(row.kind).tools):
-            return provider.account_requirement(row.id)
+        descriptor = _channel._descriptor(row.kind)
+        if descriptor.uses_vault and (agent.provider is not None or agent.tool not in descriptor.tools):
+            names = " or ".join(tool_label(tool) for tool in descriptor.tools)
+            return f"{row.kind.capitalize()} channel {row.id} needs a local {names} subscription account"
     return None
 
 
@@ -492,16 +493,14 @@ def _launch_command(repo: Path, serialized: str) -> list[str]:
     return [sys.executable, "-m", "legion.services.channels._overseer", str(repo), payload]
 
 
-def _refresh_menus(channels: dict[str, str], home: Path) -> None:
-    for kind, channel in channels.items():
-        menu = _telegram.menu if kind == "telegram" else getattr(_channel.vault_provider(kind), "menu", None)
-        if menu is None:
-            continue
-        try:
-            click.echo(menu(channel, home))
-        except (_telegram.TelegramError, ProviderError, _channel.ChannelError, OSError, RuntimeError) as error:
-            reason = " ".join(str(error).split())
-            click.echo(f"warning: {kind.capitalize()} menu for channel {channel}: {reason}", err=True)
+def _refresh_telegram_menu(channel: str | None, home: Path) -> None:
+    if channel is None:
+        return
+    try:
+        click.echo(_telegram.menu(channel, home))
+    except (_telegram.TelegramError, _channel.ChannelError, OSError, RuntimeError) as error:
+        reason = " ".join(str(error).split())
+        click.echo(f"warning: Telegram menu for channel {channel}: {reason}", err=True)
 
 
 def _announce_context_size(home: Path, context: GuardianLaunch) -> None:
@@ -571,7 +570,7 @@ def start_launch(repo: Path, launch: Launch, *, in_place: bool = False, pairing_
                     environment[PAIRING] = pairing_channel
                     click.echo(f"starting pairing for channel {pairing_channel} on {launch.account}")
                 else:
-                    _refresh_menus(launch.channels, home)
+                    _refresh_telegram_menu(launch.channels.get("telegram"), home)
                 _receivers.start_receivers(launch, repo, home, settings, folders, environment, receivers)
 
             code = run_account(

@@ -35,7 +35,7 @@ def serve(fixture: Path) -> None:
 
     with pytest.MonkeyPatch.context() as patch:
         patch_socket_app(patch, App, fake_vault)
-        exit_code = main.main(["teams", "channel"], standalone_mode=False)
+        exit_code = main.main(["channel", "serve", "--kind", "teams"], standalone_mode=False)
         assert "legion.mcp.server" not in sys.modules
         raise SystemExit(exit_code)
 

@@ -105,7 +105,7 @@ async def _serve(home: Path, candidate: GuardianLaunch | None, protocol: TextIO)
             await server.run(incoming, outgoing, options)
         finally:
             for task in tasks:
-                if not task.done() and not task.cancelling():
+                if not task.cancelling():
                     task.cancel()
             await asyncio.gather(*tasks, return_exceptions=True)
 
@@ -123,14 +123,11 @@ def main(home: Path | None = None) -> int:
             asyncio.run(_serve(root, candidate, protocol))
         except KeyboardInterrupt:
             return 0
-        except ModuleNotFoundError as error:
-            if error.name == "mcp":
+        except Exception as error:
+            if isinstance(error, ModuleNotFoundError) and error.name == "mcp":
                 print("MCP dependencies are missing; run legion setup.", file=sys.stderr)
-                return 1
-            print("Teams channel failed during MCP stdio", file=sys.stderr)
-            return 1
-        except Exception:
-            print("Teams channel failed during MCP stdio", file=sys.stderr)
+            else:
+                print("Teams channel failed during MCP stdio", file=sys.stderr)
             return 1
         finally:
             logging.disable(level)

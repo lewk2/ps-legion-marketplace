@@ -6,7 +6,6 @@ import hashlib
 import json
 import logging
 import os
-import re
 import stat
 import subprocess
 import sys
@@ -32,7 +31,6 @@ from legion.core import (
 )
 from legion.core._atomic_write import atomic_write_bytes
 from legion.core._settings_models import (
-    NAME_PATTERN,
     Channel,
     SchemaVersion,
     SettingsModel,
@@ -98,24 +96,30 @@ def installed() -> bool:
         return False
 
 
+def _check_channel_id(channel_id: str) -> None:
+    try:
+        _home.check_guardian_id(channel_id)
+    except ValueError:
+        raise TeamsError("Teams binding has an invalid channel ID") from None
+
+
 def folder(home: Path, channel_id: str) -> Path:
-    if not re.fullmatch(NAME_PATTERN, channel_id):
-        raise TeamsError("Teams binding has an invalid channel ID")
+    _check_channel_id(channel_id)
     state = _channel._descriptor("teams").state
     if state is None or state.credential != "os-vault":
         raise TeamsError("Teams requires OS vault state in its channel descriptor")
     return _home.channel_folder(state.folder, channel_id, home)
 
 
-def _binding_path(home: Path, channel_id: str) -> Path:
-    path = folder(home, channel_id) / "binding.json"
+def binding_path(home: Path, base: Path) -> Path:
+    path = base / "binding.json"
     if not _home.owner_path_safe(path, home):
         raise TeamsError(f"Teams binding: {_home.link_refusal(path)}")
     return path
 
 
 def binding_at(home: Path, channel_id: str) -> TeamsBinding | None:
-    path = _binding_path(home, channel_id)
+    path = binding_path(home, folder(home, channel_id))
     try:
         mode = path.stat().st_mode
         if not stat.S_ISREG(mode):
@@ -141,21 +145,17 @@ def read_binding(home: Path, channel: Channel) -> TeamsBinding:
 
 
 def write_binding(home: Path, channel_id: str, binding: TeamsBinding) -> None:
-    path = _binding_path(home, channel_id)
+    path = binding_path(home, folder(home, channel_id))
     data = binding.model_dump_json(by_alias=True).encode("utf-8")
     atomic_write_bytes(path, data, keep_mode=False, verify=lambda: _home.owner_path_safe(path, home))
 
 
 def remove_binding(home: Path, channel_id: str) -> None:
-    _binding_path(home, channel_id).unlink(missing_ok=True)
-
-
-def has_pairing_state(home: Path, channel_id: str) -> bool:
-    return _binding_path(home, channel_id).exists()
+    binding_path(home, folder(home, channel_id)).unlink(missing_ok=True)
 
 
 def _service(home: Path, channel_id: str) -> str:
-    folder(home, channel_id)  # Validate the same ID used to address the binding.
+    _check_channel_id(channel_id)
     return f"legion:teams:{os.path.normcase(str(_home.resolve_directory(home)))}:{channel_id}"
 
 
@@ -235,10 +235,6 @@ def _vault(stage: str):
 
 def read_secret(home: Path, channel_id: str) -> str:
     service = _service(home, channel_id)
-    settings = _settings_io.load(home)
-    row = next((row for row in settings.channels if row.id == channel_id and row.kind == "teams"), None)
-    if row is None:
-        raise TeamsError("Teams binding is no longer registered")
     with _vault("check") as vault:
         secret = vault.get_password(service, _VAULT_ACCOUNT)
     if not secret:
@@ -287,24 +283,13 @@ def delete_registered_secret(home: Path, channel_id: str) -> str | None:
     return None
 
 
-def check_credential(home: Path, channel_id: str) -> None:
-    if not installed():
-        raise TeamsError(MISSING_EXTRA, CheckCode.MISSING_EXTRA)
-    settings = _settings_io.load(home)
-    channel = next((row for row in settings.channels if row.id == channel_id and row.kind == "teams"), None)
-    if channel is None:
-        raise TeamsError("Teams binding is no longer registered")
-    read_binding(home, channel)
-    read_secret(home, channel_id)
-
-
 def vault_ready(home: Path, channel: Channel) -> None:
     if not installed():
         raise TeamsError(MISSING_EXTRA, CheckCode.MISSING_EXTRA)
     read_binding(home, channel)
     try:
         result = subprocess.run(
-            [sys.executable, "-m", "legion.cli", "--home", str(home), "teams", "check", "--channel", channel.id],
+            [sys.executable, "-m", "legion.cli", "--home", str(home), "channel", "probe", "--kind", channel.kind, "--channel", channel.id],
             env=_channel.command_environment(),
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
@@ -317,17 +302,15 @@ def vault_ready(home: Path, channel: Channel) -> None:
     except OSError:
         raise TeamsError("Teams vault check for client secret could not start; run legion setup --teams", CheckCode.UNAVAILABLE_VAULT) from None
     if result.returncode != CheckCode.READY:
-        try:
-            code = CheckCode(result.returncode)
-        except ValueError:
-            code = CheckCode.UNAVAILABLE_VAULT
+        code = CheckCode(result.returncode) if result.returncode in CheckCode else CheckCode.UNAVAILABLE_VAULT
         raise TeamsError(_VAULT_ERRORS[code], code)
 
 
 # Read the live claim and socket health without probing the vault or SDK.
 def receiver_status(home: Path, channel_id: str, launch_id: str | None) -> tuple[bool, HealthState]:
     try:
-        paths = _channel.receiver_paths(folder(home, channel_id), _channel._descriptor("teams"))
+        base = folder(home, channel_id)
+        paths = _channel.receiver_paths(base, _channel._descriptor("teams"))
         claims = [claim[0] for path in paths if (claim := _channel.read_receiver(path, home, strict=True)) is not None]
     except (_channel.ChannelError, OSError, ValueError):
         return False, "stale"
@@ -336,7 +319,7 @@ def receiver_status(home: Path, channel_id: str, launch_id: str | None) -> tuple
     if len(claims) != 1 or launch_id is None:
         return True, "stale"
     try:
-        record = _read_health(folder(home, channel_id) / _HEALTH_FILE, home)
+        record = _read_health(base / _HEALTH_FILE, home)
         if record is not None and record.get("pid") == claims[0] and record.get("launch") == launch_id:
             state = record.get("state")
             if state == "ready":
@@ -469,10 +452,10 @@ def _track_health(
 ) -> None:
     state: Literal["ready", "disconnected"] | None = None
 
-    def change_health(_event: Any, terminal_disconnect: bool = False) -> None:
+    def change_health(event: Any) -> None:
         nonlocal state
         try:
-            require_active(terminal_disconnect)
+            require_active(getattr(event, "terminal", False) is True)
         except TeamsError:
             return
         current = socket_mode.status
@@ -484,11 +467,8 @@ def _track_health(
             else:
                 state = current
 
-    def disconnected(event: Any) -> None:
-        change_health(event, terminal_disconnect=getattr(event, "terminal", False) is True)
-
     socket_mode.events.on("ready", change_health)
-    socket_mode.events.on("disconnected", disconnected)
+    socket_mode.events.on("disconnected", change_health)
     socket_mode.events.on("reconnected", change_health)
 
 

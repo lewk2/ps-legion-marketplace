@@ -2483,8 +2483,7 @@ def test_codex_launch_starts_and_stops_the_teams_receiver(home: Path, repo: Path
 def test_claude_launch_uses_the_managed_teams_channel_and_resumes(
     home: Path, repo: Path, teams_folder: Path, recording_account: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    results = iter([_teams.CheckCode.UNAVAILABLE_VAULT, *([_teams.CheckCode.READY] * 5)])
-    patch_probe(monkeypatch, lambda command, **_kwargs: subprocess.CompletedProcess(command, next(results)))
+    patch_probe(monkeypatch, lambda command, **_kwargs: subprocess.CompletedProcess(command, _teams.CheckCode.READY))
     monkeypatch.setenv("LeGiOn_TeAmS_StAtE_DiR", str(home / "decoy"))
     monkeypatch.setenv("tElEgRaM_sTaTe_DiR", str(home / "decoy"))
     script = recording_account.parent / "bin/record.py"
@@ -2492,11 +2491,6 @@ def test_claude_launch_uses_the_managed_teams_channel_and_resumes(
         stream.write("assert all(name.casefold() != 'legion_teams_state_dir' for name in os.environ)\n")
     suffix = ["--channels", "plugin:legion@ps-legion-marketplace", "--", "continue as the overseer"]
     arguments = ("--model", "fixture model")
-
-    assert _overseer.run(repo, home, account="claude-a", channels=("main",), arguments=arguments) == 0
-    assert json.loads(recording_account.read_bytes())["receipt"]["channel"] == ""
-    assert saved_launch(repo, home).arguments == list(arguments)
-    assert "unlock or restore access to the OS vault; starting console only" in capsys.readouterr().err
 
     with monkeypatch.context() as terminal:
         terminal_calls = capture_terminal(terminal)

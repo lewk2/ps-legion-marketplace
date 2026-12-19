@@ -12,7 +12,7 @@ The Claude skill reads usage errors from bounded stream lines in `stream.py`. A 
 
 For the Judge, read-only reviews and reviewer follow-ups, dispatch with `request.mode` set to `review` and use [legion-overseer](../../legion-overseer/SKILL.md) for the frozen review.
 
-For interactive launches, use [legion-personalisation](../../legion-personalisation/SKILL.md) for the launcher and [legion-overseer](../../legion-overseer/SKILL.md) for takeover. Claude reopens the saved conversation only when its exact transcript exists in the account's projects folder. Legion sets the session name to `<guardian-id> · <repository-folder>` on start and resume. [Teams registration and replies](../../legion-teams/SKILL.md)
+For interactive launches, use [legion-personalisation](../../legion-personalisation/SKILL.md) for the launcher and [legion-overseer](../../legion-overseer/SKILL.md) for takeover. Claude reopens the saved conversation only when its exact transcript exists in the account's projects folder. Legion sets the session name to `<guardian-id> · <repository-folder>` on start and resume.
 
 ## Keep the session responsive
 

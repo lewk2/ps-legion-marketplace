@@ -2,8 +2,6 @@
 
 Use [legion-personalisation](../../legion-personalisation/SKILL.md) to add the account with `legion account add claude`. For local accounts, `legion account signin <id>` starts `claude` with `CLAUDE_CONFIG_DIR` set to the account folder. For container and SSH accounts, the same command opens sign-in where the account runs. Local setup adds the member launch permission and fills missing attribution defaults in `settings.json`, preserving other permissions and existing attribution. Repeating setup leaves the file untouched once those entries are in place. If setup reports a linked `settings.json`, have the owner replace the link with a regular file and repeat setup. The owner runs the command to log in. Container sign-in reports whether the expected login file is present in the dedicated profile. Only the owner handles credentials.
 
-For a separate local Team or Enterprise account that uses Teams, follow the [Teams installation guide](../../legion-teams/SKILL.md).
-
 ## Foundry agent
 
 Use the Foundry model mapping in [legion-personalisation](../../legion-personalisation/SKILL.md) for discovery, approval, replacement rules and whole-home setup. To apply explicit choices:

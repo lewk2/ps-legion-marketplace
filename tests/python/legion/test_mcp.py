@@ -184,7 +184,12 @@ def test_all_hosts_register_same_installed_command() -> None:
     # Claude discovers the strategy server from the root and its channel from the manifest.
     claude = json.loads((root / ".claude-plugin/plugin.json").read_text(encoding="utf-8"))
     assert claude["mcpServers"] == {
-        "teams": {"type": "stdio", "command": "legion", "args": ["teams", "channel"], "env": {name: f"${{{name}:-}}" for name in ("LEGION_HOME", "LEGION_LAUNCH_ID", "LEGION_ROLE", "LEGION_TASK")}}
+        "teams": {
+            "type": "stdio",
+            "command": "legion",
+            "args": ["channel", "serve", "--kind", "teams"],
+            "env": {name: f"${{{name}:-}}" for name in ("LEGION_HOME", "LEGION_LAUNCH_ID", "LEGION_ROLE", "LEGION_TASK")},
+        }
     }
     assert claude["channels"] == [{"server": "teams", "displayName": "Teams"}]
     member = (root / "skills/legion-member/SKILL.md").read_text(encoding="utf-8")

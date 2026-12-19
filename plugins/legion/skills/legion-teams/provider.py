@@ -33,8 +33,9 @@ READY = "Teams binding and vault: ready"
 
 
 def has_pairing_state(home: Path, channel_id: str) -> bool:
-    paths = _channel.receiver_paths(transport.folder(home, channel_id), _channel._descriptor("teams"))
-    return any(_channel.read_receiver(path, home, strict=True) for path in paths) or transport.has_pairing_state(home, channel_id)
+    base = transport.folder(home, channel_id)
+    paths = _channel.receiver_paths(base, _channel._descriptor("teams"))
+    return any(_channel.read_receiver(path, home, strict=True) for path in paths) or transport.binding_path(home, base).exists()
 
 
 def reserve(home: Path, channel_id: str, claim: ExitStack, *, for_pairing: bool = False) -> Path:
@@ -59,10 +60,6 @@ def installed() -> bool:
     return transport.installed()
 
 
-def account_requirement(channel: str) -> str:
-    return f"Teams channel {channel} needs a local Claude or Codex subscription account"
-
-
 def check_account(home: Path, agent: Agent) -> list[str]:
     lines = [f"{agent.id:<10} {'Teams dependencies installed' if installed() else transport.MISSING_EXTRA}"]
     if agent.tool == "claude" and agent.provider is None:
@@ -73,7 +70,14 @@ def check_account(home: Path, agent: Agent) -> list[str]:
 
 def check(home: Path, channel: str) -> int:
     try:
-        transport.check_credential(home, channel)
+        if not installed():
+            raise transport.TeamsError(transport.MISSING_EXTRA, transport.CheckCode.MISSING_EXTRA)
+        settings = _settings_io.load(home)
+        row = next((row for row in settings.channels if row.id == channel and row.kind == "teams"), None)
+        if row is None:
+            raise transport.TeamsError("Teams binding is no longer registered")
+        read_binding(home, row)
+        transport.read_secret(home, channel)
     except transport.TeamsError as error:
         click.echo(str(error), err=True)
         return error.code

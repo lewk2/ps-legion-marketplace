@@ -164,9 +164,7 @@ def read_token(channel: str, home: Optional[Path] = None) -> str:
     state, folder = _bot_state_folder(channel, root)
     if state.token_file is None:
         raise TelegramError("Telegram requires a token file in its channel descriptor")
-    path = folder / state.token_file
-    if not owner_path_safe(path, root):
-        raise TelegramError(link_refusal(path))
+    path = _channel.token_path(folder, state.token_file, root, TelegramError)
     try:
         token = _token_from_file(path)
     except (OSError, UnicodeError):

@@ -189,7 +189,7 @@ If CLI installation fails or needs a new terminal, retry the add when the tool i
 Install, update, uninstall, setup and `legion account add` show their plans and ask `Apply? [y/N]` once when the plan needs approval. Answer `y` in the terminal or pipe a yes into the command. Pressing Enter or closing input declines. Use `--yes` when you have already approved the plan. Update ends with one result line. The other commands show target results in a table.
 
 - **After a version change.** Launching the overseer, requesting text status, running setup or adding an account checks for pending work. A Finish plan appears only when needed. It applies steps needing no new approval (such as restoring notes) and directs you to `legion setup` for the rest.
-- **What setup checks.** Recorded accounts need a registered marketplace and enabled Legion plugin. The plan shows prerequisite repairs on the `cli` line, including a Node.js executable on PATH that cannot run. A completed plan prints `Nothing to do.` With `legion --home <home> setup`, generated commands carry that home. Setup reports an unknown tool if the selected catalog has no entry for a local account's tool. The automatic first-run check reports this error on stderr and continues the launch.
+- **What setup checks.** Recorded accounts need a registered marketplace and enabled Legion plugin. The plan shows prerequisite repairs on the `cli` line, including a Node.js executable on PATH that cannot run. A completed plan prints `Nothing to do.` With `legion --home <home> setup`, generated commands carry that home.
 - **Version record.** A successful check records `~/.legion/version`, including during setup when refreshing the command creates the runtime directory. On failure Legion reports the error to stderr, continues the command and retries on the next eligible invocation.
 
 #### Command installation and PATH
@@ -211,8 +211,6 @@ The footprint index is `~/.legion/footprints.json`. It records what legion needs
 For local Claude accounts, setup adds the permission rule `Bash(LEGION_ROLE=member *)` to `settings.json` so the overseer can start Legion members without a prompt. Setup also fills missing `attribution.commit` and `attribution.pr` values with empty strings to turn off Claude's default commit and pull request attribution. Setup preserves existing permission entries and attribution values. On repeat, it reports `skip: attribution in <folder> (already done)` and leaves the file untouched when no edits are due.
 
 Legion records only what it adds. A pre-existing permission rule stays yours. If setup reports a symbolic link or hard link in place of the settings file, replace the link with a regular file and repeat setup.
-
-The standard command installation includes MCP. To add the optional Teams dependencies, preview `legion setup --teams`. Answer `y` at the prompt or use `legion setup --teams --yes` to apply. You can use the plugin installed from the marketplace in your default CLI folder. Setup can add Teams to the current Legion version, and a repeat skips the command replacement once Teams is installed. Teams setup requires a uv version that supports `uv tool list --show-extras`. Manual update carries the installed Teams choice forward, including a replacement deferred until the current command exits.
 
 An outlander is your default `~/.claude`, `~/.codex` or `~/.copilot` folder when that tool's stock command is on PATH. Install puts Legion in [eligible outlanders](#install-and-update-targets) for first setup and your own work. `legion status` lists outlanders separately from accounts. The optional llm-wiki plugin goes into Legion accounts only.
 
@@ -500,13 +498,7 @@ To pair explicitly, close the Guardian's session and run `legion --guardian <g> 
 
 With the Teams extra installed, first assignment offers `Pair a Teams channel` when you launch without account, tool or argument options and the Guardian has no Teams binding. Preview the Teams dependencies with `legion setup --teams`. The installation guide covers the personal Teams app, socket-mode bot and Claude organization policy. [Teams installation guide](../plugins/legion/skills/legion-teams/references/install.md)
 
-Close the Guardian's session and run `legion --pair <id> --kind teams` from the repository to pair, repair or rotate a secret. Use `legion channel remove --id <id>` to remove a channel, including the saved state from an interrupted pairing. [Teams pairing and repair steps](../plugins/legion/skills/legion-teams/references/connect.md)
-
-### Teams channel admission
-
-Run `legion channel check --kind teams --account <account>` for an active check or `legion status` for passive status. Open the channel with `legion --account <account> --channel <id>` using a local Claude or Codex subscription account. Legion reminds Claude users to check channel registration in the MCP log. A ready socket means the bot is connected. Claude delivery also requires registration under the organization's policy. [Teams diagnostics](../plugins/legion/skills/legion-teams/references/connect.md#check-and-open-the-channel)
-
-Claude receives Teams channel events and Codex reads verified Teams messages with `channel`. Both Guardians reply or react through `channel_write` on the Teams launch. [Teams sending guide](../plugins/legion/skills/legion-teams/references/send.md)
+Close the Guardian's session and run `legion --pair <id> --kind teams` from the repository to pair, repair or rotate a secret. Use `legion channel remove --id <id>` to remove a channel, including the saved state from an interrupted pairing. [Pair, repair and check the channel](../plugins/legion/skills/legion-teams/references/connect.md) · [Reply in Teams](../plugins/legion/skills/legion-teams/references/send.md)
 
 ### Telegram command menu
 

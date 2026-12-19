@@ -1,4 +1,5 @@
 # Set up, add or remove accounts
+
 Use [legion-overseer](../../legion-overseer/SKILL.md) to read account settings and existing workers and to dispatch work. Follow the [placement conversation](../SKILL.md#add-an-account).
 
 1. Preview `legion account add <tool> [<id>]` for a local account, append `--container default` for Legion's default container or `--container <name>` for a named environment, or append `--remote <alias>` for SSH. Use closed input to read the preview without applying. Legion shows any pending settings and notes files, profile work and missing prerequisites. It picks a free ID when the owner leaves it open.
@@ -7,9 +8,13 @@ Use [legion-overseer](../../legion-overseer/SKILL.md) to read account settings a
 3. If the default Windows CLI install offers another method, follow [Retry a Windows CLI install](#retry-a-windows-cli-install) and preview account setup again when the CLI is available. When setup is ready for sign-in, the owner runs `legion account signin <id>`. The tool's account guide says what proves sign-in. If Legion reports a missing or changed identity, have the owner sign in again.
 4. Use `legion setup` for whole-home repairs. Setup installs Legion for eligible local accounts and manages the uv command and PATH. When the command refresh creates the run directory, setup also records the home version in that run. Add scopes that work to the selected account profile. The tool's account guide explains which profile entries setup prepares. Setup skips entries already in place. If setup reports a linked profile file, have the owner replace the link with a regular file and repeat setup. Put `--home <home>` before the verb to use an alternate home. See [Teams setup](../../legion-teams/SKILL.md) for the optional dependencies.
 5. Remove an account with `legion account remove <id>` (add `--forget` for a lost worker) and rename it with `legion account rename <id> <new-id>`. Rename and remove keep the config folder and print its location. Removal clears the verified sign-in pin when Legion knows the binding. Ask before changing or deleting that folder. For Foundry account creation and changes, use [model mapping](foundry-models.md). To remove Legion itself, use `legion uninstall`, then read the results table and handover log. Use `legion uninstall --purge` when the owner asks to remove the `.legion` data folder after uv succeeds. Purge always asks separately about the knowledge hub. The standard CLI folders can still contain caches managed by their CLIs.
+
 ### Retry a Windows CLI install
+
 When winget is unavailable or the default install fails and Legion offers alternatives, use the selected tool skill for supported methods and exceptions. Ask the owner whether to stop or choose a method. Preview the chosen method with `legion tool install --tool <tool> --method <method>` without downloading anything. Show what the preview will do and retry with the same method and `--yes` only after the owner's explicit yes. A refusal stops the install and any account setup waiting on it for this session. Ask before installing any prerequisite. Recheck installation as the tool guide describes.
+
 ### SSH worker accounts
+
 Use the [Remote workers checklist](https://github.com/BlackGad/ps-legion-marketplace/blob/main/docs/reference.md#remote-workers) for prerequisites, sign-in, recovery and removal.
 
 Send the REMOTE administrator the worker guide for [Windows](https://github.com/BlackGad/ps-legion-marketplace/blob/main/docs/remote-windows.md), [Linux](https://github.com/BlackGad/ps-legion-marketplace/blob/main/docs/remote-linux.md) or [macOS](https://github.com/BlackGad/ps-legion-marketplace/blob/main/docs/remote-macos.md).

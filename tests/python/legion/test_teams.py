@@ -51,6 +51,17 @@ def test_channel_descriptor_requires_one_supported_credential_source(credential:
         ChannelState.model_validate({"variable": "STATE", "folder": "channels/example", "remove": [], "setup": "configure channel", **credential})
 
 
+def test_channel_provider_commands_are_internal(capsys: pytest.CaptureFixture[str]) -> None:
+    assert run(["teams", "--help"]) == 2
+    assert "No such command 'teams'" in capsys.readouterr().err
+    assert run(["channel", "--help"]) == 0
+    help_text = capsys.readouterr().out
+    for command in ("probe", "serve"):
+        assert f"  {command} " not in help_text
+        assert run(["channel", command]) == 2
+        assert "Missing option '--kind'" in capsys.readouterr().err
+
+
 def test_vault_probe_is_bounded_and_reports_only_the_stage(teams_home: tuple[Path, Channel], monkeypatch: pytest.MonkeyPatch) -> None:
     home, row = teams_home
     folder = write_teams_binding(home, row)
@@ -62,7 +73,7 @@ def test_vault_probe_is_bounded_and_reports_only_the_stage(teams_home: tuple[Pat
         assert kwargs["timeout"] == 10
         assert kwargs["stdin"] == kwargs["stdout"] == kwargs["stderr"] == subprocess.DEVNULL
         assert "LEGION_TEAMS_STATE_DIR" not in kwargs["env"]
-        assert command == [sys.executable, "-m", "legion.cli", "--home", str(home), "teams", "check", "--channel", row.id]
+        assert command == [sys.executable, "-m", "legion.cli", "--home", str(home), "channel", "probe", "--kind", "teams", "--channel", row.id]
         raise subprocess.TimeoutExpired(command, kwargs["timeout"], output="sensitive output")
 
     patch_probe(monkeypatch, timeout)
@@ -259,7 +270,7 @@ def test_windows_vault_aliases_explicit_check_and_retriable_remove(teams_home: t
         alias.symlink_to(home, target_is_directory=True)
     vault = windows_vault(home, monkeypatch)
     monkeypatch.setenv("PYTHON_KEYRING_BACKEND", "keyrings.alt.file.PlaintextKeyring")
-    words = ["--home", str(home), "teams", "check", "--channel", row.id]
+    words = ["--home", str(home), "channel", "probe", "--kind", "teams", "--channel", row.id]
     assert run(words) == _teams.CheckCode.MISSING_SECRET
     assert "could not find the client secret" in capsys.readouterr().err
     store_secret(home, row.id, vault.values, "fixture-secret")
@@ -277,6 +288,9 @@ def test_windows_vault_aliases_explicit_check_and_retriable_remove(teams_home: t
     vault.locked = False
     assert _channel.remove(home, row.id) == "removed: channel chat"
     assert not vault.values
+    assert _teams.binding_at(home, row.id) is None
+    assert run(words) == _teams.CheckCode.INVALID_BINDING
+    assert "Teams binding is no longer registered" in capsys.readouterr().err
     assert _channel.remove(home, row.id) == "skip: channel remove chat (already done)"
 
 

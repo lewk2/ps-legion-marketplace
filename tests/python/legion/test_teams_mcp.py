@@ -6,7 +6,6 @@ import os
 import subprocess
 import sys
 import threading
-import time
 from collections.abc import Iterator
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import AbstractContextManager, contextmanager, nullcontext
@@ -39,6 +38,7 @@ sdk = teams_fakes.sdk
 
 OTHER_LAUNCH = "b" * 32
 TIMEOUT = 5
+SERVE = ["channel", "serve", "--kind", "teams"]
 CHANNEL_CAPABILITIES = {"experimental": {"claude/channel": {}}}
 INSTRUCTIONS = "Teams messages arrive as channel events. Reply with Legion’s channel_write tool."
 
@@ -100,7 +100,7 @@ def pipe() -> tuple[TextIO, TextIO]:
 
 
 @contextmanager
-def local_peer(monkeypatch: pytest.MonkeyPatch, args: list[str] | None = None) -> Iterator[Peer]:
+def local_peer(monkeypatch: pytest.MonkeyPatch) -> Iterator[Peer]:
     requests, request_writer = pipe()
     responses, response_writer = pipe()
     saved_stdout = os.dup(1)
@@ -110,7 +110,7 @@ def local_peer(monkeypatch: pytest.MonkeyPatch, args: list[str] | None = None) -
             patch.setattr(sys, "stdout", response_writer)
             os.dup2(response_writer.fileno(), 1)
             peer = Peer(request_writer, responses)
-            command = executor.submit(main.main, args or ["teams", "channel"], standalone_mode=False)
+            command = executor.submit(main.main, SERVE, standalone_mode=False)
             try:
                 yield peer
             finally:
@@ -149,7 +149,7 @@ def assert_empty(peer: Peer, initialized: dict[str, Any]) -> None:
 
 
 @pytest.mark.parametrize("case", ["direct", "malformed", "member-role", "member-task", "unsafe-receipt", "receipt-only"])
-def test_ineligible_worker_initializes_empty_without_teams_access(case: str, session: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest) -> None:
+def test_ineligible_worker_initializes_empty_without_teams_access(case: str, session: tuple[Path, Path], monkeypatch: pytest.MonkeyPatch) -> None:
     home, repo = session
     bind_launch(home, repo, tool="claude")
     if case == "direct":
@@ -189,32 +189,21 @@ def test_ineligible_worker_initializes_empty_without_teams_access(case: str, ses
     with register:
         before = set(home.rglob("*"))
         if case == "direct":
-            assert "Internal Claude channel for verified Teams messages" in CliRunner().invoke(main, ["teams", "channel", "--help"]).output
-            assert CliRunner().invoke(main, ["teams", "channel", "--channel", "chat"]).exit_code == 2
+            assert "Internal channel server" in CliRunner().invoke(main, [*SERVE, "--help"]).output
+            assert CliRunner().invoke(main, [*SERVE, "--channel", "chat"]).exit_code == 2
         if case in {"member-role", "member-task"}:
-            result = CliRunner().invoke(main, ["teams", "channel"])
+            result = CliRunner().invoke(main, SERVE)
             assert result.exit_code == 1
             assert result.stderr == "Error: Legion members cannot run legion commands\n"
         else:
-            start = time.monotonic()
             with local_peer(monkeypatch) as peer:
-                initialized = peer.initialize()
-                elapsed = time.monotonic() - start
-                assert_empty(peer, initialized)
+                assert_empty(peer, peer.initialize())
             peer.expect_eof()
-            if case == "direct":
-                request.node.user_properties.append(("teams_inert_seconds", elapsed))
         assert set(home.rglob("*")) == before
     assert not any(name.split(".")[0] in optional_modules for name in sys.modules)
     assert "legion.mcp.server" not in sys.modules.keys() - loaded_modules
     if case in {"direct", "malformed", "member-role", "member-task"}:
         assert settings_reads == []
-    if case == "direct":
-        start = time.monotonic()
-        with local_peer(monkeypatch, ["--home", str(home), "mcp"]) as strategy:
-            assert "tools" in strategy.initialize()["capabilities"]
-            baseline = time.monotonic() - start
-        request.node.user_properties.append(("legion_mcp_seconds", baseline))
 
 
 @pytest.mark.parametrize("winner", ["maintenance", "codex", "claude"])
@@ -314,7 +303,7 @@ def test_idle_worker_losing_claim_or_registration_stops_socket(loss: str, sessio
 
 
 @pytest.mark.integration
-def test_claude_teams_stdio_round_trip(session: tuple[Path, Path], tmp_path: Path, request: pytest.FixtureRequest) -> None:
+def test_claude_teams_stdio_round_trip(session: tuple[Path, Path], tmp_path: Path) -> None:
     home, repo = session
     row = bind_launch(home, repo, tool="claude")
     folder = _teams.folder(home, row.id)
@@ -331,9 +320,7 @@ def test_claude_teams_stdio_round_trip(session: tuple[Path, Path], tmp_path: Pat
         assert process.stdout is not None
         peer = Peer(process.stdin, process.stdout)
         try:
-            started = time.monotonic()
             result = peer.initialize()
-            elapsed = time.monotonic() - started
             assert result["protocolVersion"] == "2025-11-25"
             assert result["capabilities"] == CHANNEL_CAPABILITIES
             assert result["instructions"] == INSTRUCTIONS
@@ -365,4 +352,3 @@ def test_claude_teams_stdio_round_trip(session: tuple[Path, Path], tmp_path: Pat
     assert not (folder / "health.json").exists()
     assert not _inbox.has_pending("keeper", home)
     assert "sensitive fixture" not in diagnostics.read_text(encoding="utf-8")
-    request.node.user_properties.append(("teams_stdio_initialize_seconds", elapsed))

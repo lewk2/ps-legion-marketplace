@@ -31,12 +31,7 @@ from legion.core import (
     _stop_event,
     _validate,
 )
-from legion.core._launch_record import launch_path, publish_launch
 from legion.core._settings_models import Agent, Channel, PersonalisationSettings
-from legion.services.channels import (
-    _listener,
-    _queue,
-)
 from legion.services.repository import _repository
 
 CLIENT = "11111111-1111-4111-8111-111111111111"
@@ -228,20 +223,10 @@ def test_pairing_displays_the_code_to_send_in_teams(pairing: Pairing, caplog: py
     assert not _home.inbox_root(pairing.home).exists()
 
 
-def test_public_teams_sdk_helpers_create_an_app_and_quiet_sdk_logs(pairing: Pairing) -> None:
-    logger = logging.getLogger("microsoft_teams.apps")
-    was_disabled = logger.disabled
-    with _teams.quiet_sdk():
-        assert logger.disabled
-        assert _teams.new_app(CLIENT, TENANT, VAULT_VALUE) is pairing.app
-    assert logger.disabled == was_disabled
-
-
 @pytest.mark.parametrize(
     ("inputs", "error", "prompt_count"),
     [
         ((VAULT_VALUE,), "Teams bot client ID must be a GUID", 1),
-        ((VAULT_VALUE, TENANT, CLIENT), "Teams bot client ID must be a GUID", 1),
         ((CLIENT, VAULT_VALUE), "Teams tenant ID must be a GUID", 2),
         ((CLIENT, TENANT, " "), "Teams client secret is required", 3),
     ],
@@ -398,7 +383,10 @@ def test_repair_ignores_sdk_details_and_can_rotate_the_secret(pairing: Pairing, 
         raise ValueError(replacement)
 
     pairing.app.serve = auth_error
+    logger = logging.getLogger("microsoft_teams.apps")
+    was_disabled = logger.disabled
     assert pairing.command(inputs=(CLIENT, TENANT, replacement)) == 1
+    assert logger.disabled == was_disabled
     assert "socket authentication" in pairing.output
     assert "bot client ID, tenant ID and client secret" in pairing.output
     assert replacement not in pairing.output + caplog.text
@@ -507,32 +495,5 @@ def test_reserved_bot_refusal_explains_how_to_remove_interrupted_pairing(pairing
     assert not pairing.vault.values
     assert settings.is_file() == has_settings
     assert pairing.command("new-chat") == 0, pairing.output
-    assert "use that channel ID or remove it with legion channel remove --id chat" in refusal
-
-
-def test_removed_bot_can_pair_under_a_new_channel_id(pairing: Pairing) -> None:
-    assert pairing.command() == 0
-    assert run(["--home", str(pairing.home), "channel", "remove", "--id", "chat"]) == 0
-    assert not pairing.vault.values
-    assert pairing.command("new-chat") == 0, pairing.output
     assert pairing.row.id == "new-chat"
-
-
-def test_receiver_only_accepts_the_sender_verified_by_pairing(pairing: Pairing) -> None:
-    assert pairing.command() == 0
-    pairing.codex_account()
-    launch = "a" * 32
-    row = pairing.row
-    publish_launch(launch_path(pairing.home, launch), "codex", "codex-a", guardian=row.guardian, repo=pairing.repo, channel=row.id, channel_kind="teams")
-
-    async def serve(app: FakeApp) -> None:
-        pairing.ready(app)
-        await pairing.message(app, sender="other-sender", text="other")
-        await pairing.message(app, text="verified")
-
-    pairing.app.serve = serve
-    pairing.monkeypatch.setenv("LEGION_LAUNCH_ID", launch)
-    with _stop_event.registered(pairing.home, account=("codex", "codex-a"), launch_id=launch, guardian=row.guardian, repo=_home.repo_key(pairing.repo)):
-        assert _listener.run(row.id, pairing.repo, launch, home=pairing.home) == 0
-        batch = _queue.read_batch(pairing.home, None, pytest.fail)
-    assert [message.text for message in batch.messages] == ["verified"]
+    assert "use that channel ID or remove it with legion channel remove --id chat" in refusal

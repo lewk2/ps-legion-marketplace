@@ -107,9 +107,7 @@ Claude's Telegram plugin also offers its own reply tools; the Claude channel
 reference tells the session to leave them unused. The launcher's warnings
 about a stopped receiver use the same sender.
 
-Teams accepts text and Markdown. It refuses files before sending. The
-Claude push and Codex queue include a numeric Teams activity ID when
-available. Pass it as `reply_to` to quote that DM or as `message` to react.
+See the [Teams sending guide](../../plugins/legion/skills/legion-teams/references/send.md) for replies and reactions.
 
 ## Rules and what they protect
 

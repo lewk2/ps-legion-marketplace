@@ -173,7 +173,7 @@ def receiver(home: Path, channel: str, repo: Path, launch_id: str, *, push_kind:
     if not ref or not ref.receiver_pid_file or row.id != channel or not same_path(launch.repo, resolve_directory(repo)):
         raise _channel.ChannelError(refusal)
     if push_kind is not None:
-        if launch.tool != "claude" or row.kind != push_kind:
+        if ref.listener or row.kind != push_kind:
             raise _channel.ChannelError(refusal)
     elif not ref.listener:
         raise _channel.ChannelError(refusal)

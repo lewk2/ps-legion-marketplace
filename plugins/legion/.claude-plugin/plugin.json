@@ -6,7 +6,7 @@
     "teams": {
       "type": "stdio",
       "command": "legion",
-      "args": ["teams", "channel"],
+      "args": ["channel", "serve", "--kind", "teams"],
       "env": {
         "LEGION_HOME": "${LEGION_HOME:-}",
         "LEGION_LAUNCH_ID": "${LEGION_LAUNCH_ID:-}",

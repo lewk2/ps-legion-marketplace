@@ -2,8 +2,11 @@
 name: legion-personalisation
 description: Use when an owner-side Legion session starts, setup is missing or invalid in that session, or the owner asks to add/update/remove an agent or account, change preferences or channels, add a minion, extend the legion, or retire a minion.
 ---
+
 # Owner personalisation
+
 ## Identity and hard rules
+
 Stop before reading owner settings, notes or profiles if the hook declares member mode, `LEGION_ROLE=member` is set, or `LEGION_TASK` is set. Members get their instructions from the staged brief through `legion-member`.
 
 For any agent tool operation, read the selected account's tool skill using [fields.md](references/fields.md). Stop if that tool skill is missing; do not guess commands or capabilities.
@@ -23,6 +26,7 @@ Read both the owner's settings and notes before applying another Legion skill. U
 - Never install a tool, launch an agent, or open an overseer window without authorization. The session launcher offer asks first; direct launcher invocation is itself a request to launch.
 
 ## Use the owner's settings
+
 1. Read and validate existing settings, then read notes. If settings are missing, use [create.md](references/create.md); if invalid, explain the validation issues and make only owner-requested corrections. During setup, create missing notes from [notes-template.md](references/notes-template.md).
 2. Read repository workflow for repository choices. Keep repository facts there.
 3. Follow account preferences in notes. Use [legion-overseer](../legion-overseer/SKILL.md) for model tiers and when to pass a model. For Foundry deployments, use [Foundry model mapping](references/foundry-models.md). Follow the [remember guide](references/remember.md) for new owner preferences. Follow exclusions and careful-use choices. Ask before paid use. Use the selected tool skill. For new accounts, use the [account conversation](#add-an-account).
@@ -30,6 +34,7 @@ Read both the owner's settings and notes before applying another Legion skill. U
 5. Re-read changed settings and notes. Check that no secret or client detail entered them.
 
 ## Add an account
+
 “Secured”, “isolated”, “sandboxed”, “safe” and “contained” mean a local container. “Simple”, “generic”, “default” and an unqualified account request mean local. Preview the add for either placement. Ask once if the plan includes an install. Use the owner's add request to apply a plan with no installs. Reuse the printed ID. Tell the owner what opens and where the login stays, then put the sign-in command on its own line. Share the provider sign-in instructions for Foundry. [Account commands](references/create.md)
 
 “Remote” and “add my spare PC” mean an SSH account. Ask for the tool or alias if it is unclear and guide the owner through the worker checklist for a new worker. “Update the remote machine” means deploy to the named worker or the single enrolled worker. If several fit, ask which one. Preview the requested change, explain it in plain words and ask once before applying the printed plan. Give the owner the printed sign-in command on its own line. After sign-in, collect their first task or the worker check before reporting setup complete. [Remote commands and checklist](references/create.md#ssh-worker-accounts)
@@ -37,4 +42,5 @@ Read both the owner's settings and notes before applying another Legion skill. U
 For an account on a worker or container, ask once in a separate message, “Should any kind of work always go here?” Pass any stated rule to [legion-overseer](../legion-overseer/SKILL.md) for placement rules. Save nothing if the owner says no or gives no answer.
 
 ## When to stop
+
 Stop after two failed validation fixes and report the exact issues. If the owner declines to create missing personalisation, continue without legion orchestration. Do not infer a missing account purpose, channel target, or paid-account approval.

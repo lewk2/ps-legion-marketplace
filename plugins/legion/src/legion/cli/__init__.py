@@ -616,28 +616,6 @@ def backlog_show(item: str, as_json: bool, all_items: bool) -> None:
     _print_strategy(lambda: strategy.backlog_show(Path.cwd(), item, all_items), _view.backlog_lines, as_json)
 
 
-@main.group(help="Check or receive messages through a Teams channel")
-def teams() -> None:
-    pass
-
-
-@teams.command("check", help="Internal vault readiness probe")
-@click.option("--channel", required=True)
-@click.pass_context
-def teams_check(context: click.Context, channel: str) -> None:
-    from legion.services.channels._provider import load_provider
-
-    context.exit(load_provider("teams").check(_home.legion_home(context.obj), channel))
-
-
-@teams.command("channel", help="Internal Claude channel for verified Teams messages")
-@click.pass_context
-def teams_channel(context: click.Context) -> None:
-    from legion.services.channels._provider import load_provider
-
-    context.exit(load_provider("teams").serve(context.meta["session_home"]))
-
-
 _repo_option = click.option("--repo", type=click.Path(path_type=Path), default=None, help="the repository (default: current folder)")
 
 
@@ -728,6 +706,27 @@ def _report_channel(context: click.Context, change: Callable[[], list[str]], *, 
 
 _channel_kind_option = click.option("--kind", required=True, help="the channel kind, such as telegram")
 _channel_accounts_option = click.option("--account", "accounts", required=True, multiple=True, help="an account id; repeat for each account")
+
+
+@channel.command("probe", hidden=True, help="Internal vault readiness probe")
+@_channel_kind_option
+@click.option("--channel", required=True)
+@click.pass_context
+def channel_probe(context: click.Context, kind: str, channel: str) -> None:
+    from legion.services.channels._provider import load_provider
+
+    _select_home(context, context.obj)
+    context.exit(load_provider(kind).check(_home.legion_home(context.obj), channel))
+
+
+@channel.command("serve", hidden=True, help="Internal channel server")
+@_channel_kind_option
+@click.pass_context
+def channel_serve(context: click.Context, kind: str) -> None:
+    from legion.services.channels._provider import load_provider
+
+    _select_home(context, context.obj)
+    context.exit(load_provider(kind).serve(context.meta["session_home"]))
 
 
 @channel.command("add", help="Bind a channel to a Guardian")

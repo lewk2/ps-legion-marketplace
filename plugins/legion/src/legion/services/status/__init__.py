@@ -10,7 +10,7 @@ from pydantic import (
     ValidationError,
 )
 
-from legion.services.channels._provider import load_provider
+from legion.services.channels import _channel
 from legion.services.dispatch import DispatchError, read_dispatches, read_recent_dispatches
 from legion.services.repository._repository import (
     PROJECT_FILE,
@@ -112,11 +112,9 @@ class ChannelStatus(BaseModel):
 
 
 def _channel_status(home: Path, channel: Channel, tools: list[str], launch_id: str | None) -> ChannelStatus:
-    status = ChannelStatus(id=channel.id, kind=channel.kind, guardian=channel.guardian, tools=tools)
-    if channel.kind != "teams":
-        return status
-    readiness = load_provider(channel.kind).readiness(home, channel, launch_id)
-    return status.model_copy(update={"teams": readiness})
+    provider = _channel.vault_provider(channel.kind)
+    readiness = provider.readiness(home, channel, launch_id) if provider and hasattr(provider, "readiness") else None
+    return ChannelStatus(id=channel.id, kind=channel.kind, guardian=channel.guardian, tools=tools, teams=readiness)
 
 
 class RepositoryStatus(BaseModel):

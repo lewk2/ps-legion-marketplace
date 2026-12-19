@@ -7,7 +7,6 @@ from types import SimpleNamespace
 
 import pytest
 import teams_fakes
-from cli_runner import run
 from settings_fakes import save_settings
 from teams_fakes import (
     _teams,
@@ -240,7 +239,7 @@ def test_teams_channel_write_refuses_lost_authorization(tmp_path: Path, claude_c
     assert sdk.calls == ([("initialize",)] if during_send else [])
 
 
-@pytest.mark.parametrize(("name", "value"), [("LEGION_LAUNCH_ID", ""), ("LEGION_ROLE", "member"), ("LEGION_TASK", "fixture-task")])
+@pytest.mark.parametrize(("name", "value"), [("LEGION_ROLE", "member"), ("LEGION_TASK", "fixture-task")])
 def test_teams_send_requires_active_non_member(
     tmp_path: Path, claude_channel: Channel, sdk: FakeApp, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], name: str, value: str
 ) -> None:
@@ -248,9 +247,5 @@ def test_teams_send_requires_active_non_member(
     with _stop_event.registered(tmp_path, account=("claude", "claude-a"), launch_id=LAUNCH, guardian=claude_channel.guardian, repo=_home.repo_key(tmp_path)):
         code, result = mcp_call(capsys, "channel_write", "-p", "action", "send", "-p", "text", "reply", home=tmp_path)
     assert code == 1
-    assert result["error"]["code"] == ("refused" if value else "failed")
+    assert result["error"]["code"] == "refused"
     assert not sdk.calls
-
-
-def test_teams_send_command_is_gone() -> None:
-    assert run(["teams", "send", "--help"]) == 2

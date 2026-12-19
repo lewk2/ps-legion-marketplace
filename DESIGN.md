@@ -210,7 +210,7 @@ The overseer reads all of `context` at every takeover and after context compacti
 
 ### Channels
 
-A Guardian can own one channel per kind. A bare launch restores the saved account, arguments and conversation and attaches all supported bindings in settings order. The launcher supervises the first admitted channel and names it in the receipt. `--no-channel` starts a console-only session. The console and every channel are equal places to answer the owner.
+Each channel row belongs to a Guardian, with one row per kind. A bare launch restores the saved account, arguments and conversation and attaches all supported bindings in settings order. The launcher supervises the first admitted channel and names it in the receipt. `--no-channel` starts a console-only session. The console and every channel are equal places to answer the owner.
 
 Channel edits take `guardians.lock` before the settings writer lock. Removal checks for an awake owner while holding both locks. Launch admission takes only `guardians.lock`. It reloads settings, checks the selection against the Guardian, kind and account, then checks the required token file or verified binding and all declared receiver PID files in the selected folder. These checks precede repository setup, assignment, profile creation, registration and history writes. Status reads the channel from the awake launch's receipt. Teams status shows the binding, optional dependencies, live PID claim and socket readiness. Passive status leaves the vault unchecked. Home-aware validation checks that each channel names a Guardian with a usable profile in the selected home. File-only validation and settings reads and writes need no Guardian scan.
 
